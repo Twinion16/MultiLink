@@ -1,0 +1,38 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs / temp
+*.log
+*.tmp
+
+# Environment / secrets
+.env
+.env.*
+/secrets/
+*.key
+*.pem
+*.pfx
+*.psk
+
+# Test artifacts / captures
+/tests/field/**/captures/*.pcap
+/tests/field/**/captures/*.pcapng
+*.etl
+
+# Local tooling
+/.cargo/
+/.opencode/
+
+# Build outputs
+/dist/
+/out/

@@ -1,0 +1,272 @@
+use crate::discovery::discover;
+use crate::model::{AdapterClass, DoctorCheck, DoctorReport, DoctorStatus, InterfaceStatus};
+use anyhow::Result;
+use std::process::Command;
+
+fn check_cmd(
+    id: &str,
+    cmd: &str,
+    args: &[&str],
+    summary_ok: &str,
+    summary_fail: &str,
+    rec: &str,
+) -> DoctorCheck {
+    let out = Command::new(cmd).args(args).output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let ver = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            let ver = if ver.is_empty() {
+                String::from_utf8_lossy(&o.stderr).trim().to_string()
+            } else {
+                ver
+            };
+            DoctorCheck {
+                id: id.into(),
+                status: DoctorStatus::Ok,
+                summary: summary_ok.into(),
+                detail: Some(ver.lines().next().unwrap_or("").trim().to_string()),
+                recommendation: None,
+            }
+        }
+        _ => DoctorCheck {
+            id: id.into(),
+            status: DoctorStatus::Fail,
+            summary: summary_fail.into(),
+            detail: None,
+            recommendation: Some(rec.into()),
+        },
+    }
+}
+
+pub fn doctor() -> Result<DoctorReport> {
+    let mut checks = vec![
+        check_cmd(
+            "rustc",
+            "rustc",
+            &["-V"],
+            "Rust compiler found",
+            "Rust compiler missing",
+            "Install Rust via rustup (see HANDOVER.md §6.1).",
+        ),
+        check_cmd(
+            "cargo",
+            "cargo",
+            &["-V"],
+            "Cargo found",
+            "Cargo missing",
+            "Install Rust via rustup (see HANDOVER.md §6.1).",
+        ),
+        check_cmd(
+            "rustfmt",
+            "rustfmt",
+            &["-V"],
+            "rustfmt found",
+            "rustfmt missing",
+            "Run `rustup component add rustfmt`.",
+        ),
+        check_cmd(
+            "clippy",
+            "cargo",
+            &["clippy", "-V"],
+            "clippy found",
+            "clippy missing",
+            "Run `rustup component add clippy`.",
+        ),
+        check_cmd(
+            "git",
+            "git",
+            &["--version"],
+            "Git found",
+            "Git missing",
+            "Install Git for Windows.",
+        ),
+    ];
+
+    // cl via vswhere/VsDevCmd is environment-dependent; check common vswhere presence.
+    let vswhere = std::path::Path::new(
+        r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe",
+    );
+    if vswhere.exists() {
+        checks.push(DoctorCheck {
+            id: "vswhere".into(),
+            status: DoctorStatus::Ok,
+            summary: "Visual Studio Installer/vswhere found".into(),
+            detail: Some(vswhere.display().to_string()),
+            recommendation: None,
+        });
+    } else {
+        checks.push(DoctorCheck {
+            id: "vswhere".into(),
+            status: DoctorStatus::Warn,
+            summary: "vswhere not found".into(),
+            detail: None,
+            recommendation: Some(
+                "Install Visual Studio Build Tools 2022 if you need native builds.".into(),
+            ),
+        });
+    }
+
+    // Discovery-based checks
+    match discover() {
+        Ok(snap) => {
+            let up = snap
+                .adapters
+                .iter()
+                .filter(|a| a.status == InterfaceStatus::Up)
+                .count();
+            checks.push(DoctorCheck {
+                id: "adapters".into(),
+                status: if up > 0 {
+                    DoctorStatus::Ok
+                } else {
+                    DoctorStatus::Warn
+                },
+                summary: format!("{up} adapters up / {} total", snap.adapters.len()),
+                detail: None,
+                recommendation: if up == 0 {
+                    Some("Check network connectivity and adapter state.".into())
+                } else {
+                    None
+                },
+            });
+
+            let has_default_v4 = snap
+                .default_routes
+                .iter()
+                .any(|r| r.address_family == "ipv4");
+            checks.push(DoctorCheck {
+                id: "default_route_v4".into(),
+                status: if has_default_v4 {
+                    DoctorStatus::Ok
+                } else {
+                    DoctorStatus::Warn
+                },
+                summary: if has_default_v4 {
+                    "IPv4 default route present".into()
+                } else {
+                    "No IPv4 default route found".into()
+                },
+                detail: snap
+                    .default_routes
+                    .iter()
+                    .find(|r| r.address_family == "ipv4")
+                    .map(|r| {
+                        format!(
+                            "{} via {} (ifIndex {})",
+                            r.address_family, r.gateway, r.interface_index
+                        )
+                    }),
+                recommendation: if has_default_v4 {
+                    None
+                } else {
+                    Some("Connect to a network before running MultiLink.".into())
+                },
+            });
+
+            let has_tunnel = snap
+                .adapters
+                .iter()
+                .any(|a| matches!(a.classification.class, AdapterClass::Tunnel));
+            checks.push(DoctorCheck {
+                id: "tunnel_adapters".into(),
+                status: if has_tunnel {
+                    DoctorStatus::Warn
+                } else {
+                    DoctorStatus::Ok
+                },
+                summary: if has_tunnel {
+                    "Tunnel/VPN adapter detected".into()
+                } else {
+                    "No tunnel/VPN adapter detected".into()
+                },
+                detail: None,
+                recommendation: if has_tunnel {
+                    Some("Verify no conflicting VPN/tunnel is active before M4+ tests.".into())
+                } else {
+                    None
+                },
+            });
+
+            let usb = snap
+                .adapters
+                .iter()
+                .filter(|a| a.classification.class == AdapterClass::UsbTether)
+                .count();
+            checks.push(DoctorCheck {
+                id: "usb_tether".into(),
+                status: if usb >= 2 { DoctorStatus::Ok } else { DoctorStatus::Warn },
+                summary: format!("{usb} USB tether adapter(s) detected"),
+                detail: None,
+                recommendation: if usb < 2 { Some("Connect two Android phones with USB tethering enabled for M1 characterization/M5 field tests.".into()) } else { None },
+            });
+
+            for w in snap.warnings {
+                checks.push(DoctorCheck {
+                    id: "discovery_warning".into(),
+                    status: DoctorStatus::Warn,
+                    summary: w,
+                    detail: None,
+                    recommendation: None,
+                });
+            }
+        }
+        Err(e) => {
+            checks.push(DoctorCheck {
+                id: "discovery".into(),
+                status: DoctorStatus::Fail,
+                summary: "Adapter discovery failed".into(),
+                detail: Some(e.to_string()),
+                recommendation: Some(
+                    "Run PowerShell discovery commands manually and check permissions.".into(),
+                ),
+            });
+        }
+    }
+
+    let ok = !checks.iter().any(|c| c.status == DoctorStatus::Fail);
+    let ts = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "(Get-Date).ToUniversalTime().ToString('o')",
+        ])
+        .output()
+        .ok()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .trim_matches('"')
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into());
+    Ok(DoctorReport {
+        timestamp_utc: ts,
+        ok,
+        checks,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::DoctorStatus;
+
+    #[test]
+    fn doctor_report_serializes() {
+        let r = DoctorReport {
+            timestamp_utc: "2026-01-01T00:00:00Z".into(),
+            ok: true,
+            checks: vec![DoctorCheck {
+                id: "test".into(),
+                status: DoctorStatus::Ok,
+                summary: "ok".into(),
+                detail: None,
+                recommendation: None,
+            }],
+        };
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains("\"ok\":true"));
+        assert!(json.contains("\"checks\""));
+    }
+}

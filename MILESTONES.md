@@ -1,0 +1,438 @@
+# MILESTONES — MultiLink
+
+**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 in progress
+**Last updated:** 2026-11-24
+**Purpose:** Define what each milestone delivers, how it is verified, and what is explicitly out of scope.
+
+A milestone is complete only when its exit criteria are met and the evidence is recorded. Compiling code is not a milestone.
+
+---
+
+## 1. Milestone principles
+
+1. **One risk at a time.** Protocol logic is proven before Windows integration; local networking before a public VPS.
+2. **Evidence over assertions.** Every exit criterion has a test, capture, JSON output or field report.
+3. **No privileged surprises.** Read-only first; privileged changes require a dry-run, explicit approval and rollback.
+4. **Simulated is labeled simulated.** Local WSL2 tests share one uplink; they do not prove internet aggregation.
+5. **No release without a working rollback.** If disconnect or crash leaves the host broken, the milestone is not done.
+6. **Scope changes are explicit.** A new feature requires a docs update and user approval, not silent scope creep.
+
+---
+
+## 2. Milestone summary
+
+| Milestone | Version | Goal | Duration | Approval | Status |
+|---|---|---|---:|---|---|
+| **M0** | — | Research, architecture, docs, environment verification | 2–3 d | **G0** | **Approved 2026-11-24** |
+| **M1** | — | Discovery CLI and environment characterization | 6–10 d | G1 complete; G2 complete | In progress (first pass) |
+| **M2** | — | Protocol core and deterministic simulation | 12–18 d | — | Not started |
+| **M3** | v0.1 | Local Linux server integration | 8–12 d | — | Not started |
+| **M4** | v0.2-alpha | Wintun, routes, DNS, Windows service | 10–16 d | G3 | Not started |
+| **M5** | v0.2 | VPS and two-phone field validation | 6–10 d | G4 | Not started |
+| **M6** | v0.9 | Desktop application | 8–14 d | — | Not started |
+| **M7** | v1.0 | Hardening, installer, release | 8–12 d | **G5** | Not started |
+
+Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 15–20% contingency and post-release hardening.
+
+---
+
+## 3. Milestone 0 — Research and architecture
+
+**Goal:** Decide whether the product is feasible, what to build, and how it will be verified — before writing implementation code.
+
+**Status:** Approved at G0 on 2026-11-24. No implementation has started. No system changes have been made.
+
+### 3.1 Deliverables
+
+| Document | Purpose | Status |
+|---|---|---|
+| [README.md](README.md) | Project overview, status, doc index, verified environment | Complete |
+| [PROJECT_VISION.md](PROJECT_VISION.md) | Vision, users, principles, non-goals, success criteria | Complete |
+| [REQUIREMENTS.md](REQUIREMENTS.md) | Functional/non-functional requirements and acceptance criteria | Complete |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Components, data flow, process model, deployment | Complete |
+| [TECH_STACK.md](TECH_STACK.md) | Languages, crates, APIs, licenses | Complete |
+| [NETWORKING_RESEARCH.md](NETWORKING_RESEARCH.md) | Ten research questions, technology comparison, sources | Complete |
+| [THREAT_MODEL.md](THREAT_MODEL.md) | Assets, adversaries, threats, mitigations, residual risk | Complete |
+| [SECURITY.md](SECURITY.md) | Reporting, key handling, privilege model, hardening | Complete |
+| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | Task breakdown, estimates, gates, risks | Complete |
+| [MILESTONES.md](MILESTONES.md) | This document | Complete |
+| [TEST_STRATEGY.md](TEST_STRATEGY.md) | Unit, simulation, integration, field, security tests | Complete |
+| [DECISIONS.md](DECISIONS.md) | Architecture decision records and rejected alternatives | Complete |
+| [PROJECT_STATE.md](PROJECT_STATE.md) | Verified environment and current state | Complete |
+| [HANDOVER.md](HANDOVER.md) | How to resume the project safely | Complete |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | Draft v1 wire protocol | Complete |
+
+### 3.2 M0 exit criteria
+
+- [x] Environment inspected and recorded (OS, tools, network, WSL2, Wintun artifact).
+- [x] Ten research questions answered with primary sources and evidence labels.
+- [x] Candidate technologies compared; rejected alternatives documented with reasons and licenses.
+- [x] Architecture, protocol direction, threat model, security policy and test strategy documented.
+- [x] Milestone plan, task estimates, risks and unresolved questions documented.
+- [x] No implementation started; no privileged system changes made.
+- [x] **User review and approval of the direction (G0), 2026-11-24.**
+
+### 3.3 M0 evidence
+
+- `PROJECT_STATE.md` contains the verified environment report, commands and hashes.
+- `NETWORKING_RESEARCH.md` contains the source list and "what remains unverified" section.
+- `DECISIONS.md` records accepted, proposed and rejected decisions.
+- `docs/PROTOCOL.md` contains the draft wire format and open protocol questions.
+- **G0 approval recorded 2026-11-24:** architecture, protocol direction, MIT OR Apache-2.0 license, and milestone plan.
+- **G2 read-only discovery completed 2026-11-24, 16:59–17:00 IST:** adapters, IPv4/IPv6 addresses, routes, DNS, firewall/proxy state, listeners and limited reachability. No system changes. Evidence: `PROJECT_STATE.md` §4 and §9.1. IPv6 is active; phone tethering remains unverified.
+- **G1 toolchain install remains pending.**
+
+### 3.4 M0 non-goals
+
+- No code, no build, no installer.
+- No Wintun adapter creation.
+- No route, DNS, firewall or driver changes.
+- No VPS deployment.
+- No performance claims.
+
+---
+
+## 4. Milestone 1 — Discovery CLI and environment characterization
+
+**Goal:** See every adapter, route and candidate path on Windows without changing system configuration, and characterize the two phones.
+
+**Version:** Internal.
+**Duration:** 6–10 engineer-days.
+**Dependencies:** G1 toolchain install (pending); G2 read-only discovery (complete 2026-11-24).
+
+**G2 status:** read-only discovery is complete and recorded in [PROJECT_STATE.md](PROJECT_STATE.md) §4 and §9.1. It confirmed active IPv6 and no existing tunnel adapter. It does **not** replace the M1 `discover --json` deliverable, and it does not verify phone tethering.
+
+### 4.1 Deliverables
+
+- `multilink discover --json` and human-readable output.
+- `multilink doctor` with actionable checks.
+- Adapter classification with evidence (Wi-Fi, Ethernet, USB tether, Bluetooth, virtual, loopback).
+- Per-interface reachability probes that do not change configuration.
+- Unit/snapshot tests and recorded fixtures.
+- Phone characterization note: adapters, subnets, simultaneous tethering, Wi-Fi coexistence.
+
+### 4.2 Exit criteria
+
+- [ ] Every adapter is enumerated with name, description, ifIndex, LUID, MAC, status, type, IPv4/IPv6 addresses, prefixes, gateways, DNS, metrics, MTU, link speed and counters.
+- [ ] USB tether classification uses device/bus evidence, not only the description string; a manual override exists.
+- [ ] Default route and gateway per adapter are identified; shared gateway/subnet warnings appear.
+- [ ] Per-interface probes work without administrator rights and leave no persistent state.
+- [ ] `discover --json` is machine-readable and covered by snapshot tests.
+- [ ] `doctor` explains missing prerequisites and unsafe configurations.
+- [ ] Both phones are tested, or the report explicitly marks them unverified.
+- [ ] No routes, DNS, firewall or adapter state is changed.
+
+### 4.3 Evidence
+
+- JSON output for the current machine (with private addresses redacted in the committed report if desired).
+- Test output.
+- Phone characterization note with date, models, Android versions, carriers and results.
+- A statement of what was not verified.
+
+### 4.4 Non-goals
+
+- No Wintun, no tunnel, no service, no UI, no route/DNS changes.
+
+---
+
+## 5. Milestone 2 — Protocol core and deterministic simulation
+
+**Goal:** Implement and prove the wire format, handshake, replay window, reorder buffer and scheduler without Windows or a real network.
+
+**Version:** Internal.
+**Duration:** 12–18 engineer-days.
+**Dependencies:** M1.
+
+### 5.1 Deliverables
+
+- `multilink-proto`: codec, Noise wrapper, session sequence, replay, reorder, scheduler.
+- `multilink-sim`: deterministic virtual network with delay, loss, bandwidth and reordering.
+- Unit, property, fuzz-smoke and benchmark suites.
+- Updated protocol document with any implementation-driven corrections.
+
+### 5.2 Exit criteria
+
+- [ ] Codec round-trips valid packets and rejects truncated/invalid lengths without panic.
+- [ ] Noise handshake succeeds with valid keys/PSK and fails closed with wrong key, wrong PSK or stale timestamp.
+- [ ] Replay window passes boundary tests and commits only after successful AEAD decryption.
+- [ ] Reorder buffer handles in-order, gaps, timeout, overflow and late packets; memory is bounded.
+- [ ] WDRR scheduler meets distribution/no-starvation tests and responds to RTT/loss/queue delay.
+- [ ] Simulation scenarios reproduce exactly from a seed; no wall-clock sleeps.
+- [ ] Fuzz smoke run finds no crashes in the packet/handshake parsers.
+- [ ] Benchmarks record codec, crypto, reorder and scheduler cost.
+
+### 5.3 Evidence
+
+- Test and benchmark output.
+- Simulation scenario results with seeds.
+- Fuzz run summary.
+- Protocol diff/notes.
+
+### 5.4 Non-goals
+
+- No Wintun, no real UDP, no server, no UI.
+
+---
+
+## 6. Milestone 3 — Local Linux server integration (v0.1)
+
+**Goal:** Run a real client and server over UDP in WSL2 with TUN, NAT, two paths and failover.
+
+**Version:** v0.1 (internal/demo).
+**Duration:** 8–12 engineer-days.
+**Dependencies:** M2.
+
+### 6.1 Deliverables
+
+- `multilink-server` with TUN `multilink0`, UDP listener, session/path manager.
+- nftables setup script with confirmation and docs.
+- Client engine integration over real UDP.
+- Metrics, structured logs and JSON status.
+- Local integration test report.
+
+### 6.2 Exit criteria
+
+- [ ] Server creates TUN and forwards/NATs traffic.
+- [ ] Client authenticates and registers multiple paths.
+- [ ] A single TCP flow is reconstructed in order through the tunnel.
+- [ ] Killing one path causes failover within the target; the session survives.
+- [ ] Server restart allows client reconnection within the target.
+- [ ] Throughput, latency, loss and overhead are measured and labeled as local/shared-uplink.
+- [ ] No Windows system changes are made.
+- [ ] Logs contain no keys, PSKs or payloads.
+
+### 6.3 Evidence
+
+- Integration test output.
+- `iperf3`/`curl`/`ping` results with topology.
+- Packet capture or metric snapshots.
+- A report that distinguishes simulated/local from real internet.
+
+### 6.4 Non-goals
+
+- No Wintun, no real independent paths, no VPS, no desktop UI.
+
+---
+
+## 7. Milestone 4 — Wintun, routes, DNS and Windows service (v0.2-alpha)
+
+**Goal:** Make the tunnel system-wide on Windows with a service, safe rollback and crash recovery.
+
+**Version:** v0.2-alpha (internal).
+**Duration:** 10–16 engineer-days.
+**Dependencies:** M3; **G3 privileged approval**.
+
+### 7.1 Deliverables
+
+- `multilinkd` Windows service running as LocalSystem.
+- Wintun adapter with stable GUID and verified DLL.
+- Route manager (`/1` routes, `/32` host routes, journal, rollback).
+- DNS manager and IPv6 leak policy.
+- Named-pipe IPC with ACL and command validation.
+- Crash/reboot/sleep recovery and startup reconciliation.
+- Privileged test report with consent records.
+
+### 7.2 Exit criteria
+
+- [ ] Wintun adapter is created with the expected name/GUID and removed on close.
+- [ ] `ping`, HTTP and DNS work through the tunnel.
+- [ ] The user's default route is preserved; tunnel traffic does not loop.
+- [ ] Disconnect removes only MultiLink-owned routes/DNS/firewall rules.
+- [ ] Crash/kill/reboot recovery leaves working internet and no stale state.
+- [ ] Service IPC is inaccessible to unauthorized users; commands are validated.
+- [ ] DNS leak behavior is tested with packet capture; IPv6 behavior is tested and documented.
+- [ ] No "no leaks" claim is made unless the capture proves it.
+- [ ] Each privileged test has a dry-run, explicit consent and rollback note.
+
+### 7.3 Evidence
+
+- Route/DNS snapshots before and after.
+- Packet captures for DNS/IPv6.
+- Crash/reboot test logs.
+- IPC ACL test output.
+- Signed consent record for each privileged test.
+
+### 7.4 Non-goals
+
+- No VPS, no real phones, no desktop UI, no kill switch unless explicitly scoped.
+
+---
+
+## 8. Milestone 5 — VPS and two-phone field validation (v0.2)
+
+**Goal:** Prove real aggregation and failover with independent paths, and report honestly.
+
+**Version:** v0.2 (field-validated alpha).
+**Duration:** 6–10 engineer-days.
+**Dependencies:** M4; **G4 VPS/spend approval**.
+
+### 8.1 Deliverables
+
+- Hardened VPS deployment with systemd, nftables, keys and metrics.
+- Two-phone characterization: adapters, subnets, tethering, Wi-Fi coexistence.
+- Field test report with raw data, topology, devices, carriers, timestamps and caveats.
+- Updated docs/requirements if reality differs from the plan.
+
+### 8.2 Exit criteria
+
+- [ ] Server is reachable with only UDP 51820 and restricted SSH exposed.
+- [ ] Two independent paths are active and visible.
+- [ ] A single TCP flow clearly exceeds the best single path, or the report explains why not.
+- [ ] Killing one path does not permanently break the session; recovery is measured.
+- [ ] Throughput, latency, loss and overhead are reported with caveats.
+- [ ] The server can be deployed from the docs without reading the source.
+- [ ] No invented numbers; raw data is retained.
+
+### 8.3 Evidence
+
+- VPS deployment log (redacted).
+- `iperf3`/`curl`/`ping` results per path and through the tunnel.
+- Failover timeline.
+- Phone models, Android versions, carriers, signal/thermal notes.
+- A written report separating measured facts from targets.
+
+### 8.4 Non-goals
+
+- No desktop UI, no multi-tenant server, no universal carrier support claim.
+
+---
+
+## 9. Milestone 6 — Desktop application (v0.9)
+
+**Goal:** A usable, honest UI for connect/disconnect, path health, stats, config, logs and diagnostics.
+
+**Version:** v0.9 (beta).
+**Duration:** 8–14 engineer-days.
+**Dependencies:** M4; can overlap M5.
+
+### 9.1 Deliverables
+
+- Tauri 2 desktop app (or the approved alternative).
+- Connect/disconnect with confirmation and dry-run summary.
+- Path cards and live charts (RTT, loss, throughput, data usage, status).
+- Config/key setup UX with validation.
+- Logs and redacted diagnostic bundle export.
+- Usability walkthrough notes.
+
+### 9.2 Exit criteria
+
+- [ ] User can connect/disconnect from the UI.
+- [ ] Live stats match service metrics; stale/simulated data is labeled.
+- [ ] Privileged changes show a summary and require confirmation.
+- [ ] Secrets never appear in logs, UI, or diagnostic bundles.
+- [ ] A new user can go from "phones connected" to "bonded" in under two minutes after setup.
+- [ ] No fake speed/security claims.
+
+### 9.3 Evidence
+
+- UI screenshots with real (not fabricated) data.
+- Usability notes.
+- Diagnostic bundle sample (redacted).
+- Test output.
+
+### 9.4 Non-goals
+
+- No mobile app, no per-app split tunneling, no account system.
+
+---
+
+## 10. Milestone 7 — Hardening and v1.0 release
+
+**Goal:** Security review, performance/soak/recovery evidence, installer, docs, license audit and release.
+
+**Version:** v1.0.
+**Duration:** 8–12 engineer-days.
+**Dependencies:** M5, M6; **G5 release approval**.
+
+### 10.1 Deliverables
+
+- Security review report and fixes.
+- Fuzz/soak/performance/recovery/leak test results.
+- Installer/uninstaller with clean service/adapter/route/DNS cleanup.
+- Third-party notices, license audit, release notes.
+- Release artifacts, checksums and signing decision.
+
+### 10.2 Exit criteria
+
+- [ ] No open critical/high security findings; medium findings documented.
+- [ ] Fuzz/soak/performance/recovery tests meet targets or disclose gaps.
+- [ ] Clean install/uninstall on a test machine; no stale state.
+- [ ] `cargo-deny` clean; notices complete.
+- [ ] Release checklist signed off by the user.
+- [ ] Every claimed feature has a test or field report.
+
+### 10.3 Evidence
+
+- Security review report.
+- Test result bundles.
+- Install/uninstall logs.
+- Checksums and release notes.
+
+### 10.4 Non-goals
+
+- No new major features. v1.0 is hardening and release, not scope expansion.
+
+---
+
+## 11. Release gates
+
+| Release | Milestone | What it means | What it does not mean |
+|---|---|---|---|
+| v0.1 | M3 | Local protocol/server demo; internal | Not system-wide; not real internet aggregation |
+| v0.2-alpha | M4 | System-wide Windows tunnel against a local server | Not field-validated; no VPS/phones |
+| v0.2 | M5 | Field-validated with a VPS and two phones | Not polished; no desktop UI; limited carrier support |
+| v0.9 | M6 | Desktop beta | Not security-hardened/released |
+| v1.0 | M7 | Hardened release | Not anonymity; not universal carrier support |
+
+Each release must state its limitations and the evidence behind its claims.
+
+---
+
+## 12. Simulated vs real labeling
+
+| Label | Meaning | Allowed claims |
+|---|---|---|
+| **Simulated** | Deterministic simulator with virtual paths | Protocol/scheduler behavior under modeled conditions |
+| **Local** | WSL2/Docker on one host, shared uplink | Integration, NAT, reordering, failover logic |
+| **Field** | VPS + real phones/carriers | Real throughput/failover for that topology and date |
+| **Target** | Acceptance criterion | "We aim for X", never "we achieve X" |
+
+A number without a label is a bug in the documentation.
+
+---
+
+## 13. Definition of Done
+
+A milestone is done when:
+
+- Its exit criteria are met and checked off.
+- Evidence is stored in the repository or a linked report.
+- Documentation is updated to match reality.
+- No secrets or private data are committed.
+- The user has reviewed the result at the gate.
+- Known limitations and unverified claims are explicit.
+
+---
+
+## 14. Change control
+
+- A scope change requires an update to this document, [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), and the affected requirements.
+- A protocol change requires an update to [docs/PROTOCOL.md](docs/PROTOCOL.md), [DECISIONS.md](DECISIONS.md) and tests.
+- A new dependency requires a license/security review.
+- A new privileged operation requires a threat-model update and explicit user approval.
+- No milestone is skipped. A later milestone may start only when its dependencies' exit criteria are met.
+
+---
+
+## 15. Current status and next step
+
+**Current:** Milestone 0 is approved (G0, 2026-11-24), including the MIT OR Apache-2.0 license choice. **G2 read-only discovery is complete (2026-11-24). G1 remains pending. No implementation exists. No system changes have been made.**
+
+**Next step:** approve **G1** (toolchain install), then install and verify the toolchain, initialize git, and start M1.
+
+1. **G1:** install Rust, VS Build Tools and the Windows SDK; verify `cl`, `rustc`, `cargo`.
+2. Initialize git and commit the approved documents.
+3. Start M1: workspace scaffold and adapter enumeration.
+4. Connect both phones for characterization when convenient; no privileged changes are needed for M1.
+
+Do not create a Wintun adapter, change routes/DNS, or run privileged tests until M4 and **G3** approval.
