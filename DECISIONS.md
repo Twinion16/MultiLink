@@ -1,7 +1,7 @@
 # DECISIONS — MultiLink
 
-**Status:** Milestone 0 decision record (G0 approved)
-**Last updated:** 2026-11-24
+**Status:** Milestone 0 decision record (G0 approved); M1 refinement decisions added
+**Last updated:** 2026-12-22
 **Format:** Architecture Decision Records (ADRs), lightweight.
 
 Status values:
@@ -45,6 +45,8 @@ Status values:
 | 0026 | No telemetry in v1 | Accepted |
 | 0027 | No kill switch in v1 | Proposed |
 | 0028 | Windows 11 only for v1 | Proposed |
+| 0029 | M1 native Win32 discovery and interface-bound probe refinement | Accepted |
+| 0030 | Provisional copyright holder: MultiLink contributors | Accepted (provisional) |
 
 ---
 
@@ -266,7 +268,7 @@ Status values:
 **Status:** Accepted at G0 (2026-11-24)
 **Date:** 2026-11-24
 **Context:** The project wants broad reuse and compatibility with Rust dependencies and Wintun's prebuilt DLL terms.
-**Decision:** License MultiLink's own code under MIT OR Apache-2.0. Bundle the unmodified Wintun DLL under WireGuard LLC's prebuilt-binary license, include the license, and use only the permitted API. Do not link GPL-only code.
+**Decision:** License MultiLink's own code under MIT OR Apache-2.0. Bundle the unmodified Wintun DLL under WireGuard LLC's prebuilt-binary license, include the license, and use only the permitted API. Do not link GPL-only code. LICENSE files (`LICENSE-MIT`, `LICENSE-APACHE`) were added on 2026-11-27 with copyright holder recorded provisionally as "MultiLink contributors" (ADR-0030).
 **Consequences:**
 - Permissive and familiar to Rust users.
 - Wintun DLL redistribution must follow its terms (no modification/reverse engineering; no standalone redistribution).
@@ -471,6 +473,80 @@ Status values:
 
 ---
 
+## ADR-0029 — M1 native Win32 discovery and interface-bound probe refinement
+
+**Status:** Accepted (M1 refinement, 2026-12-22)
+**Context:** The first M1 pass parsed read-only PowerShell cmdlets. That added shell/tool dependencies and could not provide direct LUID/interface metrics or real per-interface TCP binding evidence. M1 also needs honest behavior around NDIS filter pseudo-interfaces, duplicate tether subnets and transient probe failures.
+**Decision:**
+- Enumerate adapters with `GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_INCLUDE_ALL_INTERFACES, ...)`, enrich via `GetIfEntry2` and skip NDIS filter pseudo-interfaces where `InterfaceAndOperStatusFlags` bit `0x02` (`FilterInterface`) is set.
+- Enumerate routes/default routes with `GetIpForwardTable2` and join interface metrics from adapter data.
+- Keep evidence-bearing classification (`description`, `if_type`, `media`, `physical_medium`, `hardware_interface`) for this refinement; explicitly track PnP parent-bus/service evidence and manual override as not implemented.
+- Probe with fresh Winsock TCP sockets using `IP_UNICAST_IF` (IPv4, network byte order) and `IPV6_UNICAST_IF` (IPv6, host byte order), nonblocking connect with `select`, literal IP targets only (no DNS), timeout `1..=60000` ms (default 1000), default targets `1.1.1.1:443` and `[2606:4700:4700::1111]:443`.
+- Select adapters explicitly by case-insensitive alias, decimal ifIndex or LUID; without a selector, use only `Up` non-loopback/non-virtual/non-tunnel adapters.
+- Exit codes: `probe` returns `0` only when all probes succeed, `2` when any probe fails, `1` on selector/target/validation/runtime errors; `doctor` returns `0` when no check fails, `2` when a check fails, `1` on fatal error.
+- Keep everything read-only and standard-user; no Wintun, route, DNS, firewall, proxy, adapter or service changes. Raw JSON containing MAC/private addresses stays out of Git.
+**Consequences:**
+- Discovery/probes depend on native IP Helper/Winsock APIs, with no PowerShell parsing dependency.
+- Filter pseudo-interfaces are excluded and tests guard against regression.
+- USB-tether classification is still heuristic and FR-004/M1 remains open until PnP/manual-override work is done; two-phone field behavior remains unverified.
+- External timeouts can occur; one IPv6 1000 ms timeout was observed and succeeded on retry. Failures are reported honestly rather than hidden.
+**Alternatives:** Keep PowerShell cmdlets (rejected for M1 refinement due indirectness/shell dependency), resolve target hostnames (rejected to avoid resolver dependency), claim multipath connectivity from Wi-Fi probes (rejected; no phones/paths tested).
+**Revisit:** When phones are characterized and when adding PnP/manual override; reassess timeout/target UX in later field tests.
+
+**Follow-up (2026-12-22):** ADR-0031 implements PnP evidence and manual classification overrides; the statements above recording those items as not implemented describe the earlier refinement stage only.
+
+---
+
+## ADR-0030 — Provisional copyright holder: MultiLink contributors
+
+**Status:** Accepted (provisional, 2026-11-27)
+**Context:** G0 selected MIT OR Apache-2.0, so the repository needed license files with a copyright notice before initial commit, but no final legal entity or individual holder had been designated.
+**Decision:** Record **"MultiLink contributors"** as the copyright holder in `LICENSE-MIT` (`Copyright (c) 2026 MultiLink contributors`), `LICENSE-APACHE` (`Copyright 2026 MultiLink contributors`), and workspace metadata as a provisional designation. Confirm the final legal holder/name before any public release and update the license files/notices if it differs.
+**Consequences:**
+- License files are present and consistent with the selected dual license for development.
+- The designation is provisional and is not a final legal opinion or entity choice; release review must confirm it.
+**Alternatives:** Leave copyright placeholder blank (blocked proper license notice), invent/assume a legal entity (not authorized).
+**Revisit:** Before the first public release / G5.
+
+---
+
+## ADR-0031 — PnP identity evidence and manual adapter classification overrides
+
+**Status:** Accepted (M1, 2026-12-22)
+**Context:** FR-004 requires USB-tether classification to use device/bus evidence where possible and to provide a manual override. Description/media heuristics alone are insufficient for unusual drivers or phones, and users need an escape hatch without editing code.
+**Decision:**
+- Read-only PnP identity lookup per adapter: `ConvertInterfaceLuidToGuid` -> network class registry `Connection\PnpInstanceID` -> `CM_Locate_DevNodeW` -> CfgMgr32 enumerator (`CM_DRP_ENUMERATOR_NAME`) and service (`CM_DRP_SERVICE`), plus bounded parent-enumerator chain via `CM_Get_Parent`.
+- Emit only safe evidence labels (`pnp_bus`, `pnp_service`, `pnp_parent_chain`), never raw PnP instance IDs/serials. Missing PnP data omits evidence rather than failing discovery.
+- Classify USB tether when the PnP service contains `rndis`/`usbncm`/`tether` in addition to description/media evidence; generic USB Ethernet controllers remain `ethernet`. Classify Bluetooth from a `BTH*` enumerator or `bthpan` service in addition to existing evidence.
+- Read optional read-only JSON config from `--config PATH` > `MULTILINK_CONFIG` > `%APPDATA%\MultiLink\config.json` (if present), with `adapter_overrides` mapping selector (case-insensitive alias, decimal ifIndex, or 16-hex-digit LUID) to class. Repeatable CLI `--override SELECTOR=CLASS` values apply after file overrides; later matches win.
+- Apply overrides in memory for the invocation: class becomes the target, confidence becomes `manual`, `manual_override` evidence and a note are appended; unmatched selectors emit a warning; invalid config/overrides exit `1`. Discovery, `doctor`, and `probe` share the same effective options.
+**Consequences:**
+- Classification is diagnosable via JSON evidence and can be corrected without persistence; PnP lookup adds Registry/CfgMgr32 read-only calls to discovery.
+- Real phone USB-tether behavior, duplicate subnets and per-interface binding still require the pending two-phone field plan; overrides must not be presented as field verification.
+- Overrides are in-memory only in M1; persistent config writing/DPAPI secret storage belongs to later milestones.
+**Alternatives:** Description-only heuristics (rejected; FR-004 gap), WMI/PowerShell PnP queries (rejected; shell dependency and slower), persisting overrides automatically (rejected for read-only M1).
+**Revisit:** During the two-phone characterization, and when config persistence/validation expands in later milestones.
+
+---
+
+## ADR-0032 — CI workflow and third-party license/notices enforcement
+
+**Status:** Accepted (M1, 2026-12-22)
+**Context:** NFR-027, NFR-053 and NFR-060 require formatting, lints, tests, license checks and a third-party notices inventory. The workspace previously had none of these configured.
+**Decision:**
+- Add `.github/workflows/ci.yml` with a Windows job running `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`, plus a dependency-policy job running `scripts/check-licenses.ps1` and `cargo deny check`.
+- Add `deny.toml` allowing `MIT`, `Apache-2.0`, `Unlicense` and `Unicode-3.0`, denying unknown registries/git sources and wildcard requirements, and enabling advisories/bans.
+- Add `THIRD_PARTY_NOTICES.md` listing every resolved third-party package/version and `scripts/check-licenses.ps1` to verify license allowlist compliance and notices/version synchronization against `cargo metadata --format-version 1 --locked`.
+- Keep all checks non-privileged; never run Wintun/route/DNS/firewall tests in CI.
+**Consequences:**
+- Every dependency change requires updating `Cargo.lock` and `THIRD_PARTY_NOTICES.md`; the local script fails on unallowlisted licenses or missing notice rows.
+- CI runs on GitHub Actions and has not been executed in this local session; `cargo-deny` is configured but was not installed/run locally. The local fmt/clippy/test/license-script checks passed on 2026-12-22.
+- Wintun's prebuilt DLL and its separate license are not Cargo dependencies; they must be added to the notices/license audit when/if vendored in M4.
+**Alternatives:** Rely on manual review (rejected), allow all OSI licenses (rejected; weakens license compatibility), `cargo-deny` only without notices sync check (rejected; notices can drift).
+**Revisit:** When dependencies change, before installing `cargo-deny`/running the workflow, and at release (M7).
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -485,6 +561,10 @@ Status values:
 | 2026-11-24 | Reject MPTCP / MP-QUIC / WireGuard-only | Rejected | See ADR-0011–0013 |
 | 2026-11-24 | Reject OpenMPTCProuter/Plexo/ZeroTier as bases | Rejected | Reference only |
 | 2026-11-24 | License MIT OR Apache-2.0 | Accepted | G0 approval; add LICENSE files |
+| 2026-11-27 | Provisional copyright holder "MultiLink contributors" | Accepted (provisional) | LICENSE files added; confirm final holder before release (ADR-0030) |
+| 2026-12-22 | M1 native Win32 discovery + interface-bound probes | Accepted | ADR-0029; refinement verified locally |
+| 2026-12-22 | PnP evidence + read-only config/CLI manual overrides | Accepted | ADR-0031; unit/CLI tested; phone field characterization pending |
+| 2026-12-22 | CI workflow + cargo-deny config + notices/license script | Accepted | ADR-0032; local license script/fmt/clippy/test pass; CI/cargo-deny not yet run locally |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |
@@ -495,7 +575,7 @@ Status values:
 
 ## Open decisions
 
-1. Copyright holder and LICENSE file wording (license selected: MIT OR Apache-2.0 at G0).
+1. Copyright holder final legal name/entity confirmation (LICENSE files currently use provisional "MultiLink contributors" per ADR-0030).
 2. IPv6 at v1: block or carry.
 3. Kill switch at v1.
 4. Multi-user server at v1.

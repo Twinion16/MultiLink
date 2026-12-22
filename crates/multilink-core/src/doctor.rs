@@ -1,4 +1,5 @@
-use crate::discovery::discover;
+use crate::config::DiscoveryOptions;
+use crate::discovery::{discover_with_options, utc_now_rfc3339};
 use crate::model::{AdapterClass, DoctorCheck, DoctorReport, DoctorStatus, InterfaceStatus};
 use anyhow::Result;
 use std::process::Command;
@@ -39,6 +40,12 @@ fn check_cmd(
 }
 
 pub fn doctor() -> Result<DoctorReport> {
+    doctor_with_options(&DiscoveryOptions::default())
+}
+
+/// Run environment and network diagnostics with optional in-memory discovery
+/// options (for example manual adapter classification overrides).
+pub fn doctor_with_options(options: &DiscoveryOptions) -> Result<DoctorReport> {
     let mut checks = vec![
         check_cmd(
             "rustc",
@@ -107,7 +114,7 @@ pub fn doctor() -> Result<DoctorReport> {
     }
 
     // Discovery-based checks
-    match discover() {
+    match discover_with_options(options) {
         Ok(snap) => {
             let up = snap
                 .adapters
@@ -129,6 +136,72 @@ pub fn doctor() -> Result<DoctorReport> {
                     None
                 },
             });
+
+            let required_native_fields = snap.adapters.iter().all(|a| {
+                a.if_index != 0
+                    && a.luid.starts_with("0x")
+                    && a.luid.len() == 18
+                    && a.luid != "0x0000000000000000"
+                    && !a.classification.evidence.is_empty()
+            });
+            let speed_count = snap
+                .adapters
+                .iter()
+                .filter(|a| a.link_speed_bps.is_some())
+                .count();
+            let counter_count = snap
+                .adapters
+                .iter()
+                .filter(|a| a.counters.rx_bytes.is_some() && a.counters.tx_bytes.is_some())
+                .count();
+            checks.push(DoctorCheck {
+                id: "native_discovery".into(),
+                status: if required_native_fields {
+                    DoctorStatus::Ok
+                } else {
+                    DoctorStatus::Warn
+                },
+                summary: format!(
+                    "Native Win32 discovery populated {} adapters",
+                    snap.adapters.len()
+                ),
+                detail: Some(format!(
+                    "{} report link speed; {} report byte counters; {} routes enumerated",
+                    speed_count,
+                    counter_count,
+                    snap.routes.len()
+                )),
+                recommendation: if required_native_fields {
+                    None
+                } else {
+                    Some(
+                        "Run `multilink discover --json` and inspect adapter notes/Win32 errors."
+                            .into(),
+                    )
+                },
+            });
+
+            match crate::probe::winsock_ready() {
+                Ok(()) => checks.push(DoctorCheck {
+                    id: "probe_transport".into(),
+                    status: DoctorStatus::Ok,
+                    summary: "Winsock ready for interface-bound probes".into(),
+                    detail: Some(
+                        "IPv4 uses IP_UNICAST_IF; IPv6 uses IPV6_UNICAST_IF (per socket)".into(),
+                    ),
+                    recommendation: None,
+                }),
+                Err(error) => checks.push(DoctorCheck {
+                    id: "probe_transport".into(),
+                    status: DoctorStatus::Fail,
+                    summary: "Winsock probe transport unavailable".into(),
+                    detail: Some(error),
+                    recommendation: Some(
+                        "Check Winsock/network stack health before running `multilink probe`."
+                            .into(),
+                    ),
+                }),
+            }
 
             let has_default_v4 = snap
                 .default_routes
@@ -160,6 +233,42 @@ pub fn doctor() -> Result<DoctorReport> {
                     None
                 } else {
                     Some("Connect to a network before running MultiLink.".into())
+                },
+            });
+
+            let has_default_v6 = snap
+                .default_routes
+                .iter()
+                .any(|r| r.address_family == "ipv6");
+            checks.push(DoctorCheck {
+                id: "default_route_v6".into(),
+                status: if has_default_v6 {
+                    DoctorStatus::Ok
+                } else {
+                    DoctorStatus::Warn
+                },
+                summary: if has_default_v6 {
+                    "IPv6 default route present".into()
+                } else {
+                    "No IPv6 default route found (IPv4-first v1 data path)".into()
+                },
+                detail: snap
+                    .default_routes
+                    .iter()
+                    .find(|r| r.address_family == "ipv6")
+                    .map(|r| {
+                        format!(
+                            "{} via {} (ifIndex {})",
+                            r.address_family, r.gateway, r.interface_index
+                        )
+                    }),
+                recommendation: if has_default_v6 {
+                    None
+                } else {
+                    Some(
+                        "IPv6 is not required for the v1 data path; confirm the M4 IPv6 leak policy before privileged testing."
+                            .into(),
+                    )
                 },
             });
 
@@ -217,31 +326,16 @@ pub fn doctor() -> Result<DoctorReport> {
                 summary: "Adapter discovery failed".into(),
                 detail: Some(e.to_string()),
                 recommendation: Some(
-                    "Run PowerShell discovery commands manually and check permissions.".into(),
+                    "Run `multilink discover` directly and inspect the native Win32 error details."
+                        .into(),
                 ),
             });
         }
     }
 
     let ok = !checks.iter().any(|c| c.status == DoctorStatus::Fail);
-    let ts = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "(Get-Date).ToUniversalTime().ToString('o')",
-        ])
-        .output()
-        .ok()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .trim_matches('"')
-                .to_string()
-        })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into());
     Ok(DoctorReport {
-        timestamp_utc: ts,
+        timestamp_utc: utc_now_rfc3339(),
         ok,
         checks,
     })

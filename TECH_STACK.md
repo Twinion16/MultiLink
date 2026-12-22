@@ -1,10 +1,10 @@
 # TECH STACK — MultiLink
 
 **Status:** Milestone 0 approved (G0); living document
-**Last updated:** 2026-11-24
+**Last updated:** 2026-12-22
 **Scope:** Languages, crates, platform APIs, build and test tooling, licensing.
 
-Version numbers below were checked against crates.io and the Rust release channel on **2026-11-24**. They are starting points, not a commitment to never upgrade. `Cargo.lock` will pin the exact dependency graph for every build.
+Version numbers below were checked against crates.io and the Rust release channel on **2026-11-24**, unless a later verified status is noted. They are starting points, not a commitment to never upgrade. `Cargo.lock` pins the exact dependency graph for every build; the M1 implementation now uses Rust 1.100.0 per `rust-toolchain.toml`.
 
 ---
 
@@ -28,13 +28,13 @@ Version numbers below were checked against crates.io and the Rust release channe
 | Language | Rust, edition 2024 | Stable **1.100.0** (2026-11-09 channel at time of check) |
 | Windows target | `x86_64-pc-windows-msvc` | MSVC ABI; required for Wintun and Windows APIs |
 | Linux target | `x86_64-unknown-linux-gnu`; optional `musl` | Server; `musl` for a portable static binary |
-| C/C++ toolchain | Visual Studio 2022 Build Tools, MSVC v143 | **Not installed yet**; requires administrator approval |
-| Windows SDK | Windows 11 SDK (10.0.26100 or newer) | Installed with the VS Build Tools workload |
+| C/C++ toolchain | Visual Studio 2022 Build Tools, MSVC v143 | **Installed/verified by G1 (2026-11-27):** Build Tools 17.14.45, MSVC 14.44.35207, cl 19.44.35230 |
+| Windows SDK | Windows 11 SDK (10.0.26100 or newer) | **Installed/verified by G1:** 10.0.26100.0 |
 | Frontend runtime | Node.js 26.3.0, npm 12.0.1 | Already installed; used only for the Tauri UI |
 | Server dev environment | WSL2 Kali Linux, kernel 6.18.33.2 | `/dev/net/tun` and `ip tuntap` verified |
 | Server deployment | Ubuntu 24.04 LTS or Debian 12 | Target VPS parity; same binary as WSL2 |
 | Containers | Docker CLI 29.8.2 | Daemon currently stopped; optional for dev |
-| Version control | Git 2.56.1 | Repository not initialized yet |
+| Version control | Git 2.56.1 | Repository initialized 2026-11-27; initial commit `bcc910a` |
 
 ### 2.1 Rust components
 
@@ -43,7 +43,7 @@ rustup default stable-x86_64-pc-windows-msvc
 rustup component add rustfmt clippy llvm-tools-preview
 ```
 
-`rust-toolchain.toml` will pin the channel and components so a fresh checkout builds with the same compiler. The exact pinned version is chosen when the toolchain is installed; the current stable at research time is 1.100.0.
+`rust-toolchain.toml` pins Rust **1.100.0** with `rustfmt`, `clippy`, `llvm-tools-preview` and target `x86_64-pc-windows-msvc`, so a fresh checkout uses the same compiler/components. G1 installed it after checksum verification.
 
 ### 2.2 Why Rust
 
@@ -96,6 +96,8 @@ MultiLink/
 ```
 
 `multilink-proto` has no Windows or Linux dependency. It is `no_std`-friendly where practical and is the main target for property tests, fuzzing and simulation. Platform crates depend on it, never the reverse.
+
+**Current M1 workspace (2026-12-22):** only `crates/multilink-core` (native Win32 discovery, classification, PnP evidence, config/overrides, doctor, interface probes, models) and `crates/multilink-cli` (`multilink` binary: `discover`, `doctor`, `probe`) exist in `Cargo.toml`. The multi-crate layout above is the planned M2+ target. Current M1 dependencies are `anyhow` 1.0.105, `clap` 4.6.10, `serde` 1.0.229, `serde_json` 1.0.154 and `windows-sys` 0.61.2 (exact versions resolved in `Cargo.lock`). A CI workflow (`.github/workflows/ci.yml`), `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` now exist; local fmt/clippy/test/license-script checks pass, while `cargo-deny` itself and GitHub Actions have not been executed locally.
 
 ---
 
@@ -325,7 +327,9 @@ cargo bench -p multilink-proto
 cargo +nightly fuzz run packet_parser
 ```
 
-Windows-specific tests are marked `#[cfg(windows)]` and require an elevated test harness. They are not run in ordinary CI.
+Windows-specific tests that touch privileged functionality (Wintun, routes, DNS) require an elevated manual test harness and are not run in ordinary CI. The M1 discovery/diagnostic/probe tests run as a standard user with `cargo test --workspace` (2026-12-22: 46 passing).
+
+**Current M1 state (2026-12-22):** `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` are present; the workflow runs Windows fmt/clippy/test and a dependency-policy job with `cargo deny check`. Local `cargo fmt --all -- --check`, strict `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `scripts/check-licenses.ps1` pass. `cargo-deny`, `nextest`, fuzzing, benchmarks and GitHub Actions execution are still pending/not run in this environment.
 
 ### 8.2 CI matrix
 
@@ -369,7 +373,7 @@ The installer choice is deferred to M7. The important requirement is a reliable 
 
 ### 9.1 Project license
 
-**MIT OR Apache-2.0** for MultiLink's own code. This is a permissive dual license compatible with the Rust ecosystem and with the Wintun prebuilt-binary license. It was **approved at G0 on 2026-11-24**. The LICENSE files and copyright holder will be added when the repository is initialized.
+**MIT OR Apache-2.0** for MultiLink's own code. This is a permissive dual license compatible with the Rust ecosystem and with the Wintun prebuilt-binary license. It was **approved at G0 on 2026-11-24**. The `LICENSE-MIT` and `LICENSE-APACHE` files were added on 2026-11-27 and record **MultiLink contributors** as the provisional copyright holder; confirm the final legal holder before public release (see ADR-0030 in [DECISIONS.md](DECISIONS.md)).
 
 ### 9.2 Third-party licenses
 
@@ -391,7 +395,7 @@ The installer choice is deferred to M7. The important requirement is a reliable 
 | glorytun / mud / MLVPN (reference) | BSD-2-Clause | Reference only; no code copied |
 | ZeroTier (reference) | MPL-2.0 + nonfree source-available portions | **Not used.** License and architecture do not fit |
 
-A generated `THIRD_PARTY_NOTICES.md` will be part of the release. `cargo-deny` enforces the allowlist in CI.
+`THIRD_PARTY_NOTICES.md` is maintained and checked locally by `scripts/check-licenses.ps1` (31 resolved packages, 29 third-party, all on the allowlist). `deny.toml` and CI's dependency-policy job enforce the same allowlist/source policy with `cargo-deny`; the workflow and `cargo-deny` binary have not yet been executed locally (2026-12-22). When the Wintun DLL is vendored in M4, its separate license text and hash must be added to the notices/license audit.
 
 ### 9.3 Legal notes
 

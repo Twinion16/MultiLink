@@ -1,10 +1,44 @@
 # TEST STRATEGY — MultiLink
 
 **Status:** Milestone 0 approved (G0); living document
-**Last updated:** 2026-11-24
+**Last updated:** 2026-12-22
 **Purpose:** Define how every claimed behavior is verified, what counts as evidence, and what is explicitly not tested.
 
-No implementation exists. Test IDs below are planned; none have been executed. Results will be recorded with the date, environment, commands and raw output.
+A read-only Milestone 1 implementation exists and was locally verified on 2026-12-22 (46 tests passing; see §0). Planned tests for later milestones are listed below and are **not executed** unless recorded in §0 or a linked field report. Results are recorded with date, environment, commands and raw/redacted output.
+
+---
+
+## 0. M1 executed verification (2026-12-22)
+
+**Scope:** standard-user read-only discovery, diagnostics and interface-bound TCP probes on Windows 11 Pro 10.0.26200 (`x86_64-pc-windows-msvc`, Rust 1.100.0). No Wintun, tunnel, route, DNS, firewall, proxy or adapter changes.
+
+Commands (all exit `0`):
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pwsh -NoProfile -File scripts/check-licenses.ps1
+```
+
+| Suite | Location | Result |
+|---|---|---|
+| Unit tests | `crates/multilink-core/src/{config,discovery,doctor,probe}.rs` | 33 passed |
+| Native discovery integration | `crates/multilink-core/tests/native_discovery.rs` | 3 passed |
+| Interface probes | `crates/multilink-core/tests/interface_probe.rs` | 3 passed |
+| CLI JSON/override/exit contracts | `crates/multilink-cli/tests/cli.rs` | 7 passed |
+| **Total** | | **46 passed, 0 failed** |
+
+Additional live evidence is recorded in [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) §5 and [PROJECT_STATE.md](PROJECT_STATE.md) §9.3:
+
+- Native `GetAdaptersAddresses` + `GetIfEntry2` + `GetIpForwardTable2`: 24 real adapters (9 up, 15 down) on the latest run, filter pseudo-interfaces excluded, 56 routes (29 IPv4/27 IPv6), IPv4/IPv6 default routes via Wi-Fi; 16 adapters carried PnP bus/service/parent evidence.
+- `doctor`: `ok=true`, 13 checks; warnings for `tunnel_adapters` and `usb_tether` (0 detected).
+- Interface-bound probes: Wi-Fi `--interface WiFi --timeout-ms 3000` succeeded 2/2 for IPv4/IPv6 (25,281 us / 28,380 us). An earlier run hit a transient IPv6 1000 ms timeout (exit `2`) and retries at 1000/3000/5000 ms succeeded both families; recorded honestly.
+- Manual override: `discover --override WiFi=tunnel --json` applied in memory (`manual` confidence, `manual_override` evidence) in live verification; unit/CLI tests cover config+CLI precedence, probe propagation, unmatched warning and invalid input.
+- License script: 31 resolved packages (29 third-party) allowlisted and all listed in `THIRD_PARTY_NOTICES.md`.
+- Safety recheck: standard user, no MultiLink/Wintun adapter, no `10.77.*` route, proxy off, no raw JSON committed; temporary JSON deleted.
+
+**Not executed / pending:** two-phone USB-tether characterization ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)); `cargo-deny` binary and GitHub Actions workflow; protocol/simulation tests; Wintun/route/DNS/service tests; VPS/field tests; performance/soak/security suites below. `discover`/`probe` JSON contract tests use loopback and live host data, not committed raw snapshots (to avoid committing MAC/private addresses).
 
 ---
 
@@ -111,8 +145,9 @@ No implementation exists. Test IDs below are planned; none have been executed. R
 ### 4.2 Platform code
 
 - Windows API wrappers are tested with recorded fixtures where possible.
-- Code that cannot run on Linux is `#[cfg(windows)]` and tested manually on Windows.
+- Code that cannot run on Linux is `#[cfg(windows)]` or Windows-only and tested manually on Windows.
 - No test may require administrator rights unless it is explicitly in the Windows system suite.
+- M1 evidence (2026-12-22): 46 tests in `multilink-core`/`multilink-cli` (unit tests in `multilink-core/src/` and Windows integration tests in `crates/multilink-core/tests/` and `crates/multilink-cli/tests/`) pass as a standard user. Loopback probe tests bind local listeners only; CLI tests exercise loopback targets, config/override precedence and clean up temporary config files.
 
 ---
 
@@ -337,6 +372,8 @@ Usability tests are manual and recorded with notes/screenshots. Screenshots must
 
 ### 14.1 CI jobs
 
+**Current state (2026-12-22):** `.github/workflows/ci.yml` runs a Windows fmt/clippy/test job and a dependency-policy job with `scripts/check-licenses.ps1` plus `cargo deny check`; `deny.toml` and `THIRD_PARTY_NOTICES.md` exist and the local license script passes. The workflow has not been executed on GitHub Actions and `cargo-deny` was not installed/run locally. The matrix below is the target; `nextest`, `audit`, fuzzing and coverage jobs are planned for later milestones.
+
 | Job | Runner | Command/scope |
 |---|---|---|
 | `fmt` | Ubuntu | `cargo fmt --all --check` |
@@ -457,5 +494,7 @@ Before v1.0:
 - A test pass does not prove the absence of vulnerabilities.
 - Windows build 26200 behavior may differ from other Windows 11 builds.
 - Carrier tethering behavior can change without notice.
+- M1 classifier tests cover PnP enumerator/service/parent evidence, description heuristics, generic USB Ethernet non-tether behavior and manual override parsing/precedence/warnings; real two-phone USB-tether classification and field behavior are still pending.
+- External probe results depend on network conditions: a single IPv6 probe timed out at 1000 ms and succeeded on retry, so probe failures must be interpreted with retries and network evidence.
 
 These limitations must appear in release notes and field reports.

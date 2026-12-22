@@ -1,7 +1,7 @@
 # MILESTONES — MultiLink
 
-**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 in progress
-**Last updated:** 2026-11-24
+**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 next
+**Last updated:** 2026-12-22
 **Purpose:** Define what each milestone delivers, how it is verified, and what is explicitly out of scope.
 
 A milestone is complete only when its exit criteria are met and the evidence is recorded. Compiling code is not a milestone.
@@ -24,7 +24,7 @@ A milestone is complete only when its exit criteria are met and the evidence is 
 | Milestone | Version | Goal | Duration | Approval | Status |
 |---|---|---|---:|---|---|
 | **M0** | — | Research, architecture, docs, environment verification | 2–3 d | **G0** | **Approved 2026-11-24** |
-| **M1** | — | Discovery CLI and environment characterization | 6–10 d | G1 complete; G2 complete | In progress (first pass) |
+| **M1** | - | Discovery CLI and environment characterization | 6–10 d | G1 complete; G2 complete | Implementation verified; two-phone field characterization pending |
 | **M2** | — | Protocol core and deterministic simulation | 12–18 d | — | Not started |
 | **M3** | v0.1 | Local Linux server integration | 8–12 d | — | Not started |
 | **M4** | v0.2-alpha | Wintun, routes, DNS, Windows service | 10–16 d | G3 | Not started |
@@ -40,7 +40,7 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 
 **Goal:** Decide whether the product is feasible, what to build, and how it will be verified — before writing implementation code.
 
-**Status:** Approved at G0 on 2026-11-24. No implementation has started. No system changes have been made.
+**Status:** Approved at G0 on 2026-11-24. Historical record: at M0 completion no implementation existed and no system changes had been made. Later G1/M1 work is tracked below and in [PROJECT_STATE.md](PROJECT_STATE.md).
 
 ### 3.1 Deliverables
 
@@ -80,7 +80,7 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 - `docs/PROTOCOL.md` contains the draft wire format and open protocol questions.
 - **G0 approval recorded 2026-11-24:** architecture, protocol direction, MIT OR Apache-2.0 license, and milestone plan.
 - **G2 read-only discovery completed 2026-11-24, 16:59–17:00 IST:** adapters, IPv4/IPv6 addresses, routes, DNS, firewall/proxy state, listeners and limited reachability. No system changes. Evidence: `PROJECT_STATE.md` §4 and §9.1. IPv6 is active; phone tethering remains unverified.
-- **G1 toolchain install remains pending.**
+- **G1 toolchain install completed and verified 2026-11-27:** VS Build Tools 2022/MSVC/SDK and Rust 1.100.0 (rustfmt, clippy) installed as approved; smoke test passed. Evidence: `PROJECT_STATE.md` §5, §6.1 and §9.2.
 
 ### 3.4 M0 non-goals
 
@@ -98,36 +98,38 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 
 **Version:** Internal.
 **Duration:** 6–10 engineer-days.
-**Dependencies:** G1 toolchain install (pending); G2 read-only discovery (complete 2026-11-24).
+**Dependencies:** G1 toolchain install (complete 2026-11-27); G2 read-only discovery (complete 2026-11-24).
 
-**G2 status:** read-only discovery is complete and recorded in [PROJECT_STATE.md](PROJECT_STATE.md) §4 and §9.1. It confirmed active IPv6 and no existing tunnel adapter. It does **not** replace the M1 `discover --json` deliverable, and it does not verify phone tethering.
+**G2 status:** read-only discovery is complete and recorded in [PROJECT_STATE.md](PROJECT_STATE.md) §4 and §9.1. It confirmed active IPv6 and no existing tunnel adapter. It does not replace the M1 `discover --json` deliverable and does not verify phone tethering.
+
+**M1 status (2026-12-22):** native discovery, diagnostics, interface-bound probes, PnP evidence and read-only config/CLI overrides, CI/license tooling, 46 tests and docs are implemented and locally verified ([docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md); [PROJECT_STATE.md](PROJECT_STATE.md) §9.3). M1 formal closure remains open only for the two-phone field characterization ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)); `cargo-deny`/GitHub Actions have not been run locally yet. M2 protocol work can start independently.
 
 ### 4.1 Deliverables
 
-- `multilink discover --json` and human-readable output.
-- `multilink doctor` with actionable checks.
-- Adapter classification with evidence (Wi-Fi, Ethernet, USB tether, Bluetooth, virtual, loopback).
-- Per-interface reachability probes that do not change configuration.
-- Unit/snapshot tests and recorded fixtures.
-- Phone characterization note: adapters, subnets, simultaneous tethering, Wi-Fi coexistence.
+- [x] `multilink discover --json` and human-readable output.
+- [x] `multilink doctor` with actionable checks.
+- [x] Adapter classification with evidence (Wi-Fi, Ethernet, USB tether, Bluetooth, virtual, loopback): PnP bus/service/parent evidence plus manual config/CLI overrides implemented and tested.
+- [x] Per-interface reachability probes that do not change configuration (`IP_UNICAST_IF`/`IPV6_UNICAST_IF`).
+- [x] Unit and integration tests (46 passing); raw JSON fixtures are not committed.
+- [ ] Phone characterization note: adapters, subnets, simultaneous tethering, Wi-Fi coexistence — plan exists, execution pending (no phones connected).
 
 ### 4.2 Exit criteria
 
-- [ ] Every adapter is enumerated with name, description, ifIndex, LUID, MAC, status, type, IPv4/IPv6 addresses, prefixes, gateways, DNS, metrics, MTU, link speed and counters.
-- [ ] USB tether classification uses device/bus evidence, not only the description string; a manual override exists.
-- [ ] Default route and gateway per adapter are identified; shared gateway/subnet warnings appear.
-- [ ] Per-interface probes work without administrator rights and leave no persistent state.
-- [ ] `discover --json` is machine-readable and covered by snapshot tests.
-- [ ] `doctor` explains missing prerequisites and unsafe configurations.
-- [ ] Both phones are tested, or the report explicitly marks them unverified.
-- [ ] No routes, DNS, firewall or adapter state is changed.
+- [x] Every adapter is enumerated with name, description, ifIndex, LUID, MAC, status, type, IPv4/IPv6 addresses, prefixes, gateways, DNS, metrics, MTU, link speed and counters (optional fields may be null with a note if a Win32 call lacks data).
+- [x] USB tether classification uses device/bus evidence, not only the description string; a manual override exists. **Implemented/tested:** PnP enumerator/service/parent evidence (`pnp_bus`, `pnp_service`, `pnp_parent_chain`) plus read-only JSON and `--override SELECTOR=CLASS` manual overrides; live PnP evidence on 16 adapters. Real phone behavior still pending field verification.
+- [ ] Default route and gateway per adapter are identified; shared gateway/subnet warnings appear. **Partial:** default routes and interface metrics are verified, and warning logic exists with unit tests, but shared gateway/subnet warnings have not been verified with two phones.
+- [x] Per-interface probes work without administrator rights and leave no persistent state.
+- [x] `discover --json` is machine-readable and covered by JSON contract/round-trip tests (no raw fixture snapshot is committed because it would contain private addresses/MACs).
+- [x] `doctor` explains missing prerequisites and unsafe configurations (toolchain checks, native discovery/probe transport, default routes, tunnel/USB warnings).
+- [x] Both phones are tested, or the report explicitly marks them unverified. **Marked unverified/pending** in [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) and [PROJECT_STATE.md](PROJECT_STATE.md) §10.1; M1 formal closure awaits that field evidence or explicit user waiver.
+- [x] No routes, DNS, firewall or adapter state is changed.
 
 ### 4.3 Evidence
 
-- JSON output for the current machine (with private addresses redacted in the committed report if desired).
-- Test output.
-- Phone characterization note with date, models, Android versions, carriers and results.
-- A statement of what was not verified.
+- Redacted JSON summaries and commands in [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) and [PROJECT_STATE.md](PROJECT_STATE.md) §4/§9.3; raw JSON cleaned up.
+- Test output: 46 passed (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-licenses.ps1` clean, 2026-12-22).
+- Phone characterization note: **pending** — execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) with date, devices, carriers and results when phones are connected.
+- A statement of what was not verified: [PROJECT_STATE.md](PROJECT_STATE.md) §10.
 
 ### 4.4 Non-goals
 
@@ -426,13 +428,12 @@ A milestone is done when:
 
 ## 15. Current status and next step
 
-**Current:** Milestone 0 is approved (G0, 2026-11-24), including the MIT OR Apache-2.0 license choice. **G2 read-only discovery is complete (2026-11-24). G1 remains pending. No implementation exists. No system changes have been made.**
+**Current:** G0 approved (2026-11-24), including MIT OR Apache-2.0 with provisional copyright holder **MultiLink contributors**. **G2 complete (2026-11-24). G1 complete and verified (2026-11-27). M1 non-hardware implementation complete and locally verified (2026-12-22):** read-only native discovery, PnP evidence/manual overrides, `doctor`, interface-bound probes, CI/license tooling and 46 tests are complete and committed. M1 formal closure awaits the two-phone field characterization (pending) or explicit waiver; `cargo-deny`/GitHub Actions have not been run locally. No bonding tunnel, Wintun adapter, route/DNS/firewall change or aggregation server exists; no system changes occurred in M1.
 
-**Next step:** approve **G1** (toolchain install), then install and verify the toolchain, initialize git, and start M1.
+**Next step:** start M2 protocol core and deterministic simulation while the phone plan remains tracked; record/close M1 field evidence when phones are available.
 
-1. **G1:** install Rust, VS Build Tools and the Windows SDK; verify `cl`, `rustc`, `cargo`.
-2. Initialize git and commit the approved documents.
-3. Start M1: workspace scaffold and adapter enumeration.
-4. Connect both phones for characterization when convenient; no privileged changes are needed for M1.
+1. Keep M1 changes committed (no raw JSON) and record the final M1 review once the phone gap is verified or explicitly waived.
+2. Execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) with both phones and record results.
+3. Begin M2: `multilink-proto` codec, Noise handshake, replay/reorder/scheduler, `multilink-sim` deterministic scenarios, tests/benchmarks; update notices/license policy for any new crate.
 
 Do not create a Wintun adapter, change routes/DNS, or run privileged tests until M4 and **G3** approval.

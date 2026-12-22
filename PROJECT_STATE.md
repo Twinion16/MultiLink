@@ -1,8 +1,8 @@
 # PROJECT_STATE — MultiLink
 
-**Status:** Milestone 0 — **G0 approved**; **G2 complete**; **G1 complete**; M1 in progress
-**Last updated:** 2026-11-27 16:10 IST
-**Snapshot type:** read-only inspection; no implementation
+**Status:** **G0 approved**; **G2 complete**; **G1 complete**; M1 non-hardware implementation complete and locally verified (two-phone field characterization pending); M2 next
+**Last updated:** 2026-12-22 21:45 IST
+**Snapshot type:** read-only inspection and non-privileged M1 verification; no network/system configuration changes
 **Purpose:** Record what is actually verified on this machine, what is only documented, and what remains unknown. If this file disagrees with another document, this file wins for environment facts.
 
 ---
@@ -21,13 +21,14 @@ No keys, PSKs, tokens, SSIDs, MAC addresses, packet captures or credentials are 
 
 ## 1. Bottom line
 
-- Milestone 0 research and architecture are **approved at G0 (2026-11-24)**, including the MIT OR Apache-2.0 license choice. **G2 read-only discovery is complete (2026-11-24). G1 toolchain installation is complete (2026-11-27) and verified. M1 is in progress.**
+- Milestone 0 research and architecture are **approved at G0 (2026-11-24)**, including the MIT OR Apache-2.0 license choice. **G2 read-only discovery is complete (2026-11-24). G1 toolchain installation is complete (2026-11-27) and verified. M1 non-hardware implementation is complete and locally verified (2026-12-22); formal M1 closure is pending two-phone USB-tether characterization.** M2 is next. **[V]**
 - **G1 installed (authorized):** VS Build Tools 2022 17.14.45, MSVC 14.44.35207 (cl 19.44.35230), Windows SDK 10.0.26100.0, Rustup 1.29.3, Rust 1.100.0 (x86_64-pc-windows-msvc), cargo 1.100.0, rustfmt 1.11.0-stable, clippy 0.1.100. Smoke test passed. **[V]**
-- **No network/system-boundary changes were made.** No Wintun adapter, route, DNS, firewall, driver, service, proxy, or Wi-Fi/Ethernet configuration change. G1 installed only the approved toolchain. **[V]**
-- Git repository initialized on 2026-11-27; `.gitignore` and MIT/Apache-2.0 license files added. M1 first-pass implementation exists (`discover --json`, `doctor`, tests, docs). **[V]**
-- The only active internet path observed during G2 was Wi-Fi. Both IPv4 and IPv6 were reachable at G2. No phone tethering was available during inspection. **[V, G2 snapshot]**
-- **IPv6 is active and reachable (G2).** An IPv4-only tunnel would leave IPv6 traffic outside the tunnel unless it is explicitly blocked. This confirms a real leak risk; it is not yet a tested tunnel behavior. **[V]**
-- M1 first pass is implemented: `multilink discover --json` and `multilink doctor` work read-only on this machine; `cargo fmt/clippy/test` pass. Remaining M1 gaps: Win32 `GetAdaptersAddresses`/`GetIfEntry2` path, per-interface bind probes, and two-phone characterization. No network configuration changes were made.
+- **No network/system-boundary changes were made.** No Wintun adapter, route, DNS, firewall, driver, service, proxy, or Wi-Fi/Ethernet configuration change during M0, G1 or M1 verification. G1 installed only the approved toolchain; M1 ran read-only, non-privileged commands. **[V]**
+- **Repository and licenses:** Git repository initialized 2026-11-27; `.gitignore`, `LICENSE-MIT` and `LICENSE-APACHE` committed in initial commit `bcc910a`. License: **MIT OR Apache-2.0**; copyright holder recorded as **MultiLink contributors (provisional)** in both LICENSE files and workspace metadata. Confirm the final legal holder/name before public release. `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` were added with M1 (31 resolved packages, 29 third-party, all allowlisted and inventoried). **[V]**
+- **M1 implementation complete and locally verified (2026-12-22):** native Win32 discovery (`GetAdaptersAddresses`, `GetIfEntry2`, `GetIpForwardTable2`), evidence-bearing classification with PnP bus/service/parent evidence (`pnp_bus`, `pnp_service`, `pnp_parent_chain`), read-only JSON config plus repeatable CLI `--override` manual overrides, `doctor`, and interface-bound IPv4/IPv6 TCP probes (`IP_UNICAST_IF`/`IPV6_UNICAST_IF`). `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `pwsh -NoProfile -File scripts/check-licenses.ps1` all exit `0`; **46 tests pass**. Latest live discovery (16:07Z) found 24 adapters (9 up, 15 down), 56 routes (29 IPv4/27 IPv6), 2 default routes, 0 warnings, and PnP evidence on 16 adapters; Wi-Fi probes succeeded 2/2 for both families at 3000 ms. Changes are committed on `main` after `bcc910a`. **[V]**
+- The only active internet path observed during M0/G2 and M1 was Wi-Fi. Both IPv4 and IPv6 were reachable. No phone tethering was available during inspection; two-phone characterization is **pending** (plan: [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)). **[V]**
+- **IPv6 is active and reachable (G2/M1).** An IPv4-only tunnel would leave IPv6 traffic outside the tunnel unless it is explicitly blocked. This confirms a real leak risk; it is not yet a tested tunnel behavior. **[V]**
+- **Remaining M1 gap:** two-phone USB-tether characterization is pending. PnP evidence, read-only config/CLI overrides, CI/license tooling and config/error handling are implemented and locally tested; `cargo-deny` itself and the GitHub Actions workflow have not been executed locally. Do not claim real USB-tether behavior or internet aggregation yet; M2 protocol foundation can proceed locally.
 
 ---
 
@@ -57,9 +58,10 @@ No keys, PSKs, tokens, SSIDs, MAC addresses, packet captures or credentials are 
 | System volume | `C:` NTFS, 234.6 GB total | [V] `Get-Volume`, `Win32_LogicalDisk` |
 | Free space before G1 | 73.9 GB (≈31%) | [V] pre-G1 snapshot |
 | Free space after G1 (2026-11-27) | 64.8 GB | [V] `Get-Volume` post-install |
+| Current free space (2026-12-22 21:44 IST) | **43.6 GiB** (~46.8 GB decimal) of 234.5 GiB | [V] `Get-PSDrive C` |
 | Health | Healthy | [V] `Get-Volume` |
 
-G1 consumed roughly ~9.1 GB from the pre-G1 baseline (also accounting for normal system drift). 64.8 GB remains. Packet captures and VM snapshots must be kept out of the repository and cleaned up.
+G1 consumed roughly ~9.1 GB from the pre-G1 baseline. By 2026-12-22 21:44 IST, C: had 43.6 GiB free (`Get-PSDrive C`), reflecting toolchain, dependency/build and workspace use. Packet captures and VM snapshots must be kept out of the repository and cleaned up.
 
 ---
 
@@ -110,6 +112,17 @@ Captured 2026-11-24 16:27 IST; refreshed by G2 at 16:59–17:00 IST. Addresses a
 - The Ethernet adapter has public DNS servers configured even while disconnected; they are not in use. This is user configuration and was not changed. **[V]**
 - WSL2 and Hyper-V virtual adapters are present but carry no default route. **[V]**
 
+**M1 native discovery verification (2026-12-22, read-only, standard user):**
+
+- Native discovery (`discover --json`, 2026-12-22T16:07:33.213Z, exit `0`) returned **24 real adapters** (9 `up`, 15 `down`) after excluding NDIS filter pseudo-interfaces via `FilterInterface` (`0x02`), with 0 warnings. Adapter classes: `bluetooth=1`, `ethernet=2`, `loopback=1`, `tunnel=7`, `virtual=12`, `wifi=1`. **16 adapters** carried all three PnP evidence kinds (`pnp_bus`, `pnp_service`, `pnp_parent_chain`). **[V]**
+- Routes: **56** total (29 IPv4, 27 IPv6), 2 default routes. Default routes: IPv4 via Wi-Fi ifIndex **10**, route metric **0**, interface metric **35**; IPv6 via Wi-Fi ifIndex **10**, route metric **16**, interface metric **35**. **[V]**
+- Wi-Fi at this snapshot: alias `WiFi`, ifIndex **10**, IPv6 ifIndex **10**, LUID `0x0047008000000000`, status up, class `wifi`, confidence `high`; PnP evidence `pnp_bus=PCI`, `pnp_service=Netwtw06`, `pnp_parent_chain=PCI > ACPI > ACPI_HAL > ROOT > HTREE`. No MAC/address values are repeated here. **[V]**
+- Probe (`--interface WiFi --timeout-ms 3000 --json`, 2026-12-22T16:07:35.027Z, exit `0`): **2/2 succeeded**; IPv4 `25281 us`, IPv6 `28380 us`. **[V]**
+- Manual override check (`discover --override WiFi=tunnel --json`, 2026-12-22T16:07:35.470Z, exit `0`): Wi-Fi reported class `tunnel`, confidence `manual`, evidence `selector 'WiFi' -> tunnel`, warnings=1 (active tunnel adapter). In-memory only; no config file written. **[V]**
+- `doctor` (2026-12-22T16:07:34.541Z, exit `0`): `ok=true`, 13 checks, 0 failed; warnings for `tunnel_adapters` (tunnel-class adapters present) and `usb_tether` (0 detected). Warnings do not make `doctor` fail. **[V]**
+- Safety recheck: standard user; no MultiLink/Wintun adapter; no `10.77.0.0/24` route or `10.77.0.2` address; no TCP/UDP 51820 listener; user proxy off; WinHTTP direct; Windows Firewall profiles unchanged; Wi-Fi profile Public with IPv4 and IPv6 Internet connectivity. Raw JSON stayed under `%TEMP%` and was deleted. **[V]**
+- An earlier 15:37Z run recorded 22 adapters/48 routes and one transient IPv6 1000 ms probe timeout; the timeout was retried successfully and is documented in §9.3. The 16:07Z snapshot above is authoritative for current counts. **[V]**
+
 **Privacy note:** this section records local network details for engineering purposes. Review it before publishing the repository; do not add MAC addresses, SSIDs, public IPs, or provider account details.
 
 ---
@@ -145,6 +158,10 @@ Captured 2026-11-24 16:27 IST; refreshed by G2 at 16:59–17:00 IST. Addresses a
 | Docker CLI | 29.8.2, build 7fc2dff | [V] `docker --version` (pre-G1) |
 | Docker daemon | **stopped**; `com.docker.service` Manual/Stopped | [V] `Get-Service` (pre-G1) |
 | WSL | 2.7.10.0 | [V] `wsl --version` (pre-G1) |
+
+### 5.3 M1 workspace dependencies (2026-12-22)
+
+M1 uses the pinned toolchain above and a small read-only dependency set in the Cargo workspace: `windows-sys` 0.61.2 (Win32 features: Foundation, IpHelper, Ndis, WinSock, SystemInformation, Registry, DeviceAndDriverInstallation), `anyhow` 1.0.105, `clap` 4.6.10 with `derive`, `serde` 1.0.229 with `derive`, and `serde_json` 1.0.154. Exact resolved versions are pinned in `Cargo.lock` (31 packages, 29 third-party). `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` are present; local fmt/strict-clippy/test/license-script checks pass, while the `cargo-deny` binary and GitHub Actions workflow have not been executed locally.
 
 ---
 
@@ -198,7 +215,7 @@ Downloaded during M0 to a temporary folder. It is **not** installed, registered 
 
 **Packaging rules:**
 
-- Keep the DLL **unmodified** and include WireGuard LLC's license text in `THIRD_PARTY_NOTICES.md` (not created yet). Wintun source is GPL-2.0; this project uses only the prebuilt DLL, not the source.
+- Keep the DLL **unmodified** and include WireGuard LLC's license text in `THIRD_PARTY_NOTICES.md` when vendored (the current notices cover Cargo dependencies only). Wintun source is GPL-2.0; this project uses only the prebuilt DLL, not the source.
 - Vendor the DLL into a protected, absolute application directory; do not load it from a user-writable temp path.
 - Pin the SHA-256 in the build and verify it before loading.
 - `wintun-bindings` 0.7.40 loads an externally supplied DLL and exposes `verify_binary_signature`; this still needs an integration test under **G3**.
@@ -207,27 +224,29 @@ Downloaded during M0 to a temporary folder. It is **not** installed, registered 
 
 ## 8. Repository and deliverables
 
-**Repository state:** not a git repository; no commits; no `.gitignore`; no `LICENSE` files yet; no CI; no installer; no `THIRD_PARTY_NOTICES.md`. The license is selected as **MIT OR Apache-2.0**; the copyright holder and LICENSE file wording still need to be added. **[V]**
+**Repository state (2026-12-22):** Git repository initialized 2026-11-27 with initial commit `bcc910a` ("M0 docs, G1 toolchain record, M1 discovery CLI first pass"). `.gitignore`, `LICENSE-MIT` and `LICENSE-APACHE` are committed; the license is **MIT OR Apache-2.0** and both license files name **MultiLink contributors** as the provisional 2026 copyright holder. The M1 implementation (native discovery/PnP/overrides, probes, tests, CI/license tooling and docs) is committed on `main` after `bcc910a` (no raw JSON is tracked). `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` are committed; there is still no installer and no Wintun DLL vendored in the repository. **[V]**
 
-All 15 required Milestone 0 documents now exist. "Complete" below means the document is written; G0 approval is recorded in section 13.
+All required Milestone 0 documents exist, and M1 added the discovery guide and pending phone test plan. Document status below reflects the 2026-12-22 records:
 
-| Document | Size | Status |
-|---|---:|---|
-| [README.md](README.md) | 5.2 KB | Complete |
-| [PROJECT_VISION.md](PROJECT_VISION.md) | 6.7 KB | Complete |
-| [REQUIREMENTS.md](REQUIREMENTS.md) | 17.2 KB | Complete |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 24.3 KB | Complete |
-| [TECH_STACK.md](TECH_STACK.md) | 25.6 KB | Complete |
-| [NETWORKING_RESEARCH.md](NETWORKING_RESEARCH.md) | 45.8 KB | Complete |
-| [THREAT_MODEL.md](THREAT_MODEL.md) | 32.9 KB | Complete |
-| [SECURITY.md](SECURITY.md) | 27.9 KB | Complete |
-| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | 23.5 KB | Complete |
-| [MILESTONES.md](MILESTONES.md) | 18.1 KB | Complete |
-| [TEST_STRATEGY.md](TEST_STRATEGY.md) | 22.4 KB | Complete |
-| [DECISIONS.md](DECISIONS.md) | 26.3 KB | Complete |
-| **PROJECT_STATE.md** | this file | Complete |
-| [HANDOVER.md](HANDOVER.md) | 13.0 KB | Complete |
-| [docs/PROTOCOL.md](docs/PROTOCOL.md) | 22.1 KB | Complete |
+| Document | Status |
+|---|---|
+| [README.md](README.md) | Complete; M1 status refreshed |
+| [PROJECT_VISION.md](PROJECT_VISION.md) | Complete |
+| [REQUIREMENTS.md](REQUIREMENTS.md) | Complete; living (M1 notes added) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Complete; living (M1 implementation note added) |
+| [TECH_STACK.md](TECH_STACK.md) | Complete; living (G1/M1 facts refreshed) |
+| [NETWORKING_RESEARCH.md](NETWORKING_RESEARCH.md) | Complete |
+| [THREAT_MODEL.md](THREAT_MODEL.md) | Complete; living (M1 scope note added) |
+| [SECURITY.md](SECURITY.md) | Complete; living policy |
+| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | Complete; living (M1 status refreshed) |
+| [MILESTONES.md](MILESTONES.md) | Complete; living (M1 status refreshed) |
+| [TEST_STRATEGY.md](TEST_STRATEGY.md) | Complete; living (M1 executed tests recorded) |
+| [DECISIONS.md](DECISIONS.md) | Complete; living (M1 ADRs 0029–0032 added) |
+| **PROJECT_STATE.md** | This file |
+| [HANDOVER.md](HANDOVER.md) | Complete; resume state refreshed |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | Complete; draft wire protocol |
+| [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) | Complete; M1 non-hardware implementation verified locally, formal closure pending phones |
+| [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) | Complete plan; **pending execution** (no phones connected) |
 
 **Canonical design values cross-checked across documents:**
 
@@ -243,7 +262,7 @@ All 15 required Milestone 0 documents now exist. "Complete" below means the docu
 | Reorder buffer | 5 ms default, 64 ms max | Yes |
 | Estimate | 58–92 engineer-days | Yes |
 
-The documents are internally consistent on these values. That is a documentation check, **not** an implementation test.
+The documents are internally consistent on these design values. That is a documentation check, **not** an implementation test. M1 read-only behavior is covered separately in §9.3 and [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md).
 
 ---
 
@@ -364,6 +383,53 @@ cargo build --manifest-path $env:TEMP\ml-g1-smoke\Cargo.toml
 
 Results: all verifications passed. See sections 5.1 and 11.
 
+### 9.3 M1 implementation and verification
+
+**Session:** 2026-12-22, approximately 20:40–21:45 IST (latest live pass 16:07Z).
+
+**Mode:** standard user (`IsAdmin=False`); read-only discovery and non-privileged interface-bound TCP probes. No elevation, installs, Wintun, or adapter/route/DNS/firewall/proxy/service changes.
+
+Representative commands:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pwsh -NoProfile -File scripts/check-licenses.ps1
+cargo run -p multilink-cli -- discover --json
+cargo run -p multilink-cli -- doctor --json
+cargo run -p multilink-cli -- probe --interface WiFi --timeout-ms 3000 --json
+cargo run -p multilink-cli -- discover --override WiFi=tunnel --json
+Get-NetUDPEndpoint -LocalPort 51820
+Get-NetTCPConnection -LocalPort 51820
+```
+
+**Automated checks (all exit 0):**
+
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean (no warnings).
+- `cargo test --workspace`: **46 passed, 0 failed** — 33 unit tests in `multilink-core` (7 config/selector/override, 16 discovery/classification/PnP/evidence/formatting, 1 doctor, 9 probe); 3 native discovery integration tests; 3 interface probe integration tests; 7 CLI integration tests.
+- `scripts/check-licenses.ps1`: 31 resolved packages (29 third-party), all licenses allowlisted and all listed in `THIRD_PARTY_NOTICES.md`. `cargo-deny` and GitHub Actions were not executed locally.
+
+**Live native discovery (2026-12-22T16:07:33.213Z, exit 0):**
+
+- `os=windows`, 24 adapters (9 up, 15 down), 56 routes (29 IPv4 / 27 IPv6), 2 default routes, 0 warnings.
+- Adapter classes: `bluetooth=1`, `ethernet=2`, `loopback=1`, `tunnel=7`, `virtual=12`, `wifi=1`.
+- PnP evidence on 16 adapters: all three of `pnp_bus`, `pnp_service`, `pnp_parent_chain`.
+- Wi-Fi: ifIndex 10, LUID `0x0047008000000000`, up, class `wifi`, confidence `high`; PnP `pnp_bus=PCI`, `pnp_service=Netwtw06`, `pnp_parent_chain=PCI > ACPI > ACPI_HAL > ROOT > HTREE`.
+- Default routes: IPv4 via Wi-Fi ifIndex 10, route metric 0, interface metric 35; IPv6 via Wi-Fi ifIndex 10, route metric 16, interface metric 35.
+- Discovery skips `MIB_IF_ROW2.InterfaceAndOperStatusFlags` bit `0x02` (`FilterInterface`), excluding NDIS filter pseudo-interfaces.
+
+**Doctor (2026-12-22T16:07:34.541Z, exit 0):** `ok=true`, 13 checks, 0 failed. Warnings: `tunnel_adapters` (tunnel-class adapters present) and `usb_tether` (0 detected). Warnings do not fail `doctor`.
+
+**Interface-bound probe (2026-12-22T16:07:35.027Z, exit 0):** `--interface WiFi --timeout-ms 3000` succeeded 2/2; IPv4 latency `25281 us`, IPv6 latency `28380 us`.
+
+**Manual override (2026-12-22T16:07:35.470Z, exit 0):** `discover --override WiFi=tunnel --json` reported Wi-Fi class `tunnel`, confidence `manual`, evidence `selector 'WiFi' -> tunnel`, warnings=1 (active tunnel adapter). No config file was written. Unit and CLI tests additionally cover read-only JSON config, selector matching (alias/ifIndex/full LUID), precedence, probe propagation, unmatched-selector warnings and invalid config/override exit codes.
+
+**Earlier observation (2026-12-22T15:37:35Z):** a 1000 ms IPv6 probe timed out once (exit `2`); an immediate `ping -6` succeeded and retries at 1000, 3000 and 5000 ms succeeded for both families. Recorded as an external network timeout, not hidden.
+
+**Safety and cleanup:** standard user; no MultiLink/Wintun adapter; no `10.77.0.0/24` route or `10.77.0.2` address; no TCP/UDP 51820 listener; proxy off; WinHTTP direct; Windows Firewall profiles unchanged; Wi-Fi profile Public with IPv4/IPv6 Internet connectivity. Raw discovery/probe JSON existed only under `%TEMP%` and was deleted after extracting redacted summaries. Branch `main`; M1 changes committed after `bcc910a`.
+
 ---
 
 ## 10. What is not verified
@@ -372,9 +438,9 @@ Everything below is **[U]** until a recorded test says otherwise.
 
 ### 10.1 Windows and tethering
 
-- Detection of two Android phones over USB tethering, including RNDIS naming (`#2`, `#3`).
+- Detection of two Android phones over USB tethering, including RNDIS naming (`#2`, `#3`). PnP enumerator/service/parent evidence, description/media/if_type evidence, read-only config and CLI manual overrides are implemented and locally tested, but real phone service names and field classification remain **unverified**. Two-phone characterization is pending ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)).
 - Whether both phones can tether simultaneously on this machine and how Windows orders their routes.
-- `IP_UNICAST_IF` / `IPV6_UNICAST_IF` behavior with multiple RNDIS adapters, including the documented byte-order difference.
+- Whether interface-bound probes work on real tether adapters for both families and whether `IP_UNICAST_IF` / `IPV6_UNICAST_IF` behave as expected with multiple RNDIS adapters (including the byte-order difference).
 - Duplicate `192.168.42.0/24` subnets from two phones; whether binding plus host routes is sufficient.
 - OEM behavior that disables Wi-Fi while tethering; carrier tethering restrictions and CGNAT.
 - USB re-enumeration, cable pull, phone reboot and driver recovery behavior.
@@ -403,10 +469,11 @@ Everything below is **[U]** until a recorded test says otherwise.
 
 ### 10.4 Project and release
 
-- Rust/MSVC/Windows SDK installation and build reproducibility on this machine.
+- Rust/MSVC/Windows SDK build reproducibility on other machines (this machine's toolchain is verified).
 - Wintun DLL long-term hosting, hash pinning and license notice.
 - Code signing certificate, installer, auto-update and release pipeline.
-- LICENSE files and copyright holder (license selected: MIT OR Apache-2.0 at G0).
+- Final copyright holder/legal name confirmation (LICENSE files currently use provisional **MultiLink contributors**) and Wintun DLL license addition to `THIRD_PARTY_NOTICES.md` when vendored.
+- `cargo-deny` execution and the GitHub Actions workflow run (config exists in `deny.toml` and `.github/workflows/ci.yml`; not yet executed locally).
 - Security contact and private disclosure channel.
 - Performance on the 2-core/8 GB development machine.
 
@@ -421,7 +488,8 @@ Everything below is **[U]** until a recorded test says otherwise.
 - **VS Build Tools 2022 17.14.45** installed by user via approved elevated winget command (VCTools workload, `VC.Tools.x86.x64`, `Windows11SDK.26100`). **[V]**
 - **Rustup 1.29.3 / Rust 1.100.0 / rustfmt / clippy / llvm-tools-preview** installed in user scope (`%USERPROFILE%\.cargo`, `%USERPROFILE%\.rustup`) after SHA-256 verification of `rustup-init`. **[V]**
 - **No Wintun adapter, route, DNS, firewall, driver, service, proxy, or Wi-Fi/Ethernet configuration was changed.** **[V]**
-- **After G1 verification (authorized):** git repository initialized, `.gitignore` and `LICENSE-MIT`/`LICENSE-APACHE` added, and M1 first-pass code/docs/tests created in the workspace. These are project files; no network/system configuration was changed.
+- **After G1 verification (authorized):** git repository initialized and initial commit `bcc910a` created containing `.gitignore`, `LICENSE-MIT`/`LICENSE-APACHE` (copyright **MultiLink contributors**, provisional), project docs, and the M1 first-pass workspace/code/tests. These are project files; no network/system configuration was changed. **[V]**
+- **M1 implementation session (2026-12-22, no new system change):** native Win32 discovery, PnP evidence, read-only config/CLI overrides, interface-bound probes, tests, CI/license tooling and documentation updates were made as project files on top of `bcc910a` and committed on `main`. No Wintun, routes, DNS, firewall, proxy, adapter, service or driver change was made. Raw discovery/probe JSON was written only to `%TEMP%` and deleted. **[V]**
 
 Transient actions during M0/planning:
 
@@ -437,17 +505,18 @@ If a future session changes any of this, append the exact commands, results and 
 
 | Constraint / risk | Impact | Mitigation |
 |---|---|---|
-| No administrator rights in the current session | Cannot install toolchain or create adapters | G1/G3 approval; user elevates explicitly |
-| No Rust/MSVC/SDK | M1 blocked | Install after G1; verify `cl`, `rustc`, `cargo` |
+| No administrator rights in the current session | Cannot install toolchain or create adapters | G1 complete; G3 approval required for Wintun/routes; no elevation in M1 |
+| Toolchain | Resolved by G1 (2026-11-27) | `cl`, `rustc`, `cargo`, `rustfmt`, `clippy` verified; M1 build/test clean |
 | 2 cores / 4 threads, 7.8 GB RAM | Slow builds; WSL2 + Docker + VS cannot all run comfortably | Build one target at a time; avoid VMs during builds |
-| 73.9 GB free | Toolchain, SDK and artifacts consume space | Clean captures and build caches; monitor free space |
-| Wi-Fi only; no phones connected | No multipath characterization | Connect both phones for M1; record per-phone behavior |
+| 43.6 GiB free (2026-12-22 21:44 IST) | Toolchain, SDK, target builds and captures consume space | Clean captures and build caches; monitor free space |
+| No phones connected | Two-phone USB-tether characterization pending | Execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md); keep M1 formal closure open and label unverified |
+| Real phone USB-tether behavior unverified | PnP/manual override are tested locally but not on phone hardware | Keep field characterization pending; use read-only `--override` fallback in the field plan; do not claim verification |
 | IPv6 active on Wi-Fi | An IPv4-only tunnel would leak IPv6 traffic unless blocked | Block IPv6 at v1; verify with a capture at M4/G3; disclose until tested |
-| No VPS | No real internet aggregation test | Defer to M5/G4; use WSL2 for local logic tests |
+| No VPS | No real internet aggregation test | Defer to M5/G4; use local tests for logic only |
 | WSL2 shares the Windows uplink | Local tests can look like aggregation but are not | Label results local/simulated; require field evidence |
-| No git repository | Work is not under version control and easy to lose | `git init` before code; commit docs first |
 | Wintun signing certificate expired (timestamp valid) | Future signature acceptance is not guaranteed | Pin hash; re-verify at build; vendor unmodified DLL |
 | Windows 11 on 2015-era hardware | Not a representative release machine | Test release on a current supported machine before v1.0 |
+| Provisional copyright holder | Release/legal records may need correction | Confirm final holder/legal name before public release; update LICENSE files |
 | Local network details in this file | Privacy risk if published carelessly | Review before publishing; no MACs/SSIDs/secrets |
 
 ---
@@ -463,7 +532,7 @@ If a future session changes any of this, append the exact commands, results and 
 | **G4** | VPS spend, public UDP exposure, two-phone field test | Pending M5 |
 | **G5** | Release artifacts and public distribution | Pending M7 |
 
-**Immediate next action:** complete **M1** (Windows network discovery CLI: `discover --json`, `doctor`, tests, docs) with no network configuration changes. Then connect phones for characterization when convenient.
+**Immediate next action:** M1 implementation is committed on `main`. Connect the two Android phones and execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md), record results or explicitly accept the unverified gap, then record M1 formal closure/review. M1 formal closure remains pending that field evidence. M2 protocol foundation (codec, Noise handshake, replay/reorder/scheduler, deterministic simulation) can proceed locally in parallel without phones.
 
 Do not start M4 (Wintun/routes/DNS) before M3 works and G3 is approved.
 

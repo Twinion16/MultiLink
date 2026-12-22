@@ -4,8 +4,8 @@
 
 MultiLink combines multiple independent internet connections — Wi-Fi, Ethernet, and Android USB tethering — into one logical virtual network interface. Normal Windows applications use the bonded connection without modification.
 
-> **Project status: Milestone 0 approved (G0); G2 complete; G1 complete; M1 in progress.**
-> No implementation exists yet. Nothing in this repository has been verified as a working bonding product. The documents below define what will be built, why, and how it will be verified.
+> **Project status: Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified; two-phone field characterization pending.**
+> A read-only M1 discovery, diagnostics and interface-bound probe implementation now exists and is locally verified. No bonding tunnel, Wintun adapter, service or aggregation server has been built or verified yet. Nothing in this repository has been verified as a working bonding product.
 
 ---
 
@@ -61,45 +61,63 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for components and data flow, and [docs/P
 | [PROJECT_STATE.md](PROJECT_STATE.md) | Verified environment report and current state |
 | [HANDOVER.md](HANDOVER.md) | How to resume the project |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | Draft v1 wire protocol specification |
+| [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) | M1 native discovery CLI, probes, tests and verified results |
+| [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) | Pending two-phone USB-tethering characterization plan |
 
-## Verified environment (Milestone 0)
+## Verified environment
+
+Refreshed by M1 read-only verification on **2026-12-22** (full log in [PROJECT_STATE.md](PROJECT_STATE.md)):
 
 | Item | Result |
 |---|---|
 | OS | Windows 11 Pro, 10.0.26200.9974, x64 |
-| Rust | 1.100.0 (rustup 1.29.3, x86_64-pc-windows-msvc) |
+| Rust | 1.100.0 (rustup 1.29.3, `x86_64-pc-windows-msvc`, pinned in `rust-toolchain.toml`) |
 | MSVC build tools / Windows SDK | VS Build Tools 17.14.45; cl 19.44.35230; SDK 10.0.26100.0 |
 | Node.js / npm | v26.3.0 / 12.0.1 |
-| Git | 2.56.1 |
+| Git | 2.56.1 (repository initialized 2026-11-27; initial commit `bcc910a`) |
 | Python | 3.12.10 |
-| WSL2 | 2.7.10, kernel 6.18.33.2-2, Kali Linux; `/dev/net/tun` works |
+| WSL2 | 2.7.10, kernel 6.18.33.2, Kali Linux; `/dev/net/tun` works |
 | Docker | CLI 29.8.2; daemon not running |
-| Administrator | No (privileged operations require explicit approval) |
-| Active network | Wi-Fi only (Intel AC 8260, 192.168.29.130/24); IPv4 and IPv6 both reachable |
-| IPv6 | Active global IPv6; must be blocked or carried by the tunnel (see PROJECT_STATE.md) |
-| USB tethering | Not connected during inspection |
+| Administrator | No (standard user; privileged operations require explicit approval) |
+| Active network | Wi-Fi only; IPv4 and IPv6 both reachable; native discovery sees 24 adapters (9 up), 56 routes, 2 default routes via Wi-Fi ifIndex 10; 16 adapters carry PnP bus/service/parent evidence |
+| USB tethering | Not connected; two-phone characterization **pending** |
+| Wintun / MultiLink adapter | None installed or created |
 
-Full details and the verification log are in [PROJECT_STATE.md](PROJECT_STATE.md).
+## What is implemented today (M1)
+
+Read-only, standard-user commands:
+
+```powershell
+cargo run -p multilink-cli -- discover
+cargo run -p multilink-cli -- discover --json
+cargo run -p multilink-cli -- doctor
+cargo run -p multilink-cli -- doctor --json
+cargo run -p multilink-cli -- probe --interface WiFi --timeout-ms 3000 --json
+```
+
+- Native Win32 discovery via `GetAdaptersAddresses`, `GetIfEntry2` and `GetIpForwardTable2`, with NDIS filter pseudo-interfaces excluded.
+- Evidence-bearing adapter classification with PnP enumerator/service/parent-chain evidence (`pnp_bus`, `pnp_service`, `pnp_parent_chain`), plus read-only JSON `adapter_overrides` and repeatable `--override SELECTOR=CLASS` manual overrides (in-memory, `manual` confidence/evidence).
+- Interface-bound TCP probes using `IP_UNICAST_IF` (IPv4, network byte order) and `IPV6_UNICAST_IF` (IPv6, host byte order), literal IP targets only and no DNS resolution. No system configuration is changed.
+- **46 automated tests pass** (`cargo fmt --all -- --check`, strict `clippy`, `cargo test --workspace`, and `scripts/check-licenses.ps1` clean). `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and the license check script are in place; `cargo-deny`/GitHub Actions have not yet been executed locally. See [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md).
 
 ## What is not true yet
 
-- No bonding code has been written or run.
-- No Wintun adapter has been created on this machine.
-- No aggregation server has been deployed.
-- No throughput number in these documents is a real internet measurement. Any performance target is an acceptance criterion, not a result.
+- No tunnel protocol, scheduler, reorder buffer, client engine or aggregation server has been implemented.
+- No Wintun adapter has been created on this machine; no routes, DNS, firewall or proxy changes have been made.
+- No real internet aggregation, failover or throughput has been measured; no number in these documents is a real internet measurement.
+- Two Android phones have not been connected or characterized. The field test plan is pending ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)); simultaneous USB tethering and duplicate-subnet behavior remain unverified.
 
-## Milestone 1 (in progress)
+## Milestone 1 (implementation complete; field characterization pending)
 
-1. **G1 (complete 2026-11-27):** Rust toolchain and MSVC Build Tools installed and verified. See [PROJECT_STATE.md](PROJECT_STATE.md).
+1. **G1 (complete 2026-11-27):** Rust toolchain and MSVC Build Tools installed and verified.
 2. **G2 (complete 2026-11-24):** read-only network discovery and limited reachability probes recorded.
-3. **M1 deliverables:** `multilink discover --json`, `multilink doctor`, automated tests, and documentation.
-4. Connect the two Android phones and enable USB tethering for characterization when convenient.
-
-Route, DNS, firewall and adapter changes remain blocked until **G3** at M4. Exact commands are in [HANDOVER.md](HANDOVER.md). They have **not** been executed.
+3. **M1 implementation (complete and locally verified 2026-12-22):** native Win32 `discover`/`doctor`, interface-bound `probe`, PnP evidence + manual overrides, 46 tests, CI/license tooling and documentation. Changes are committed on `main`.
+4. **M1 open field item:** connect the two Android phones and execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md); record the results or explicitly accept the unverified gap at M1 closure. No real USB-tether or simultaneous-path behavior is claimed yet.
+5. **Next:** start Milestone 2 protocol core and deterministic simulation (`multilink-proto`, `multilink-sim`); route, DNS, firewall and adapter changes remain blocked until **G3** at M4. Exact commands and safety rules are in [HANDOVER.md](HANDOVER.md); they have **not** been executed.
 
 ## License
 
-Selected at G0: **MIT OR Apache-2.0** for MultiLink's own code. The bundled Wintun DLL is distributed under WireGuard LLC's prebuilt-binary license; see [TECH_STACK.md](TECH_STACK.md) and [DECISIONS.md](DECISIONS.md). The LICENSE files and copyright holder will be added when the repository is initialized.
+Approved at G0: **MIT OR Apache-2.0** for MultiLink's own code. `LICENSE-MIT` and `LICENSE-APACHE` are present with **MultiLink contributors** recorded as the provisional copyright holder (2026); confirm the final legal holder before public release. Third-party crate licenses are inventoried in `THIRD_PARTY_NOTICES.md` and checked by `scripts/check-licenses.ps1`/CI. The bundled Wintun DLL, when added, remains under WireGuard LLC's prebuilt-binary license; see [TECH_STACK.md](TECH_STACK.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Security
 

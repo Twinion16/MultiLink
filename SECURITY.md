@@ -1,8 +1,8 @@
 # SECURITY — MultiLink
 
 **Status:** Milestone 0 approved (G0); living policy
-**Last updated:** 2026-11-24
-**Applies to:** the MultiLink Windows client, Linux aggregation server, protocol, installer and documentation.
+**Last updated:** 2026-12-22
+**Applies to:** the MultiLink Windows client, Linux aggregation server, protocol, installer and documentation. Only read-only M1 discovery/probe code exists as of 2026-12-22; no tunnel, service, server or release exists.
 
 > **No public release exists.** There is no supported version, no security contact, and no bug bounty yet. The reporting address below is a placeholder that **must** be replaced before the first public release.
 

@@ -1,7 +1,7 @@
 # ARCHITECTURE — MultiLink
 
 **Status:** Milestone 0 approved (G0); living document
-**Last updated:** 2026-11-24
+**Last updated:** 2026-12-22
 **Companion documents:** [docs/PROTOCOL.md](docs/PROTOCOL.md), [DECISIONS.md](DECISIONS.md), [THREAT_MODEL.md](THREAT_MODEL.md)
 
 ---
@@ -273,15 +273,17 @@ Use the IP Helper API:
 
 - `GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_INCLUDE_ALL_INTERFACES, ...)`
   for friendly name, description, ifType, oper status, addresses, gateways, DNS, metrics, MTU.
-- `GetIfEntry2` for media connect state, link speed, and byte/packet counters.
+- `GetIfEntry2` for media connect state, link speed, and byte/packet counters. **M1 implementation note (2026-12-22):** `GAA_FLAG_INCLUDE_ALL_INTERFACES` also exposes NDIS filter-layer pseudo-interfaces; skip rows where `MIB_IF_ROW2.InterfaceAndOperStatusFlags` bit `0x02` (`FilterInterface`) is set. The live 2026-12-22 verification reported 24 real adapters (9 up, 15 down) after filtering.
 - `GetIpForwardTable2` for the route table and default routes.
 - `NotifyIpInterfaceChange` / `NotifyRouteChange2` for change events (M1 can poll first, then add notifications).
 
 USB tethering classification:
-- Primary evidence: the adapter's PnP parent bus is USB (`DEVPKEY_Device_BusTypeGuid` = `GUID_BUS_TYPE_USB`) and/or the driver service is `Rndismp`/`UsbNcm`.
-- Secondary evidence: description contains "Remote NDIS", "RNDIS", "USB Ethernet", "NCM".
-- Fallback: user override in config.
+- Primary evidence: the adapter's PnP identity, resolved read-only via `ConvertInterfaceLuidToGuid` -> network class registry `Connection\PnpInstanceID` -> `CM_Locate_DevNodeW` and CfgMgr32 enumerator/service/parent queries. The classifier exports safe labels (`pnp_bus`, `pnp_service`, `pnp_parent_chain`) and never raw instance IDs/serials.
+- USB-tether evidence: service name containing `rndis`, `usbncm` or `tether`; otherwise description/media heuristics such as "Remote NDIS", "RNDIS", "Android USB tethering" or USB plus NDIS/tether/Android. Generic USB Ethernet controllers remain `ethernet`.
+- Bluetooth evidence: PnP enumerator starting with `BTH`, service containing `bthpan`, or Bluetooth media/description strings.
+- Fallback: user override in read-only JSON config (`adapter_overrides`) or repeatable CLI `--override SELECTOR=CLASS`, applied in memory after file overrides. Valid selectors are a case-insensitive alias, decimal ifIndex or full-width LUID; overrides set `manual` confidence/evidence, later matches win, and unmatched selectors warn.
 - The classifier MUST expose its evidence in `discover --json` so false positives are diagnosable.
+- **M1 implementation note (2026-12-22):** PnP evidence and manual overrides are implemented and unit/CLI tested (ADR-0031). On the live verification, 16 adapters carried all three PnP evidence kinds (for example Wi-Fi `pnp_bus=PCI`, `pnp_service=Netwtw06`, parent chain `PCI > ACPI > ACPI_HAL > ROOT > HTREE`). Two-phone USB-tether behavior is still pending field characterization; see [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md).
 
 ### 7.2 Per-path socket binding
 

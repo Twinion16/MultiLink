@@ -1,9 +1,9 @@
 # THREAT MODEL — MultiLink
 
 **Status:** Milestone 0 approved (G0); living document
-**Last updated:** 2026-11-24
+**Last updated:** 2026-12-22
 **Method:** Asset/trust-boundary analysis plus a STRIDE-style threat catalog.
-**Important:** No implementation exists. Every mitigation below is a **design requirement**, not a verified control. The threat model must be revisited after each milestone.
+**Important:** As of 2026-12-22 only the read-only M1 discovery/doctor/probe implementation exists; the tunnel, Wintun integration, service, server and UI do not. Every mitigation below is a **design requirement**, not a verified control, unless a test/evidence reference says otherwise. The threat model must be revisited after each milestone.
 
 ---
 

@@ -1,11 +1,11 @@
 # IMPLEMENTATION PLAN — MultiLink
 
-**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 in progress
-**Last updated:** 2026-11-24
+**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 next
+**Last updated:** 2026-12-22
 **Scope:** M1–M7 work breakdown, estimates, dependencies, approval gates.
 **Assumption:** one full-time engineer, five working days per week, familiar with Rust and Windows networking but new to this codebase.
 
-No implementation has started. This plan is not an authorization to run privileged commands.
+A read-only M1 implementation exists and is locally verified; M1 formal closure awaits the two-phone field characterization and review. This plan is not an authorization to run privileged commands.
 
 ---
 
@@ -25,7 +25,7 @@ No implementation has started. This plan is not an authorization to run privileg
 | Milestone | Scope | Estimate (engineer-days) | Depends on | Gate |
 |---|---|---:|---|---|
 | M0 | Research, architecture, docs | 2–3 (complete) | — | **G0 approved 2026-11-24** |
-| M1 | Discovery CLI and environment characterization | 6–10 | G1 toolchain (pending); G2 complete | M1 review |
+| M1 | Discovery CLI and environment characterization | 6–10 | G1 complete; G2 complete | M1 field evidence pending (implementation complete) |
 | M2 | Protocol core and deterministic simulation | 12–18 | M1 | M2 review |
 | M3 | Local Linux server integration | 8–12 | M2 | M3 review / v0.1 |
 | M4 | Wintun, routes, DNS, Windows service | 10–16 | M3, G3 privileged approval | M4 review / v0.2-alpha |
@@ -71,9 +71,9 @@ flowchart LR
 
 | Gate | When | What the user approves | What is blocked until approval |
 |---|---|---|---|
-| **G0** | End of M0 | Architecture, protocol direction, license, milestone plan | All implementation |
-| **G1** | Before M1 | Install Rust, VS Build Tools, Windows SDK (administrator) | Compiling any Rust code |
-| **G2** | Before M1 probes | Read-only adapter/route/DNS discovery and reachability probes | None — completed 2026-11-24 with no changes |
+| **G0** | End of M0 | Architecture, protocol direction, license, milestone plan | All implementation | **Approved 2026-11-24** |
+| **G1** | Before M1 | Install Rust, VS Build Tools, Windows SDK (administrator) | Compiling any Rust code | **Complete and verified 2026-11-27** |
+| **G2** | Before M1 probes | Read-only adapter/route/DNS discovery and reachability probes | None — completed 2026-11-24 with no changes | **Complete 2026-11-24** |
 | **G3** | Before M4 privileged tests | Wintun adapter creation, route/DNS changes, firewall rules; dry-run and rollback plan | Wintun/route/DNS work |
 | **G4** | Before M5 | VPS spend, public UDP exposure, SSH access, two-phone field test | Real internet tests |
 | **G5** | Before v1.0 | Release artifacts, code signing, public distribution | Public release |
@@ -87,26 +87,29 @@ Each gate requires a written summary of what will change, how to roll back, and 
 **Goal:** Prove we can see every adapter, route and candidate path on Windows without changing system configuration, and characterize the two phones.
 
 **Duration:** 6–10 engineer-days.
-**Dependencies:** G1 toolchain (pending); G2 read-only discovery (complete 2026-11-24).
-**Output:** `multilink discover --json`, `multilink doctor`, a recorded environment report, and a phone characterization note.
+**Dependencies:** G1 toolchain (complete 2026-11-27); G2 read-only discovery (complete 2026-11-24).
+**Output:** `multilink discover --json`, `multilink doctor`, `multilink probe`, a recorded environment report, and a phone characterization note.
 
-| Task | Description | Estimate | Depends on | Done when |
-|---|---|---:|---|---|
-| M1-T1 | Workspace scaffold: Cargo workspace, `rust-toolchain.toml`, CI, `cargo-deny`, formatting, error/config skeleton | 1 d | G1 | `cargo fmt`, `clippy`, `nextest` pass on an empty workspace |
-| M1-T2 | Windows adapter enumeration with `GetAdaptersAddresses` + `GetIfEntry2`; all required fields | 1–2 d | M1-T1 | JSON contains every adapter with name, description, ifIndex, LUID, MAC, status, type, addresses, prefixes, gateways, DNS, metric, MTU, link speed, counters |
-| M1-T3 | Route and DNS enumeration with `GetIpForwardTable2`; default route/gateway analysis | 1 d | M1-T2 | JSON identifies the default route per adapter and warns on shared gateway/subnet |
-| M1-T4 | Adapter classification with evidence (Wi-Fi, Ethernet, USB tether, Bluetooth, virtual, loopback) plus per-interface reachability probes | 1–2 d | M1-T2 | Each adapter has a class and an `evidence` field; probes run without admin; manual override documented |
-| M1-T5 | CLI output (`discover --json`, human table) and `doctor` checks | 1 d | M1-T3, M1-T4 | Snapshot tests pass; `doctor` gives actionable findings |
-| M1-T6 | Tests, fixtures, docs, and phone characterization plan | 1–3 d | M1-T2–M1-T5 | Tests pass; report records what was and was not verified |
+**Current status (2026-12-22):** native discovery, diagnostics, interface probes, PnP evidence and read-only config/CLI overrides are implemented and verified with 46 passing tests, CI/license tooling and docs; see [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) and [PROJECT_STATE.md](PROJECT_STATE.md) §9.3. M1 remains open for formal closure pending two-phone field characterization ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)). `cargo-deny` and the GitHub Actions workflow have not yet run locally.
 
-**M1 exit criteria:**
+| Task | Description | Estimate | Depends on | Done when | Current status |
+|---|---|---:|---|---|---|
+| M1-T1 | Workspace scaffold: Cargo workspace, `rust-toolchain.toml`, CI, `cargo-deny`, formatting, error/config skeleton | 1 d | G1 | `cargo fmt`, `clippy`, tests pass | **Done:** workspace, pinned toolchain, config errors, CI workflow, `deny.toml`, notices/license check script; local fmt/clippy/test/license checks pass; `cargo-deny` binary/workflow pending execution |
+| M1-T2 | Windows adapter enumeration with `GetAdaptersAddresses` + `GetIfEntry2`; all required fields | 1–2 d | M1-T1 | JSON contains every adapter with fields | **Done:** native path verified on 24 adapters; filter pseudo-interfaces excluded; optional data may be null with notes |
+| M1-T3 | Route and DNS enumeration with `GetIpForwardTable2`; default route/gateway analysis | 1 d | M1-T2 | JSON identifies default route per adapter and warns on shared gateway/subnet | **Done:** 56 routes/default routes/metrics verified; duplicate-prefix/gateway warnings implemented and unit/synthetic-tested, unverified with phones |
+| M1-T4 | Adapter classification with evidence (Wi-Fi, Ethernet, USB tether, Bluetooth, virtual, loopback) plus per-interface reachability probes | 1–2 d | M1-T2 | Each adapter has class/evidence; probes run without admin; manual override documented | **Done:** PnP bus/service/parent evidence + manual overrides implemented/tested; probes verified both families; live PnP evidence on 16 adapters |
+| M1-T5 | CLI output (`discover --json`, human table) and `doctor` checks | 1 d | M1-T3, M1-T4 | Tests pass; `doctor` gives actionable findings | **Done:** human/JSON output, probe CLI, exit codes and 13 doctor checks implemented/tested |
+| M1-T6 | Tests, fixtures, docs, and phone characterization plan | 1–3 d | M1-T2–M1-T5 | Tests pass; report records what was and was not verified | **Partial:** 46 tests and docs/plan complete; phone characterization pending; no raw JSON fixtures committed |
 
-- `discover --json` enumerates every adapter and the required fields.
-- USB tether classification is verified with both phones (or explicitly marked unverified if the phones are unavailable).
-- Per-interface probes work without administrator rights.
-- No routes, DNS, firewall or adapter state is changed.
-- Unit tests and snapshot tests pass.
-- The environment report is recorded in `PROJECT_STATE.md` or a linked file.
+**M1 exit criteria (status 2026-12-22):**
+
+- [x] `discover --json` enumerates every adapter and the required fields (optional values may be null with notes).
+- [ ] USB tether classification is verified with both phones (or explicitly marked unverified if phones are unavailable) — **pending**; phones marked unverified in [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) and `PROJECT_STATE.md`.
+- [x] USB tether classification uses PnP device/bus evidence and has a manual override (FR-004) — **implemented and verified by unit/CLI tests and live host PnP evidence**; real phone behavior still pending field characterization.
+- [x] Per-interface probes work without administrator rights.
+- [x] No routes, DNS, firewall or adapter state is changed.
+- [x] Unit and integration tests pass (46 total) and local license/notices check passes.
+- [x] The environment report is recorded in `PROJECT_STATE.md` and `docs/M1_DISCOVERY.md`.
 
 **M1 non-goals:** no Wintun, no tunnel, no route changes, no service, no UI.
 
@@ -287,22 +290,22 @@ Each gate requires a written summary of what will change, how to roll back, and 
 
 ---
 
-## 12. First 10 working days after G1 approval
+## 12. M1 execution sequence and current status
 
-This is the recommended start sequence. G2 read-only discovery is already complete; G1 toolchain approval is the only remaining prerequisite.
+G1 and G2 are complete; the original M1 sequence is retained with current status (see [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md)).
 
-| Day | Work | Output |
-|---|---|---|
-| 1 | Install Rust/MSVC/SDK; verify `rustc`, `cargo`, `cl.exe`; `git init`; workspace scaffold | Toolchain report; empty workspace builds |
-| 2 | Config/error types, CLI skeleton, logging; CI skeleton | `multilink --help`; `cargo fmt/clippy/test` pass |
-| 3–4 | Adapter enumeration (`GetAdaptersAddresses`, `GetIfEntry2`) | `discover --json` lists adapters |
-| 5 | Route/DNS enumeration and default-route analysis | JSON identifies default route and DNS |
-| 6–7 | Classification with evidence; manual override | Wi-Fi/Ethernet/USB/virtual labels with evidence |
-| 8 | Per-interface reachability probes | Probe results per adapter; no admin |
-| 9 | `doctor`, snapshot tests, docs | Actionable diagnostics; tests pass |
-| 10 | M1 review; connect phones for characterization (if approved) | M1 report and go/no-go for M2 |
+| Day | Work | Output | Status (2026-12-22) |
+|---|---|---|---|
+| 1 | Toolchain verified (2026-11-27); workspace scaffold | Toolchain report; workspace builds | Toolchain, workspace, CI workflow, `deny.toml`, notices/license script and config errors in place |
+| 2 | Config/error types, CLI skeleton, logging; CI skeleton | `multilink --help`; `cargo fmt/clippy/test` pass | CLI, error/config types, fmt/clippy/test and CI config done; structured logging still later |
+| 3–4 | Adapter enumeration (`GetAdaptersAddresses`, `GetIfEntry2`) | `discover --json` lists adapters | Done; 24 adapters enumerated, NDIS filter pseudo-interfaces excluded |
+| 5 | Route/DNS enumeration and default-route analysis | JSON identifies default route and DNS | Done; 56 routes and interface metrics verified |
+| 6–7 | Classification with evidence; manual override | Wi-Fi/Ethernet/USB/virtual labels with evidence | Done: PnP bus/service/parent evidence + read-only config/CLI overrides tested; live PnP evidence on 16 adapters |
+| 8 | Per-interface reachability probes | Probe results per adapter; no admin | Done for IPv4/IPv6; live Wi-Fi verified both families (earlier transient IPv6 timeout documented) |
+| 9 | `doctor`, tests, docs | Actionable diagnostics; tests pass | Done: 13 checks, 46 tests, license check, docs updated |
+| 10 | M1 review; connect phones for characterization | M1 report and go/no-go for M2 | **Pending field characterization/review:** no phones connected; M1 implementation committed, formal closure open for phone evidence or explicit waiver |
 
-If the toolchain install is delayed, day 1 can be replaced by writing test fixtures and protocol test vectors that do not require compilation. Do not start privileged work to fill the gap.
+Do not start privileged work to fill the remaining M1 field gap. M2 protocol foundation can proceed locally without phones; privileged M4 work remains blocked on G3.
 
 ---
 
@@ -310,7 +313,7 @@ If the toolchain install is delayed, day 1 can be replaced by writing test fixtu
 
 | Risk | Impact | Probability | Mitigation | Trigger |
 |---|---|---|---|---|
-| Toolchain install blocked/delayed | Schedule slip | Medium | Prepare docs/tests; install only with approval | G1 not granted |
+| Toolchain install blocked/delayed | Schedule slip | Medium | Prepare docs/tests; install only with approval | **Closed at G1 (2026-11-27)** |
 | Phones unavailable or tethering disabled | M1/M5 blocked | Medium | Use Wi-Fi + Ethernet for local tests; defer phone claims | No USB adapter appears |
 | Duplicate tether subnets | Path binding fails | Medium | Bind + `IP_UNICAST_IF`; host routes; test; document limitation | Two phones share a subnet |
 | Wintun incompatibility on build 26200 | M4 blocked | Low | Test create/close early; fallback to TAP only with a license/design review | Adapter creation fails |
@@ -365,7 +368,7 @@ These can be reconsidered after v1, with a new architecture/threat-model review.
 
 | Decision | Blocks | Needed by | Default / status |
 |---|---|---|---|
-| Final license | Public release, dependency policy | Resolved at G0 | MIT OR Apache-2.0 selected; add LICENSE files |
+| Final license | Public release, dependency policy | Resolved at G0 | MIT OR Apache-2.0 selected; LICENSE files added 2026-11-27 using provisional copyright holder **MultiLink contributors**; confirm final holder before release |
 | IPv6 v1 policy | M4 DNS/IPv6 work | M4 start | Block with consent; carry later |
 | Kill switch at v1 | M4/M6 scope | M4 start | Not in v1; document |
 | Multi-user server | M5/M7 scope | M5 start | Single-tenant |

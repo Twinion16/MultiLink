@@ -1,15 +1,25 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use multilink_core::{discover, doctor};
+use multilink_core::{
+    AddressFamily, Config, DiscoveryOptions, ProbeReport, default_targets, discover_with_options,
+    doctor_with_options, parse_override, parse_target, probe_adapters_with_options,
+};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "multilink",
     version,
-    about = "MultiLink - Windows network discovery and bonding CLI (M1)"
+    about = "MultiLink - Windows network discovery, diagnostics, and interface-bound probes (M1)"
 )]
 struct Cli {
+    /// Read-only JSON configuration file (default: %APPDATA%\MultiLink\config.json if present)
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// Override adapter classification (repeatable; SELECTOR=CLASS)
+    #[arg(long = "override", global = true, value_name = "SELECTOR=CLASS")]
+    class_overrides: Vec<String>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -27,6 +37,24 @@ enum Commands {
         /// Emit machine-readable JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Run interface-bound TCP reachability probes (no system changes)
+    Probe {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+        /// Interface selector: alias (case-insensitive), ifIndex, or LUID
+        #[arg(long)]
+        interface: Option<String>,
+        /// Per-target TCP connect timeout in milliseconds (1..=60000)
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(1..=60000))]
+        timeout_ms: u64,
+        /// Override IPv4 target as ADDRESS:PORT (default 1.1.1.1:443)
+        #[arg(long)]
+        ipv4_target: Option<String>,
+        /// Override IPv6 target as [ADDRESS]:PORT (default [2606:4700:4700::1111]:443)
+        #[arg(long)]
+        ipv6_target: Option<String>,
     },
 }
 
@@ -139,34 +167,134 @@ fn print_doctor_human(r: &multilink_core::DoctorReport) {
     }
 }
 
+fn print_probe_human(r: &ProbeReport) {
+    println!("MultiLink probe — {}", r.timestamp_utc);
+    println!("Timeout: {} ms", r.timeout_ms);
+    println!(
+        "Targets: {}",
+        r.targets
+            .iter()
+            .map(|target| target.label())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!();
+    for res in &r.results {
+        let status = if res.success { "OK" } else { "FAIL" };
+        let outcome = match (res.latency_us, &res.error) {
+            (Some(us), _) => format!("{us} us"),
+            (None, Some(error)) => error.clone(),
+            (None, None) => "no result".into(),
+        };
+        println!(
+            "[{status}] {} (ifIndex {}, {:?}) {} -> {} via {}: {}",
+            res.interface_alias,
+            res.interface_index,
+            res.interface_class,
+            match res.family {
+                AddressFamily::Ipv4 => "ipv4",
+                AddressFamily::Ipv6 => "ipv6",
+            },
+            res.target,
+            res.socket_option,
+            outcome
+        );
+    }
+    println!(
+        "\nSummary: {} succeeded, {} failed, {} total",
+        r.summary.succeeded, r.summary.failed, r.summary.total
+    );
+}
+
+fn build_probe_targets(
+    ipv4_target: Option<String>,
+    ipv6_target: Option<String>,
+) -> Result<Vec<multilink_core::ProbeTarget>> {
+    let mut targets = default_targets();
+    if let Some(value) = ipv4_target {
+        let parsed = parse_target(AddressFamily::Ipv4, &value)?;
+        if let Some(slot) = targets
+            .iter_mut()
+            .find(|target| target.family == AddressFamily::Ipv4)
+        {
+            *slot = parsed;
+        }
+    }
+    if let Some(value) = ipv6_target {
+        let parsed = parse_target(AddressFamily::Ipv6, &value)?;
+        if let Some(slot) = targets
+            .iter_mut()
+            .find(|target| target.family == AddressFamily::Ipv6)
+        {
+            *slot = parsed;
+        }
+    }
+    Ok(targets)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let result: Result<()> = (|| {
-        match cli.command {
+    let result: Result<ExitCode> = (|| {
+        let config = Config::load_effective(cli.config.as_deref())?;
+        let mut class_overrides = config.into_overrides();
+        for raw in &cli.class_overrides {
+            class_overrides.push(parse_override(raw)?);
+        }
+        let options = DiscoveryOptions { class_overrides };
+
+        let code = match cli.command {
             Commands::Discover { json } => {
-                let snap = discover()?;
+                let snap = discover_with_options(&options)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&snap)?);
                 } else {
                     print_discover_human(&snap);
                 }
+                ExitCode::SUCCESS
             }
             Commands::Doctor { json } => {
-                let report = doctor()?;
+                let report = doctor_with_options(&options)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&report)?);
                 } else {
                     print_doctor_human(&report);
                 }
-                if !report.ok {
-                    std::process::exit(2);
+                if report.ok {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
                 }
             }
-        }
-        Ok(())
+            Commands::Probe {
+                json,
+                interface,
+                timeout_ms,
+                ipv4_target,
+                ipv6_target,
+            } => {
+                let targets = build_probe_targets(ipv4_target, ipv6_target)?;
+                let report = probe_adapters_with_options(
+                    interface.as_deref(),
+                    &targets,
+                    timeout_ms,
+                    &options,
+                )?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    print_probe_human(&report);
+                }
+                if report.summary.failed == 0 {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
+                }
+            }
+        };
+        Ok(code)
     })();
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("error: {:#}", e);
             ExitCode::from(1)

@@ -1,16 +1,16 @@
 # HANDOVER — MultiLink
 
-**Status:** M1 in progress — G0 approved; G2 complete; G1 complete
-**Last updated:** 2026-11-27
+**Status:** M1 non-hardware implementation complete and locally verified — G0 approved; G2 complete; G1 complete; two-phone field characterization pending; M2 next
+**Last updated:** 2026-12-22
 **Audience:** The next engineer or AI agent resuming this project.
 
-This document tells you where the project is, what is safe to do, what requires approval, and how to reproduce the environment. **No implementation code exists yet.** No privileged system changes have been made.
+This document tells you where the project is, what is safe to do, what requires approval, and how to reproduce the environment. A read-only M1 implementation exists (native discovery, diagnostics and interface-bound TCP probes); no bonding tunnel, Wintun adapter, service or aggregation server exists yet. No privileged system/network changes have been made.
 
 ---
 
 ## 1. Current state in one paragraph
 
-Milestone 0 is approved (G0). **G2 read-only discovery is complete (2026-11-24)** and **G1 toolchain installation is complete and verified (2026-11-27)**. M1 (Windows network discovery CLI) is in progress. The design remains a Windows userspace multipath UDP tunnel using Wintun, Noise `IKpsk2`, per-path interface binding, and a Linux TUN/NAT aggregation server. G1 installed only the approved toolchain; no Wintun, network configuration, routes, DNS, firewall, proxy, or service changes were made.
+Milestone 0 is approved (G0). **G2 read-only discovery is complete (2026-11-24)** and **G1 toolchain installation is complete and verified (2026-11-27)**. The M1 Windows network discovery CLI is implemented and locally verified (2026-12-22): native Win32 discovery via `GetAdaptersAddresses`/`GetIfEntry2`/`GetIpForwardTable2`, read-only PnP evidence and JSON/CLI manual overrides, interface-bound IPv4/IPv6 TCP probes using `IP_UNICAST_IF`/`IPV6_UNICAST_IF`, 46 passing tests, CI/license tooling, and live Wi-Fi verification (both families; one earlier transient IPv6 timeout recorded honestly). M1 formal closure remains pending the two-phone USB-tether characterization (no phones connected). The design remains a Windows userspace multipath UDP tunnel using Wintun, Noise `IKpsk2`, per-path interface binding, and a Linux TUN/NAT aggregation server. No Wintun, network configuration, routes, DNS, firewall, proxy, service or driver changes were made during G1 or M1.
 
 ---
 
@@ -18,15 +18,17 @@ Milestone 0 is approved (G0). **G2 read-only discovery is complete (2026-11-24)*
 
 1. [README.md](README.md) — overview and status.
 2. [PROJECT_STATE.md](PROJECT_STATE.md) — verified environment and what is not verified.
-3. [DECISIONS.md](DECISIONS.md) — accepted/proposed/rejected decisions.
-4. [ARCHITECTURE.md](ARCHITECTURE.md) — components, data flow, Windows integration.
-5. [docs/PROTOCOL.md](docs/PROTOCOL.md) — wire format, handshake, replay/reorder.
-6. [REQUIREMENTS.md](REQUIREMENTS.md) — FR/NFR IDs and acceptance criteria.
-7. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — tasks, estimates, gates.
-8. [MILESTONES.md](MILESTONES.md) — exit criteria and release gates.
-9. [TEST_STRATEGY.md](TEST_STRATEGY.md) — how evidence is produced.
-10. [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](SECURITY.md) — threats and controls.
-11. [TECH_STACK.md](TECH_STACK.md) and [NETWORKING_RESEARCH.md](NETWORKING_RESEARCH.md) — technologies and sources.
+3. [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) — M1 native discovery/probes, tests, verified results and gaps.
+4. [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) — **pending** two-phone USB-tether characterization plan.
+5. [DECISIONS.md](DECISIONS.md) — accepted/proposed/rejected decisions.
+6. [ARCHITECTURE.md](ARCHITECTURE.md) — components, data flow, Windows integration.
+7. [docs/PROTOCOL.md](docs/PROTOCOL.md) — wire format, handshake, replay/reorder.
+8. [REQUIREMENTS.md](REQUIREMENTS.md) — FR/NFR IDs and acceptance criteria.
+9. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — tasks, estimates, gates.
+10. [MILESTONES.md](MILESTONES.md) — exit criteria and release gates.
+11. [TEST_STRATEGY.md](TEST_STRATEGY.md) — how evidence is produced.
+12. [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](SECURITY.md) — threats and controls.
+13. [TECH_STACK.md](TECH_STACK.md) and [NETWORKING_RESEARCH.md](NETWORKING_RESEARCH.md) — technologies and sources.
 
 If you only read one file before touching the machine, read `PROJECT_STATE.md` and this one.
 
@@ -36,20 +38,23 @@ If you only read one file before touching the machine, read `PROJECT_STATE.md` a
 
 - Environment inspection (OS, tools, network, WSL2, Wintun artifact).
 - **G2 read-only discovery (2026-11-24):** adapters, IPv4/IPv6 addresses, routes, DNS, firewall/proxy state, listeners and limited reachability. No changes; evidence in [PROJECT_STATE.md](PROJECT_STATE.md) §4 and §9.1.
-- **G1 toolchain plan prepared (not executed):** exact components, measured Rust download sizes, administrator/reboot requirements and rollback in §6.1–6.2.
+- **G1 toolchain installation and verification (2026-11-27):** VS Build Tools 2022, MSVC, Windows SDK, Rustup/Rust 1.100.0, rustfmt and clippy installed as approved; smoke test passed. Evidence in [PROJECT_STATE.md](PROJECT_STATE.md) §5, §6.1 and §9.2.
 - Research on Wintun, WireGuard, MPTCP, MP-QUIC, Plexo, OpenMPTCProuter, ZeroTier, glorytun/mud, MLVPN, Windows socket binding, Android tethering.
 - Architecture, protocol draft, requirements, threat model, security policy, tech stack, test strategy, milestones, implementation plan, decisions.
-- Wintun 0.14.1 DLL downloaded to a temp folder, hash and signature verified.
+- Git repository initialized 2026-11-27; initial commit `bcc910a` includes docs, `.gitignore` and `LICENSE-MIT`/`LICENSE-APACHE` (MIT OR Apache-2.0; copyright **MultiLink contributors**, provisional).
+- **M1 implementation complete and locally verified (2026-12-22):** native Win32 `discover`/`doctor`, interface-bound IPv4/IPv6 `probe`, PnP bus/service/parent evidence, read-only JSON config + repeatable `--override` manual overrides, 46 passing tests, `fmt`/strict `clippy`/`test`/license-script clean, CI workflow + `deny.toml` + `THIRD_PARTY_NOTICES.md`, live Wi-Fi verification, and documentation (see [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) and [PROJECT_STATE.md](PROJECT_STATE.md) §9.3). Committed on `main` after `bcc910a`.
+- Wintun 0.14.1 DLL downloaded to a temp folder during M0, hash and signature verified (not installed/loaded).
 - WSL2 Kali TUN capability verified.
 
 ## 4. What is not done
 
-- M1 first pass implemented: Cargo workspace, `multilink discover --json`, `multilink doctor`, tests, docs. Remaining: Win32 GetAdaptersAddresses/GetIfEntry2 implementation, per-interface bind probes, phone characterization.
+- **M1 formal closure pending:** two-phone USB-tether characterization is pending (no phones connected; plan in [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)). The implementation gaps (PnP evidence, manual override, CI/`cargo-deny` config, config/error skeleton) are closed in code/tooling; the GitHub Actions workflow and `cargo-deny` binary have not yet been executed locally.
+- No bonding tunnel/protocol, scheduler, reorder buffer, client engine or aggregation server implemented (M2 next).
 - No Wintun adapter created.
-- No routes, DNS, firewall, proxy, or drivers changed.
-- No server deployed, no VPS, no phones connected.
+- No routes, DNS, firewall, proxy or drivers changed.
+- No server deployed, no VPS, no phones connected/characterized.
 - No installer or release.
-- No performance measurement on real internet paths.
+- No performance measurement on real internet paths; no internet aggregation claim.
 
 ---
 
@@ -68,7 +73,7 @@ Do not treat one gate as permission for another. For example, G2 does **not** al
 
 ---
 
-## 6. Environment setup (not executed)
+## 6. Environment setup and recorded results
 
 ### 6.1 G1 execution result (COMPLETE — 2026-11-27)
 
@@ -102,27 +107,17 @@ winget uninstall --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-
 
 Check **Settings → Apps** for a separately installed Windows SDK before removing it. No project files or network configuration are affected by G1.
 
-### 6.3 Initialize the repository (local, non-destructive)
+### 6.3 Repository (initialized 2026-11-27)
 
-The workspace is not a git repository. When work resumes (after G1 approval):
+The workspace is a Git repository on branch `main`; initial commit `bcc910a` contains the M0 docs, toolchain record and first-pass M1 files. The M1 implementation (native discovery/PnP/overrides, probes, tests, CI/license tooling and docs) is committed on `main` after that. Check the current state before touching anything:
 
 ```powershell
-git init -b main
+git status --short --branch
+git log --oneline --decorate -5
+git diff --stat
 ```
 
-Create a `.gitignore` that excludes at least:
-
-```text
-/target/
-**/*.rs.bk
-*.pdb
-*.log
-.env
-/secrets/
-/tests/field/**/captures/*.pcap
-```
-
-Do not commit keys, PSKs, config with real endpoints, or packet captures with personal data.
+Keep raw discovery JSON (MACs/private addresses/temp artifacts) out of Git. Do not commit keys, PSKs, config with real endpoints, packet captures with personal data, or `target/`.
 
 ### 6.4 WSL2 server environment
 
@@ -202,18 +197,26 @@ Do not use `--privileged`. Do not bake secrets into the image.
 
 ---
 
-## 7. First tasks after G1 approval
+## 7. Current M1 status and next tasks
 
-Follow [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), M1:
+The M1 non-hardware implementation is complete, locally verified (2026-12-22) and committed on `main` after `bcc910a`. **M1 is not yet formally closed** because the two-phone USB-tether characterization is pending. See [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md), [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) and [PROJECT_STATE.md](PROJECT_STATE.md) §9.3.
 
-1. **M1-T1:** Cargo workspace, `rust-toolchain.toml`, CI skeleton, `cargo-deny`.
-2. **M1-T2:** Adapter enumeration with `GetAdaptersAddresses` + `GetIfEntry2`.
-3. **M1-T3:** Route/DNS enumeration and default-route analysis.
-4. **M1-T4:** Classification with evidence plus per-interface probes.
-5. **M1-T5:** `discover --json`, human output, `doctor`.
-6. **M1-T6:** Tests, fixtures, docs, phone characterization.
+Completed:
 
-Do not start M4 (Wintun/routes/DNS) before M3 is working and G3 is approved.
+1. **M1-T1:** Cargo workspace, `rust-toolchain.toml` (Rust 1.100.0 + rustfmt/clippy/llvm-tools), `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md`, `scripts/check-licenses.ps1`, read-only config parsing and typed errors. Local fmt/strict-clippy/tests/license script pass; `cargo-deny` and GitHub Actions have not been run locally.
+2. **M1-T2:** Native adapter enumeration with `GetAdaptersAddresses` + `GetIfEntry2`; NDIS filter pseudo-interfaces excluded; required JSON fields present (24 real adapters on the latest live run).
+3. **M1-T3:** Route/default-route enumeration with `GetIpForwardTable2`; interface metrics joined; shared USB-tether prefix/gateway warnings implemented and unit/synthetic tested, not yet exercised with phones.
+4. **M1-T4:** Evidence-bearing classification plus PnP enumerator/service/parent evidence (`pnp_bus`, `pnp_service`, `pnp_parent_chain`) and read-only JSON config/repeatable CLI `--override SELECTOR=CLASS` manual overrides; interface-bound IPv4/IPv6 probes using `IP_UNICAST_IF`/`IPV6_UNICAST_IF` with no admin. 16 adapters carried all three PnP evidence kinds on the latest live run.
+5. **M1-T5:** `discover`, `doctor` and `probe` human/JSON output with documented exit codes and 13 doctor checks.
+6. **M1-T6:** 46 passing tests, docs and [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) written; phone characterization itself is **pending**.
+
+Next tasks before M1 formal closure:
+
+1. Connect the two phones and execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md), record results in `PROJECT_STATE.md` / `docs/M1_DISCOVERY.md`, or obtain explicit user acceptance of the unverified gap.
+2. Run the GitHub Actions workflow and `cargo-deny` when available and record the result.
+3. Update M1 evidence/checkboxes and record M1 review/closure.
+
+M2 protocol foundation (`multilink-proto` codec/Noise/replay/reorder/scheduler and `multilink-sim`) may proceed locally without phones. Do not start M4 (Wintun/routes/DNS) before M3 is working and G3 is approved.
 
 ---
 
@@ -258,7 +261,9 @@ Do not start M4 (Wintun/routes/DNS) before M3 is working and G3 is approved.
 
 | Trap | What to do |
 |---|---|
+| NDIS filter pseudo-interfaces | `GAA_FLAG_INCLUDE_ALL_INTERFACES` exposes filter entries; skip `MIB_IF_ROW2.InterfaceAndOperStatusFlags` bit `0x02` or discovery over-reports adapters. |
 | `IP_UNICAST_IF` byte order | IPv4 input is **network byte order**; IPv6 input is **host byte order**. Test both. |
+| Probe timeout | External TCP connects can time out transiently (one IPv6 1000 ms timeout was observed and retried successfully); distinguish timeout from validation errors and record failures honestly. |
 | Duplicate phone subnets | Bind + `IP_UNICAST_IF`; add host routes; test both phones; document if unsupported. |
 | Wintun cleanup | `WintunCloseAdapter` removes a created adapter, but DNS/firewall state may persist. Journal + reconcile. |
 | WSL2 UDP | Do not assume `localhost` forwards UDP; use the VM IP or mirrored networking. |
@@ -306,11 +311,12 @@ G0 was approved on 2026-11-24. Recorded confirmations:
 - [x] CLI-first, service at M4, UI at M6.
 - [x] The milestone plan and estimates.
 - [x] G2 read-only discovery completed 2026-11-24; no system changes.
-- [ ] G1 toolchain install approved (exact plan in §6.1).
+- [x] G1 toolchain install approved and completed/verified 2026-11-27 (exact plan in §6.1).
+- [ ] M1 review/closure (non-hardware implementation locally verified and committed 2026-12-22; formal closure pending two-phone characterization; see §7).
 - [ ] IPv6 policy: proposed IPv4-first with IPv6 blocked at v1; confirm at M4.
 - [ ] Any changes to the remaining open decisions.
 
-The remaining open decisions are listed in [DECISIONS.md](DECISIONS.md). G0 does not approve G1 or any privileged operation.
+The remaining open decisions are listed in [DECISIONS.md](DECISIONS.md). G0 does not approve G3/G4/G5 or any privileged operation.
 
 ---
 
@@ -343,12 +349,13 @@ Placeholder: `security@example.invalid` — **must be replaced before any public
 
 ## 14. Bottom line
 
-The project is at a clean decision point:
+Where things stand:
 
-- The architecture is feasible and documented.
-- The risky parts are identified: Windows per-path binding, duplicate tether subnets, DNS/IPv6 leaks, reordering, and crash-safe rollback.
-- G2 confirmed IPv6 is active, so the IPv6 leak risk is real and must be tested at M4.
-- Nothing has been installed or changed.
-- G0 is approved and G2 is complete. The next action is **G1 approval**, not code.
+- The architecture is documented and feasible.
+- G0 is approved, G2 is complete, and G1 is complete/verified.
+- The read-only M1 discovery/doctor/probe implementation is committed on `main` after `bcc910a` and passes 46 tests, including PnP evidence, read-only config/CLI manual overrides, CI/license tooling and live Wi-Fi probes for both families (with one transient external IPv6 timeout recorded). Latest live discovery reported 24 adapters, 56 routes and PnP evidence on 16 adapters.
+- M1 remains **open for formal closure** only because two phones have not been characterized (the implementation/CI/license gaps are closed in code/tooling; `cargo-deny` and GitHub Actions have not yet been run locally).
+- Nothing has been installed or changed on the network/system side since the approved G1 toolchain install; no Wintun adapter, routes, DNS, firewall or service changes.
+- The risky parts remain identified: Windows per-path binding, duplicate tether subnets, DNS/IPv6 leaks, reordering, and crash-safe rollback.
 
-Do not start implementation until the user approves G1.
+Next action: start the M2 protocol foundation (`multilink-proto` and deterministic `multilink-sim`) locally, and execute the pending two-phone plan when phones are available to record/close the M1 field gap. Do not start privileged M4 work before M3 works and G3 is approved.

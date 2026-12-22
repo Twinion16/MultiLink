@@ -1,7 +1,7 @@
 # REQUIREMENTS — MultiLink
 
 **Status:** Milestone 0 approved (G0); living document
-**Last updated:** 2026-11-24
+**Last updated:** 2026-12-22
 **Normative language:** RFC 2119 (MUST, SHOULD, MAY)
 
 ---
@@ -47,6 +47,7 @@ Out of scope for v1:
 - **FR-002** For each adapter, the client MUST report: friendly name, description, interface index, LUID, MAC address, operational status, interface type, IPv4/IPv6 addresses, prefix lengths, default gateways, DNS servers, interface metrics, MTU, link speed, and byte/packet counters where available.
 - **FR-003** The client MUST classify adapters into at least: `wifi`, `ethernet`, `usb_tether`, `bluetooth`, `virtual`, `loopback`, `unknown`.
 - **FR-004** USB tethering classification MUST use device/bus evidence where possible (PnP bus type, driver/service name), not only the adapter description string. A manual override MUST be available.
+  **M1 status (2026-12-22): implemented and locally verified.** The classifier reads read-only PnP identity evidence (`pnp_bus`, `pnp_service`, `pnp_parent_chain` via registry/CfgMgr32) in addition to description/`IfType`/media/physical-medium/hardware-interface evidence, and a read-only JSON config plus repeatable CLI `--override SELECTOR=CLASS` provides in-memory manual overrides with `manual` confidence/evidence and unmatched-selector warnings. Unit and CLI integration tests cover PnP service/bus classification, generic USB Ethernet non-tether classification and override precedence; live PnP evidence was observed on 16 adapters. Real two-phone USB-tether behavior remains pending field characterization; see [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) and [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md).
 - **FR-005** The client MUST distinguish "adapter is up" from "adapter has working internet". It MUST probe reachability per adapter without changing system configuration.
 - **FR-006** The client MUST identify the default route and gateway per adapter and MUST warn when two candidate paths share the same gateway, subnet, or observed public IP.
 - **FR-007** Discovery MUST be read-only by default and MUST NOT require administrator privileges.
@@ -181,11 +182,11 @@ These are acceptance targets, not measured results. Real internet performance is
 
 ## 5. Constraints
 
-- **C-001** Initial development machine has no Rust or MSVC toolchain; installation requires administrator approval.
+- **C-001** The initial development machine originally lacked Rust and MSVC; installation required administrator approval. **Resolved at G1 (2026-11-27):** VS Build Tools 2022/MSVC/SDK and Rust 1.100.0 were installed and verified under the approved gate. Any later privileged install still requires explicit approval.
 - **C-002** The user's live network configuration must be preserved. Privileged changes require explicit approval.
 - **C-003** No paid VPS at Milestone 0. Local WSL2 server is the first target.
 - **C-004** Local tests cannot prove real internet aggregation; Milestone 5 requires a public endpoint and independent paths.
-- **C-005** Two Android devices are available, but their OEM/carrier tethering behavior is not yet characterized.
+- **C-005** Two Android devices are available, but their OEM/carrier tethering behavior is not yet characterized. As of 2026-12-22 no phones are connected during verification; M1 two-phone characterization is pending ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)).
 - **C-006** Wintun is a third-party signed driver; compatibility with Windows 11 26200 must be verified, not assumed.
 
 ## 6. Acceptance criteria by milestone
@@ -193,7 +194,7 @@ These are acceptance targets, not measured results. Real internet performance is
 | Milestone | Acceptance criteria |
 |---|---|
 | M0 | All required docs exist and agree; environment verified; 10 research questions answered; architecture, threat model, milestones and risks reviewed by user; no implementation started. |
-| M1 | `discover --json` enumerates every adapter with required fields; USB tether classification verified with both phones; per-interface probe works; unit tests pass; no admin or system changes. |
+| M1 | `discover --json` enumerates every adapter with required fields; USB tether classification verified with both phones **or explicitly recorded as pending/unverified**; PnP bus/service evidence and manual override (FR-004) implemented and tested, with two-phone field behavior recorded or pending; per-interface probes work without admin; tests pass; no routes/DNS/firewall/adapter changes. *(Status 2026-12-22: implementation + PnP/override + CI/license tooling + 46 tests + Wi-Fi probes/override verified; M1 formal closure remains pending two-phone field characterization and review/acceptance.)* |
 | M2 | Protocol codec, handshake, replay window, reorder buffer and scheduler pass deterministic tests; simulation covers 2–4 paths with delay/loss/bandwidth changes; benchmarks recorded. |
 | M3 | Local Linux server in WSL2; two paths; ordered reconstruction; failover ≤2 s; reconnect ≤5 s; throughput target met in simulation; overhead measured. |
 | M4 | Wintun adapter up; ping/HTTP/DNS through tunnel; routes and DNS applied and removed; crash recovery verified; IPv6 behavior documented; user approval recorded for each privileged test. |
