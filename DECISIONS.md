@@ -1,7 +1,7 @@
 # DECISIONS — MultiLink
 
-**Status:** Milestone 0 decision record (G0 approved); M1 refinement decisions added
-**Last updated:** 2026-12-22
+**Status:** Milestone 0 decision record (G0 approved); M1 and M2 refinement decisions added
+**Last updated:** 2026-12-26
 **Format:** Architecture Decision Records (ADRs), lightweight.
 
 Status values:
@@ -47,6 +47,13 @@ Status values:
 | 0028 | Windows 11 only for v1 | Proposed |
 | 0029 | M1 native Win32 discovery and interface-bound probe refinement | Accepted |
 | 0030 | Provisional copyright holder: MultiLink contributors | Accepted (provisional) |
+| 0031 | PnP identity evidence and manual adapter classification overrides | Accepted |
+| 0032 | CI workflow and third-party license/notices enforcement | Accepted |
+| 0033 | M2 protocol constants, framing validation and handshake rules | Accepted |
+| 0034 | PONG feedback semantics for loss and delivery rate | Accepted |
+| 0035 | Reorder gap timer: sequential waits and bounded-buffer tradeoff | Accepted |
+| 0036 | Simulator report semantics, NFR caveats and seed-robust checks | Accepted |
+| 0037 | M2 dependencies, build profile, license allowlist expansion and zeroization gap | Accepted |
 
 ---
 
@@ -547,6 +554,107 @@ Status values:
 
 ---
 
+## ADR-0033 — M2 protocol constants, framing validation and handshake rules
+
+**Status:** Accepted (M2, 2026-12-26)
+**Context:** Draft v1 in `docs/PROTOCOL.md` left concrete parser bounds and several edge rules implicit. Implementing `multilink-proto` required fixing exact payload sizes, MTU bounds, reserved-field handling and handshake validation so client, server and simulator share one deterministic wire behavior.
+**Decision:**
+- Keep the transport overhead at **50 bytes per DATA datagram**: 4-byte prefix (`"ML"`, version 1, outer type) + 16-byte clear header (`session_id`, `seq`) + 14-byte encrypted inner header + 16-byte AEAD tag. With outer IPv4+UDP headers the wire overhead is 78 bytes; with IPv6+UDP it is 98 bytes.
+- Reject any datagram larger than `MAX_UDP_DATAGRAM = 65507` and any plaintext larger than `MAX_PLAINTEXT_LEN = 65471` (65507 − 4 − 16 − 16, including the 14-byte inner header).
+- Enforce minimum inner MTU `MIN_INNER_MTU = 576` (IPv4 minimum reassembly buffer) in handshake payloads, `PATH_HELLO` and `PATH_ACK`; default 1400 and fallback 1280 remain unchanged.
+- Fix control payload sizes: `PING` 56 bytes, `PONG` 72 bytes, `PATH_ACK` 30 bytes, `PATH_HELLO` 24 bytes + label (label 0–64 UTF-8 bytes), `SESSION_CLOSE`/`ERROR` 6 bytes + text (text 0–256 UTF-8 bytes), `PATH_CLOSE` empty. Handshake payloads are 31 bytes + client label (INIT) and 23 bytes + server label (RESP), parsed into a 512-byte scratch buffer.
+- Reject `REKEY` (inner type 8) and unknown inner types in v1; reject invalid enums, lengths, trailing bytes, `path_id > 7` and mismatched `payload_len`. Reserved fields encode as zero and are ignored on decode; unknown `flags` bits are preserved on decode for forward compatibility but senders set zero.
+- Require outer and authenticated inner type agreement: `DATA` bodies require outer `DATA`; all control bodies require outer `CONTROL`. Validate framing, `session_id` and replay before AEAD; commit sequence only after AEAD succeeds.
+- Handshake: `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`, prologue `"MultiLink v1"`, required 32-byte PSK at modifier location 2. `key_id = SHA-256(client static public key)[..4]` is only a lookup hint; the responder verifies the authenticated client static key against the allowlist after Noise. Reject `session_id == 0`, require protocol version 1, check the peer timestamp within ±120 s inclusive against caller-supplied `now_us` (never a wall clock), pin/allowlist static keys, and keep the fixed-ephemeral helper test-only.
+- Redact private keys and PSKs in `Debug` output. **Key zeroization on drop is not implemented yet** (see ADR-0037 and open decisions).
+**Consequences:**
+- The codec and handshake have deterministic typed-error behavior for malformed input and boundary cases (deterministic unit tests; property/fuzz tests remain pending).
+- Effective inner MTU for an outer IPv4 path of MTU 1280 is **1202** (IPv6 outer 1280 yields 1182), reflecting the 78/98-byte outer overhead; SIM-006 exercises this.
+- Counting outer IPv4+UDP headers pushes wire overhead above 5% at default 1400-byte payloads (ADR-0036).
+- Protocol docs and code now agree on constants; any future change is a protocol-affecting change requiring docs/tests/ADR updates.
+**Alternatives:** Leave sizes/limits implicit (rejected; parser ambiguity), permit sub-576 MTU (rejected; below IPv4 minimum reassembly buffer), authenticate the clear header as AAD in v1 (deferred; current AEAD covers inner header/payload and clear header tampering is a DoS vector, not forgery), authenticate outer/inner type independently (rejected; mismatch could smuggle DATA through control framing).
+**Revisit:** When adding property/fuzz coverage, rekeying or IPv6 carriage; before M3 server integration.
+
+---
+
+## ADR-0034 — PONG feedback semantics for loss and delivery rate
+
+**Status:** Accepted (M2, 2026-12-26)
+**Context:** The scheduler needs RTT, loss, queue delay and delivery-rate samples from `PONG`. The first simulator pass sampled delivery rate and loss on every PONG, including PONGs whose echoed byte counter had not advanced. A path recovering from an outage or idle therefore received 0 bps samples, collapsing its pacing to `min_rate_bps`, and lifetime loss kept recovered paths Degraded. Neither behavior reflects healthy path recovery.
+**Decision:**
+- Compute RTT client-side as `now_us - PING.send_time_us` for the matching `ping_id`; take queue delay directly from the PONG's `queue_delay_us`.
+- Sample delivery rate only when the server-echoed `rx_bytes` increased since the previous PONG: `delta_bytes * 8 * 1_000_000 / delta_us` bps. If the delta is zero, emit **no rate sample** rather than 0 bps.
+- Compute loss as interval loss from deltas of the cumulative `(path_seq, rx_lost)` counters echoed in PONG. On the first PONG, or if a counter moves backwards (session reset), fall back to cumulative `rx_lost / path_seq`. A zero denominator yields zero loss.
+- Reset PONG feedback baselines and rate/loss state when the session is re-established (`reset_for_session`).
+- This logic currently lives in `crates/multilink-sim/src/engine.rs`; real client/server feedback must implement the same semantics in M3.
+**Consequences:**
+- Recovered paths regain a measured rate instead of remaining pinned at the 1 kbps minimum; idle paths retain their previous rate.
+- Server counters echoed in PONG must be per-session and monotonic; resets are handled by session reset and delta fallback.
+- Still simulated-only feedback; no real UDP feedback loop is verified yet.
+**Alternatives:** Cumulative lifetime loss (rejected; permanently degrades recovered paths), rate sample from every PONG including zero deltas (rejected; starves recovered/idle paths), client-side send-rate estimate (rejected; cannot observe loss/queueing).
+**Revisit:** Validate with real server counters and field measurements in M3/M5.
+
+---
+
+## ADR-0035 — Reorder gap timer: sequential waits and bounded-buffer tradeoff
+
+**Status:** Accepted (M2, 2026-12-26)
+**Context:** `ReorderBuffer` must preserve order after multipath reordering without unbounded memory or hold time. A resend-free design needs a timeout per missing sequence number. Waiting concurrently on all gaps (each with its own deadline) versus sequentially waiting on the oldest gap produces materially different hold latency under many dropped packets.
+**Decision:**
+- Use one active gap deadline for the oldest gap: the deadline starts when the first gap opens and resets to a fresh `now_us + timeout_us` after contiguous progress or when a new gap opens. Gaps are therefore waited on sequentially rather than concurrently.
+- Keep buffer bounds at 4096 packets / 32 MB. An incoming packet larger than `max_bytes` is dropped as `oversized_dropped`. On overflow, skip the oldest gap (advancing over recorded controls in that range), increment `gaps_skipped`/`sequences_skipped`/`overflow_skips`, and retry the incoming packet.
+- `timeout_us == 0` skips gaps immediately. Late DATA after `next_expected` advances is dropped and counted.
+- Bound tracked future control sequences at `MAX_TRACKED_CONTROL_SEQS = 4096`; on overflow evict the highest tracked sequence and count `controls_evicted`.
+**Consequences:**
+- Memory is strictly bounded, and the timer model is simple and deterministic.
+- With many gaps, hold latency compounds: SIM-007 (eight paths with mixed health, default 5 ms timeout and default seed) reported reorder hold p95 **2,123,152 us**, max **2,171,818 us**, peak buffer **4096 packets / 5,734,400 B**, 990 timeout skips and 71 overflow skips. This is a tuning caveat, not an M2 correctness failure, and low-latency claims must not rely on M2.
+- A single fixed timeout is unlikely to suit both low-RTT and 5G paths; M3/M5 data should decide whether to move to per-gap deadlines, adaptive timeouts or flow affinity.
+**Alternatives:** Concurrent per-gap timers (more state/complexity now; lower worst-case hold), unbounded buffering (rejected), immediate skip on first gap (rejected; defeats reordering), no buffer (rejected; TCP collapse on asymmetric paths).
+**Revisit:** After real path measurements in M3/M5; document any tuning change with new simulation scenarios.
+
+---
+
+## ADR-0036 — Simulator report semantics, NFR caveats and seed-robust checks
+
+**Status:** Accepted (M2, 2026-12-26)
+**Context:** The deterministic simulator reports both run-wide and per-session counters across reconnects, and its measurements exposed mismatches with naive readings of NFR-003 (≤5% overhead) and NFR-004 (2 s failover): throughput ratios slightly above 100% looked like an error, protocol-only overhead passed 5% while wire overhead did not, and last-PONG-to-Suspect exceeded 2 s. Those gaps must be reported honestly rather than hidden.
+**Decision:**
+- Label every simulator result **simulated** (`SimReport.simulated = true`, `label = "simulated"`); the CLI prints "SIMULATED RESULT — deterministic virtual clock, not an internet measurement". Simulated numbers are never presented as field throughput.
+- **Report semantics:** `protocol_overhead_bytes`, `original_data_datagrams`, `protocol_payload_bytes`, `delivered_*` and per-path model/delivery totals are run-wide. Per-path `scheduled_packets`/`scheduled_bytes` also accumulate across reconnects (`Engine.prior_scheduled`), so SIM-009's path totals sum to `original_data_datagrams` (5,214). `handshake`, `reorder`, `scheduler`, `client_transport` and `server_transport` are session-scoped and reset on reconnect.
+- **Throughput ratio:** path serialization accounts inner payload bytes while overhead is reported separately, so ratios can slightly exceed 100% (SIM-002: 1,012,021 ppm; SIM-010: 1,000,048 ppm). Report them as simulated ratios, not a throughput claim.
+- **Overhead:** report both `protocol_overhead_ratio_ppm` (MultiLink 50-byte overhead) and `wire_overhead_ratio_ppm` (outer IPv4+UDP+MultiLink), with a warning when wire overhead exceeds 5%. SIM-006 (effective inner MTU 1202): protocol 39,936 ppm, wire 60,937 ppm; default 1400 payload: protocol 34,482 ppm, wire 52,774 ppm. Do not suppress the wire ratio. NFR-003's denominator remains an open decision.
+- **Failover:** SIM-003 reports a warning that last successful PONG to Suspect is 2,979,222 us (> 2,000,000 us literal NFR-004 reading), while outage-to-Suspect is exactly 2,000,000 us. Keep the warning rather than redefining the requirement silently.
+- **Seed robustness:** scenario pass checks assert bounds/relations that hold across seeds, not one lucky trace. Default seed `0x4D756C74694C696E` (`5581486560434219374`) passes 12/12 scenarios and 92/92 checks; seeds `1..=12` also pass 12/12 and 92/92. Determinism is checked by identical reports for the same seed (all 12 scenarios) and scenario-specific multi-seed checks (e.g. SIM-007 across seeds 1, 3, 6, 8).
+- The simulator runs on a virtual clock and never sleeps; no wall-clock timestamps affect results.
+**Consequences:**
+- Result consumers must understand which fields are run-wide and which reset on reconnect.
+- NFR-003 and NFR-004 wording need clarification/decision; warnings are part of the evidence trail and must appear in reports/release notes.
+- Any report-field or accounting change requires updating `docs/PROTOCOL.md`, `TEST_STRATEGY.md` and simulator tests together.
+**Alternatives:** Hide protocol-internal state reset in reports (rejected; misleading), count wire headers out of NFR-003 silently (rejected), tune checks per seed until they pass (rejected; not robust), use wall-clock time in simulation (rejected; nondeterministic).
+**Revisit:** When NFR-003/NFR-004 interpretation is decided and when real M3/M5 measurements exist.
+
+---
+
+## ADR-0037 — M2 dependencies, build profile, license allowlist expansion and zeroization gap
+
+**Status:** Accepted (M2, 2026-12-26)
+**Context:** M2 needed a Noise implementation, SHA-256 for `key_id`, OS randomness and microbenchmarks. Adding them enlarged the dependency graph, introduced BSD-licensed crates, and made dev/test crypto slow on the 2-core development laptop. Key-wiping and fuzzing/property tooling were not added in M2.
+**Decision:**
+- Add runtime dependencies: `snow` **0.10.3** (`default-features = false`; features `std`, `use-chacha20poly1305`, `use-blake2`, `use-curve25519`, `use-getrandom`), `sha2` **0.11.3** (`default-features = false`), `getrandom` **0.4** (resolved 0.4.4). `getrandom` 0.2.17 also appears transitively via `snow`.
+- Add dev-only dependency `criterion` **0.8.2** (`default-features = false`, feature `cargo_bench_support`) for `crates/multilink-proto/benches/proto_bench.rs`.
+- Expand the license allowlist to **MIT, Apache-2.0, Unlicense, Unicode-3.0, BSD-2-Clause, BSD-3-Clause** (new BSD entries cover crates such as `curve25519-dalek`, `subtle` and `zerocopy`/`zerocopy-derive` pulled in by the crypto stack). Update `THIRD_PARTY_NOTICES.md` to 83 third-party rows.
+- Change `scripts/check-licenses.ps1` to inventory the target-selected dependency graph via `cargo tree --workspace --locked --target x86_64-pc-windows-msvc --edges normal,build,dev --prefix none --format '{p}|{l}'`, then verify allowlist compliance and notices/version synchronization against `Cargo.lock`. Current result: 87 resolved packages (83 third-party).
+- Add `[profile.dev.package."*"] opt-level = 2` to root `Cargo.toml` so dependencies (especially crypto) are optimized in dev/test builds while workspace crates remain unoptimized.
+- **Defer** `zeroize`/`secrecy` and Drop-based key wiping; `Debug` output for private keys/PSKs is redacted, but secrets remain in ordinary memory and are not wiped on drop. Property tests (`proptest`) and fuzz targets (`cargo-fuzz`) are also not yet added.
+**Consequences:**
+- Cold compile/test time increases (crypto deps optimized, ~2 min cold on this laptop) but simulator/test runs are practical; canonical benchmark baseline recorded in `TEST_STRATEGY.md` §0.1.
+- Any dependency change requires lockfile + notices + license script update; `cargo-deny` config/allowlist was extended for BSD-2/BSD-3, but `cargo-deny` itself still has not been executed locally.
+- M2 exit criteria for fuzz smoke and full hardening are not met; key handling is not production-hardened and must not be described as zeroized.
+**Alternatives:** Keep dependencies unoptimized in dev (rejected; simulator/crypto too slow on this laptop), add `zeroize` now (deferred with M3/M4 secret-handling design), allow only MIT/Apache-2.0 (rejected; would exclude standard RustCrypto/Noise crates), single-license allowlist checks via `cargo metadata` only (rejected; included unrelated target-fenced crates).
+**Revisit:** Add `zeroize`/`secrecy` and key-lifetime tests in M3/M4 hardening; add property/fuzz tooling before claiming M2 exit completeness; run `cargo-deny`/CI when available; re-audit licenses at each milestone and before release.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -565,6 +673,11 @@ Status values:
 | 2026-12-22 | M1 native Win32 discovery + interface-bound probes | Accepted | ADR-0029; refinement verified locally |
 | 2026-12-22 | PnP evidence + read-only config/CLI manual overrides | Accepted | ADR-0031; unit/CLI tested; phone field characterization pending |
 | 2026-12-22 | CI workflow + cargo-deny config + notices/license script | Accepted | ADR-0032; local license script/fmt/clippy/test pass; CI/cargo-deny not yet run locally |
+| 2026-12-26 | M2 protocol constants, validation and handshake rules | Accepted | ADR-0033; 50-byte DATA overhead; MTU floor 576; documented in PROTOCOL.md |
+| 2026-12-26 | PONG feedback: delivery rate only on byte increase; interval loss | Accepted | ADR-0034; simulator feedback only, real server pending |
+| 2026-12-26 | Reorder single gap deadline (sequential waits) | Accepted | ADR-0035; SIM-007 hold-latency caveat retained |
+| 2026-12-26 | Simulator report semantics and NFR caveats | Accepted | ADR-0036; 12/12 scenarios, 92/92 checks default seed and seeds 1–12 |
+| 2026-12-26 | M2 deps, dev profile, BSD license allowlist, zeroization deferred | Accepted | ADR-0037; 87 resolved/83 third-party; property/fuzz not implemented |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |
@@ -587,3 +700,7 @@ Status values:
 10. Whether to add header authentication (AAD) or a stateless cookie in v1.1.
 11. Whether to add rekeying/key phases in v1.1.
 12. Whether to add flow affinity/QoS in v1 or v1.1.
+13. When to add key zeroization (`zeroize`/`secrecy`) and key-lifetime tests: M3 client/server engine or M4 service hardening (ADR-0037).
+14. NFR-003 overhead definition: does the ≤5% byte-overhead target count outer IPv4+UDP headers? Protocol-only overhead at 1400-byte inner payload is 34,482 ppm, but wire overhead including outer IPv4+UDP+MultiLink is 52,774 ppm (60,937 ppm at effective MTU 1202) — see ADR-0036.
+15. NFR-004 failover measurement start: should "within 2 s" be measured from outage start (SIM-003: exactly 2,000,000 us to Suspect) or from the last successful PONG (2,979,222 us)? See ADR-0036.
+16. Reorder timer policy: keep the single sequential gap deadline or move to concurrent/adaptive per-gap deadlines after M3/M5 measurements (ADR-0035).

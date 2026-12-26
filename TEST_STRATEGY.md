@@ -1,10 +1,10 @@
 # TEST STRATEGY — MultiLink
 
 **Status:** Milestone 0 approved (G0); living document
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-26
 **Purpose:** Define how every claimed behavior is verified, what counts as evidence, and what is explicitly not tested.
 
-A read-only Milestone 1 implementation exists and was locally verified on 2026-12-22 (46 tests passing; see §0). Planned tests for later milestones are listed below and are **not executed** unless recorded in §0 or a linked field report. Results are recorded with date, environment, commands and raw/redacted output.
+A read-only Milestone 1 implementation was locally verified on 2026-12-22 (46 tests passing; see §0), and the Milestone 2 protocol core plus deterministic simulator were locally verified on 2026-12-26 (97 additional tests; 143 workspace tests total; see §0.1). Planned tests for later milestones are listed below and are **not executed** unless recorded in §0, §0.1 or a linked field report. Results are recorded with date, environment, commands and raw/redacted output.
 
 ---
 
@@ -39,6 +39,81 @@ Additional live evidence is recorded in [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY
 - Safety recheck: standard user, no MultiLink/Wintun adapter, no `10.77.*` route, proxy off, no raw JSON committed; temporary JSON deleted.
 
 **Not executed / pending:** two-phone USB-tether characterization ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)); `cargo-deny` binary and GitHub Actions workflow; protocol/simulation tests; Wintun/route/DNS/service tests; VPS/field tests; performance/soak/security suites below. `discover`/`probe` JSON contract tests use loopback and live host data, not committed raw snapshots (to avoid committing MAC/private addresses).
+
+---
+
+## 0.1 M2 executed verification (2026-12-26)
+
+**Scope:** `multilink-proto` (wire codec, Noise `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer, WDRR scheduler) and `multilink-sim` (seeded virtual-clock simulator with virtual delay, loss, bandwidth, reordering and outages). Standard-user, Windows 11 Pro 10.0.26200 (`x86_64-pc-windows-msvc`, Rust 1.100.0). No real UDP sockets, TUN device, client/server engine, Wintun adapter, route, DNS, firewall, proxy or service changes. All simulation output is **simulated**, not an internet measurement.
+
+Commands (all exit `0`):
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pwsh -NoProfile -File scripts/check-licenses.ps1
+cargo run -q -p multilink-sim -- run-all
+cargo run -q -p multilink-sim -- run-all --json
+cargo bench -p multilink-proto --bench proto_bench
+```
+
+| Suite | Location | Result |
+|---|---|---|
+| Codec unit tests | `crates/multilink-proto/src/codec.rs` | 13 passed |
+| Handshake unit tests | `crates/multilink-proto/src/handshake.rs` | 16 passed |
+| Replay unit tests | `crates/multilink-proto/src/replay.rs` | 7 passed |
+| Transport unit tests | `crates/multilink-proto/src/transport.rs` | 14 passed |
+| Reorder unit tests | `crates/multilink-proto/src/reorder.rs` | 15 passed |
+| Scheduler unit tests | `crates/multilink-proto/src/scheduler_tests.rs` | 14 passed |
+| Simulator CLI contracts | `crates/multilink-sim/tests/cli.rs` | 9 passed |
+| Simulator integration/scenario checks | `crates/multilink-sim/tests/simulator.rs` | 9 passed |
+| **M2 subtotal** | | **97 passed, 0 failed** |
+| **Workspace total** (46 from M1 + 97 from M2) | | **143 passed, 0 failed** |
+
+**Deterministic simulator results (default seed `0x4D756C74694C696E` = `5581486560434219374`, virtual clock, no wall-clock sleeps):**
+
+`run-all` reported `SUMMARY (simulated): 12/12 scenarios passed, 92/92 checks passed`; every JSON report had `simulated=true` and `label="simulated"`. Seed sweep with seeds `1..=12` also passed 12/12 scenarios and 92/92 checks for every seed.
+
+| Scenario | Checks | Key simulated results (default seed) | Caveat |
+|---|---:|---|---|
+| SIM-001 | 7/7 | Two equal 10 Mbps paths: 19,986,400 bps in window (999,320 ppm of sum), 7,138 packets / 9,993,200 B in window, 9,180 data received=delivered run-wide, 0 late/skipped, queue drops 1,981 | Throughput ratio <100% from overhead/queue effects; protocol and wire overhead 34,482/52,774 ppm |
+| SIM-002 | 8/8 | 50+5 Mbps: 55,661,200 bps, window 19,879 pkt / 27,830,600 B; paths scheduled 22,555 vs 2,251 packets (~10:1); 0 skipped, peak buffer 400 pkt / 560,000 B | Ratio 1,012,021 ppm (>100%): path serialization uses inner payload bytes while overhead is reported separately; not a throughput claim |
+| SIM-003 | 8/8 | Path 0 outage at 5,000,000 us: Suspect at 7,000,000 us, Dead at 8,000,000 us; path 1 window 933 pkt / 1,306,200 B; session survives (1 session) | Warning: last successful PONG to Suspect is 2,979,222 us (>2,000,000 us literal NFR-004 reading); outage-to-Suspect is exactly 2,000,000 us |
+| SIM-004 | 7/7 | Flapping path 1: Suspect at 5,000,000/11,000,000 us, Dead at 6,000,000/12,000,000 us; 3 PATH_HELLO/PATH_ACK re-registrations; no reconnect storm; window 265 pkt / 371,000 B | Session survives flapping; both paths Ready at measurement end |
+| SIM-005 | 8/8 | 5% loss + 1% reorder: 4,578 received, 4,540 delivered, 38 late drops, 262 gaps skipped (262 timeout skips, 277 sequences skipped); peak buffer 24 pkt / 33,600 B; path 0 Suspect at 3,000,000 us; window 3,782 pkt / 5,294,800 B | One path became Suspect due to heartbeat/data loss; bounded buffer held |
+| SIM-006 | 8/8 | Outer path MTU 1280 -> effective inner MTU 1202; 0 fragmentation events; 1 oversize probe sent and dropped; window 2,337 pkt / 2,809,074 B, 14,981,728 bps | **NFR-003 caveat:** protocol overhead 39,936 ppm, but wire overhead incl. outer IPv4+UDP is 60,937 ppm (>5%); at 1400 payload protocol is 34,482 ppm, wire 52,774 ppm. Confirm NFR-003 denominator |
+| SIM-007 | 9/9 | 8 paths: path 5 Degraded, path 6 Dead at 4,000,000 us, backup path 7 scheduled 0 (primary Ready paths active); peak reorder buffer 4096 pkt / 5,734,400 B; reorder hold p95 2,123,152 us, max 2,171,818 us; 990 timeout + 71 overflow skips; queue drops 1,656; 11,733 delivered | Reorder gap deadlines reset per gap and compound under mixed health; memory bounded but hold latency is a tuning caveat, not a correctness pass for low latency |
+| SIM-008 | 7/7 | Zero healthy paths: both paths Suspect at 3,000,000 us / Dead at 4,000,000 us; recovered at 6,020,103 us after second heartbeat; 2 hellos/acks; queue peak 256 pkt / 358,400 B, 204 left queued; 3,281 drop-oldest; window 177 pkt / 247,800 B | Queue bounded; recovery needs two successful heartbeats |
+| SIM-009 | 9/9 | Server restart: 2 sessions established, 3 reconnect attempts (2 failed) with backoff 500,000 / 1,000,000 us, reconnect success at 7,500,000 us; window 1,293 pkt / 1,810,200 B; path scheduled totals 2,609 + 2,605 = 5,214 = original data datagrams | Per-path scheduled totals are run-wide across reconnect; session/scoped report fields reset on reconnect |
+| SIM-010 | 7/7 | High BDP (100 ms, 100 Mbps): 100,004,800 bps, window 8,929 pkt / 12,500,600 B, server received 20,185, 0 replay/AEAD errors, 0 skipped, 3,224 queue drops | Ratio 1,000,048 ppm (>100%) uses same accounting convention as SIM-002 |
+| SIM-011 | 7/7 | Redundant policy: 65 duplicate copies (33+32), 65 server replay duplicates rejected, 1,429 delivered with 0 reorder duplicates/late; two paths scheduled 715/714 packets | First copy wins; replay window drops redundant copies |
+| SIM-012 | 7/7 | Controls interleaved: 22 controls processed, max control processing delay 0 us, 11 recorded / 11 advanced / 0 evicted; 141 timeout skips (148 sequences skipped); 52 late; 2,853 delivered; hold p95 5,000 us | Controls bypass data reorder; data gap timeouts still occur from injected loss/reorder |
+
+**Run-wide vs session-scoped report semantics:** `SimReport.protocol_overhead_bytes`, `original_data_datagrams`, `protocol_payload_bytes`, `delivered_*`, per-path model totals and per-path `scheduled_*` are run-wide; `handshake`, `reorder`, `scheduler`, `client_transport` and `server_transport` reflect current (final) session state and reset on reconnect. Path `scheduled_*` accumulates via `Engine.prior_scheduled`, which is why SIM-009's schedule totals match `original_data_datagrams` across the reconnect.
+
+**Benchmark baseline (PERF-001 partial, criterion 0.8.2, `bench` profile, 20 samples, 1 s measurement time, ~21 s total):** measured on the 2-core/4-thread i7-6600U development laptop. Microbenchmarks are order-of-magnitude baselines, not network throughput; reruns vary under CPU contention on this machine.
+
+| Benchmark | Criterion 95% interval |
+|---|---|
+| Codec inner DATA 1400 round trip | `[331.60, 339.34, 350.49] ns` (~3.84 GiB/s) |
+| Codec outer DATA datagram round trip | `[236.01, 243.24, 251.76] ns` (~5.55 GiB/s) |
+| Full `IKpsk2` handshake | `[817.50, 842.26, 870.66] µs` |
+| Transport send DATA 1400 | `[3.5354, 3.7669, 4.1123] µs` (~354 MiB/s) |
+| Transport receive DATA 1400 | `[4.2256, 4.2912, 4.3534] µs` (~311 MiB/s) |
+| Replay sequential accept | `[29.160, 30.308, 31.485] ns` |
+| Replay out-of-order accept | `[35.846, 36.497, 37.177] ns` |
+| Replay duplicate check | `[1.7227, 1.7623, 1.8092] ns` |
+| Reorder in-order push | `[202.73, 207.10, 212.05] ns` (~6.30 GiB/s) |
+| Reorder swapped pair | `[467.66, 484.47, 500.71] ns` (~5.38 GiB/s) |
+| Scheduler, 4 paths | `[1.2316, 1.2576, 1.2867] µs` (~1.04 GiB/s) |
+| Feedback metrics + heartbeat, 8 paths | `[62.483, 63.726, 64.852] ns` |
+
+**License/notices:** `scripts/check-licenses.ps1` now inventories the workspace dependency graph selected for `x86_64-pc-windows-msvc` (normal, build and dev edges) via `cargo tree --workspace --locked --target ... --edges normal,build,dev --prefix none --format '{p}|{l}'`. Result: **87 resolved packages, 83 third-party**, all licenses allowlisted (MIT, Apache-2.0, Unlicense, Unicode-3.0, BSD-2-Clause, BSD-3-Clause) and all listed in `THIRD_PARTY_NOTICES.md` (83 rows). New M2 dependencies: `snow` 0.10.3, `sha2` 0.11.3, `getrandom` 0.4.4, and dev-only `criterion` 0.8.2.
+
+**Lint fix recorded:** strict clippy found and M2 fixed collapsed nested `if let` in `engine.rs` (two sites), a `&mut [u64]` latency-report signature, manual checked division in `scenarios.rs` (replaced with `checked_mul`/`checked_div`), and a bool `assert_eq!` in simulator CLI tests. No warnings were hidden or allowed globally.
+
+**Not executed / pending for M2:** property tests (`proptest` is not a dependency; §5 rows remain unexecuted); fuzz targets and smoke runs (`FUZZ-PKT-001`, `FUZZ-HS-001`, etc. do not exist yet; M2 exit criterion on fuzz smoke is unmet); real UDP/TUN/server integration (M3); any Windows system, field, soak, security-audit or independent-implementation interop test; M2 tests on Linux/WSL2; `cargo-deny` binary and GitHub Actions workflow; key zeroization on drop (`zeroize` not present) and tests for it. The two-phone M1 characterization remains pending.
 
 ---
 
@@ -148,10 +223,13 @@ Additional live evidence is recorded in [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY
 - Code that cannot run on Linux is `#[cfg(windows)]` or Windows-only and tested manually on Windows.
 - No test may require administrator rights unless it is explicitly in the Windows system suite.
 - M1 evidence (2026-12-22): 46 tests in `multilink-core`/`multilink-cli` (unit tests in `multilink-core/src/` and Windows integration tests in `crates/multilink-core/tests/` and `crates/multilink-cli/tests/`) pass as a standard user. Loopback probe tests bind local listeners only; CLI tests exercise loopback targets, config/override precedence and clean up temporary config files.
+- M2 evidence (2026-12-26): 97 additional tests in `multilink-proto` (unit tests only; no OS APIs) and `multilink-sim` (library/scenario tests and CLI tests that spawn the simulator binary with virtual time) pass as a standard user on Windows. The M2 crates have no Windows-only code and perform no real network, filesystem (outside test temp files) or privileged I/O; they have not yet been compiled/run on Linux/WSL2.
 
 ---
 
 ## 5. Property tests
+
+**Status (2026-12-26):** **not implemented/executed.** `proptest` is not in `Cargo.toml`/`Cargo.lock`; the M2 unit tests are deterministic example/boundary tests only. All rows below remain pending.
 
 | ID | Property | Tool |
 |---|---|---|
@@ -169,6 +247,8 @@ Property tests use bounded input sizes so CI stays fast. Longer runs are nightly
 ---
 
 ## 6. Fuzzing
+
+**Status (2026-12-26):** **not implemented/executed.** No fuzz targets or corpus exist; `cargo-fuzz` has not been run. The M2 malformed-input unit tests cover representative truncation/length/type/enum cases but are not a substitute for the smoke/nightly runs below.
 
 | ID | Target | Corpus | Budget |
 |---|---|---|---|
@@ -372,7 +452,7 @@ Usability tests are manual and recorded with notes/screenshots. Screenshots must
 
 ### 14.1 CI jobs
 
-**Current state (2026-12-22):** `.github/workflows/ci.yml` runs a Windows fmt/clippy/test job and a dependency-policy job with `scripts/check-licenses.ps1` plus `cargo deny check`; `deny.toml` and `THIRD_PARTY_NOTICES.md` exist and the local license script passes. The workflow has not been executed on GitHub Actions and `cargo-deny` was not installed/run locally. The matrix below is the target; `nextest`, `audit`, fuzzing and coverage jobs are planned for later milestones.
+**Current state (2026-12-26):** `.github/workflows/ci.yml` runs a Windows fmt/clippy/test job and a dependency-policy job with `scripts/check-licenses.ps1` plus `cargo deny check`; `deny.toml` and `THIRD_PARTY_NOTICES.md` exist and the local license script passes (87 resolved packages, 83 third-party, target-specific inventory). M2 added `multilink-proto` and `multilink-sim` to `cargo test --workspace` (143 tests total locally: 46 M1 + 79 proto + 18 sim) and benchmarks (not run in CI). **Still not locally executed:** the GitHub Actions workflow and `cargo-deny` (not installed); `nextest`, `audit`, coverage, property-test and fuzzing jobs are not configured. The matrix below remains the target.
 
 | Job | Runner | Command/scope |
 |---|---|---|
@@ -496,5 +576,10 @@ Before v1.0:
 - Carrier tethering behavior can change without notice.
 - M1 classifier tests cover PnP enumerator/service/parent evidence, description heuristics, generic USB Ethernet non-tether behavior and manual override parsing/precedence/warnings; real two-phone USB-tether classification and field behavior are still pending.
 - External probe results depend on network conditions: a single IPv6 probe timed out at 1000 ms and succeeded on retry, so probe failures must be interpreted with retries and network evidence.
+- M2 protocol/simulator evidence is **simulated only** (virtual clock and seeded path models); no real UDP, TUN, client/server engine, Wintun or internet path was exercised, and simulator throughput/overhead numbers are not field measurements.
+- M2 property tests and fuzz targets are not implemented yet; malformed-input coverage comes from deterministic unit tests only, so the M2 fuzz-smoke exit criterion is unmet.
+- Key material is not zeroized on drop in M2 (`Debug` is redacted only); no security audit has occurred. Do not describe the crypto/key handling as production-hardened.
+- Known simulator caveats are retained as warnings rather than hidden: SIM-003 last-PONG-to-Suspect (2,979,222 us) exceeds a literal 2 s reading of NFR-004 (outage-to-Suspect is 2,000,000 us); SIM-006 protocol overhead is 39,936 ppm but wire overhead including outer IPv4+UDP is 60,937 ppm (>5%, and 52,774 ppm at default 1400 payload) pending NFR-003 denominator clarification; SIM-002/SIM-010 throughput ratios exceed 100% because path serialization counts inner payload bytes while overhead is reported separately; SIM-007 reorder hold reaches p95 ~2.12 s and the 4096-packet cap due to per-gap deadline compounding under mixed health (bounded, but holds are high).
+- Microbenchmark baselines on the 2-core/4-thread i7-6600U laptop vary under CPU contention and measure library primitives only; they do not establish 200 Mbps line-rate performance or memory targets (PERF-005/006/008 remain unmeasured).
 
 These limitations must appear in release notes and field reports.

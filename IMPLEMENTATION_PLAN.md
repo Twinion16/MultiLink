@@ -1,11 +1,11 @@
 # IMPLEMENTATION PLAN — MultiLink
 
-**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 next
-**Last updated:** 2026-12-22
+**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code and deterministic simulation implemented and locally verified, M2 review/fuzz-smoke gaps open
+**Last updated:** 2026-12-26
 **Scope:** M1–M7 work breakdown, estimates, dependencies, approval gates.
 **Assumption:** one full-time engineer, five working days per week, familiar with Rust and Windows networking but new to this codebase.
 
-A read-only M1 implementation exists and is locally verified; M1 formal closure awaits the two-phone field characterization and review. This plan is not an authorization to run privileged commands.
+A read-only M1 implementation exists and is locally verified; M1 formal closure awaits the two-phone field characterization and review. M2 protocol core (`multilink-proto`) and deterministic simulator (`multilink-sim`) are implemented and locally verified (143 workspace tests total); property tests, fuzz smoke and key zeroization remain open. This plan is not an authorization to run privileged commands.
 
 ---
 
@@ -26,7 +26,7 @@ A read-only M1 implementation exists and is locally verified; M1 formal closure 
 |---|---|---:|---|---|
 | M0 | Research, architecture, docs | 2–3 (complete) | — | **G0 approved 2026-11-24** |
 | M1 | Discovery CLI and environment characterization | 6–10 | G1 complete; G2 complete | M1 field evidence pending (implementation complete) |
-| M2 | Protocol core and deterministic simulation | 12–18 | M1 | M2 review |
+| M2 | Protocol core and deterministic simulation | 12–18 | M1 | M2 review (code/simulation verified; fuzz-smoke/zeroization gaps open) |
 | M3 | Local Linux server integration | 8–12 | M2 | M3 review / v0.1 |
 | M4 | Wintun, routes, DNS, Windows service | 10–16 | M3, G3 privileged approval | M4 review / v0.2-alpha |
 | M5 | VPS and two-phone field validation | 6–10 | M4, G4 VPS approval | M5 review / v0.2 |
@@ -123,25 +123,27 @@ Each gate requires a written summary of what will change, how to roll back, and 
 **Dependencies:** M1.
 **Output:** `multilink-proto` and `multilink-sim` with deterministic tests, benchmarks and fuzz targets.
 
-| Task | Description | Estimate | Depends on | Done when |
-|---|---|---:|---|---|
-| M2-T1 | Packet codec: common prefix, encrypted header, inner header, control messages, length validation | 2–3 d | M1 | Round-trip and malformed-input tests pass; property tests cover arbitrary bytes |
-| M2-T2 | Noise handshake wrapper with `snow`; pinned server key, client key, PSK; test vectors | 2–3 d | M2-T1 | Handshake succeeds with valid keys and fails closed with wrong key/PSK/timestamp |
-| M2-T3 | Session sequence, nonce handling, replay window | 1–2 d | M2-T2 | Boundary tests pass (0, 1, 1023, 1024, 1025, duplicates, wraparound); window commits only after AEAD |
-| M2-T4 | Bounded reorder buffer with timeout, skip, late-drop and overflow behavior | 2–3 d | M2-T3 | In-order, single gap, multiple gaps, timeout, overflow, late packets and interleaved control packets pass |
-| M2-T5 | WDRR scheduler with pacing, weights, in-flight caps and health feedback | 3–4 d | M2-T3 | Statistical tests with fixed seeds; no starvation; weights respond to RTT/loss/queue delay |
-| M2-T6 | Deterministic simulator: virtual clock, path delay/loss/bandwidth/reorder, scenarios | 1–2 d | M2-T4, M2-T5 | Scenarios reproduce exactly with a seed; no wall-clock sleeps |
-| M2-T7 | Benchmarks and fuzz targets | 1 d | M2-T1–M2-T5 | Criterion benchmarks recorded; fuzz targets run for a fixed budget without crashes |
+**Current status (2026-12-26):** `multilink-proto` implements the codec, `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (79 unit tests). `multilink-sim` wires them into a seeded virtual-clock simulator with 12 scenarios (18 tests); `cargo run -q -p multilink-sim -- run-all` reports **12/12 scenarios, 92/92 checks** for the default seed and seeds 1–12. Workspace total: **143 tests**; fmt, strict clippy, tests and `scripts/check-licenses.ps1` (87 resolved packages / 83 third-party) pass. Criterion benchmarks recorded in `TEST_STRATEGY.md` §0.1. **Still open:** property tests, fuzz targets/smoke run, key zeroization on drop, `cargo-deny`/GitHub Actions execution, and Linux/WSL2 compilation/test run. No real UDP, TUN, client engine, server or Wintun code exists.
 
-**M2 exit criteria:**
+| Task | Description | Estimate | Depends on | Done when | Current status (2026-12-26) |
+|---|---|---:|---|---|---|
+| M2-T1 | Packet codec: common prefix, encrypted header, inner header, control messages, length validation | 2–3 d | M1 | Round-trip and malformed-input tests pass; property tests cover arbitrary bytes | **Partial:** 13 codec unit tests cover round trips and malformed/truncated/length/enum cases; property tests (`proptest`) not added |
+| M2-T2 | Noise handshake wrapper with `snow`; pinned server key, client key, PSK; test vectors | 2–3 d | M2-T1 | Handshake succeeds with valid keys and fails closed with wrong key/PSK/timestamp | **Done:** 16 handshake tests (valid, wrong key/PSK/timestamp, allowlist, versions, session_id 0, fixed test-only ephemeral); `snow` 0.10.3; no zeroization yet |
+| M2-T3 | Session sequence, nonce handling, replay window | 1–2 d | M2-T2 | Boundary tests pass (0, 1, 1023, 1024, 1025, duplicates, wraparound); window commits only after AEAD | **Done:** 7 replay + 14 transport tests cover boundaries, duplicates, tamper and commit-after-AEAD |
+| M2-T4 | Bounded reorder buffer with timeout, skip, late-drop and overflow behavior | 2–3 d | M2-T3 | In-order, single gap, multiple gaps, timeout, overflow, late packets and interleaved control packets pass | **Done:** 15 reorder tests; sequential gap-deadline hold-latency caveat recorded (ADR-0035, SIM-007) |
+| M2-T5 | WDRR scheduler with pacing, weights, in-flight caps and health feedback | 3–4 d | M2-T3 | Statistical tests with fixed seeds; no starvation; weights respond to RTT/loss/queue delay | **Done:** 14 scheduler tests plus seeded simulator scenarios; deterministic tests, no starvation; hold/pacing caveats documented |
+| M2-T6 | Deterministic simulator: virtual clock, path delay/loss/bandwidth/reorder, scenarios | 1–2 d | M2-T4, M2-T5 | Scenarios reproduce exactly with a seed; no wall-clock sleeps | **Done:** 18 simulator tests; 12 scenarios; same seed identical, 12/12 & 92/92 for seeds 1–12; all results labeled simulated |
+| M2-T7 | Benchmarks and fuzz targets | 1 d | M2-T1–M2-T5 | Criterion benchmarks recorded; fuzz targets run for a fixed budget without crashes | **Partial:** 12 Criterion benchmarks recorded (baseline in `TEST_STRATEGY.md` §0.1); fuzz targets and smoke run not implemented |
 
-- Codec, handshake, replay, reorder and scheduler pass deterministic tests.
-- Simulation covers 2–4 paths with delay, loss, bandwidth changes, outages and reordering.
-- No panics on malformed input in the fuzz smoke run.
-- Benchmarks record codec/crypto/scheduler cost.
-- Protocol docs and test vectors are updated.
+**M2 exit criteria (status 2026-12-26):**
 
-**M2 non-goals:** no Wintun, no real UDP, no server, no UI.
+- [x] Codec, handshake, replay, reorder and scheduler pass deterministic tests (79 unit tests in `multilink-proto`; see `PROJECT_STATE.md` §9.4 and `TEST_STRATEGY.md` §0.1).
+- [x] Simulation covers 2–4 paths with delay, loss, bandwidth changes, outages and reordering — **simulated:** 2-path scenarios (SIM-001–006, SIM-008–012) plus an 8-path mixed-health scenario (SIM-007); 3–4 path counts are not separate scenarios. Throughput remains modeled only.
+- [ ] No panics on malformed input in the fuzz smoke run — **unmet:** malformed-input unit tests exist, but no fuzz targets or `cargo-fuzz` smoke run exist yet.
+- [x] Benchmarks record codec/crypto/reorder/scheduler cost (12 Criterion benchmarks; canonical baseline in `TEST_STRATEGY.md` §0.1; 2-core laptop microbenchmarks only).
+- [x] Protocol docs and test vectors are updated — `docs/PROTOCOL.md` documents M2 constants/rules; deterministic unit tests and simulator scenarios serve as executable vectors (no independent-implementation interop vectors yet).
+
+**M2 non-goals:** no Wintun, no real UDP, no server, no UI. Key zeroization, property tests and fuzz coverage were not completed in M2 and are tracked for closure (M3 hardening or a dedicated M2 follow-up).
 
 ---
 
@@ -318,7 +320,8 @@ Do not start privileged work to fill the remaining M1 field gap. M2 protocol fou
 | Duplicate tether subnets | Path binding fails | Medium | Bind + `IP_UNICAST_IF`; host routes; test; document limitation | Two phones share a subnet |
 | Wintun incompatibility on build 26200 | M4 blocked | Low | Test create/close early; fallback to TAP only with a license/design review | Adapter creation fails |
 | DNS/IPv6 leak prevention is harder than expected | Privacy claims blocked | Medium | Prototype NRPT/firewall/WFP in M4; fail closed; disclose | Leak test fails |
-| Reordering hurts TCP throughput | Performance target missed | Medium | Delay-aware WDRR; flow affinity; measure in M3/M5 | Single-flow throughput < target |
+| Reordering hurts TCP throughput | Performance target missed | Medium | Delay-aware WDRR; flow affinity; measure in M3/M5; M2 SIM-007 showed sequential gap deadlines compound hold latency under mixed health | Single-flow throughput < target or reorder hold p95 high |
+| NFR-003 wire overhead exceeds 5% when outer IPv4+UDP headers are counted | Requirement/claim mismatch | High | Report protocol and wire ratios separately (SIM-006: 39,936 vs 60,937 ppm at MTU 1202); resolve denominator before release | Requirement wording not clarified |
 | Server uplink is the bottleneck | Field result disappointing | High | Choose VPS with enough bandwidth; report honestly | Server uplink saturated |
 | VPS budget not approved | M5 blocked | Medium | Local tests only; defer real claims | G4 not granted |
 | UI scope creep | M6/M7 slip | Medium | CLI-first; UI only after M4; fixed screen list | New UI feature not in plan |
@@ -377,6 +380,8 @@ These can be reconsidered after v1, with a new architecture/threat-model review.
 | Desktop UI framework | M6 | M6 start | Tauri 2 + Svelte 5 |
 | Code signing | M7 release | G5 | Pending budget |
 | Security contact/PGP | Public release | G5 | Must be configured |
+| Key zeroization timing (`zeroize`/`secrecy`) | M3/M4 secret handling | Before any real key handling ships | Not in M2; only `Debug` redaction exists (ADR-0037) |
+| NFR-003 overhead denominator / NFR-004 failover reference point | Overhead/failover acceptance claims | Before M3/M5 acceptance | Open; ADR-0036 documents protocol vs wire and last-PONG vs outage readings |
 
 ---
 

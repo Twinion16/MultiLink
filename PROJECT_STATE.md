@@ -1,8 +1,8 @@
 # PROJECT_STATE — MultiLink
 
-**Status:** **G0 approved**; **G2 complete**; **G1 complete**; M1 non-hardware implementation complete and locally verified (two-phone field characterization pending); M2 next
-**Last updated:** 2026-12-22 21:45 IST
-**Snapshot type:** read-only inspection and non-privileged M1 verification; no network/system configuration changes
+**Status:** **G0 approved**; **G2 complete**; **G1 complete**; M1 non-hardware implementation complete and locally verified (two-phone field characterization pending); M2 protocol core and deterministic simulation implemented and locally verified (review gaps: fuzz smoke/property tests/zeroization)
+**Last updated:** 2026-12-26
+**Snapshot type:** read-only inspection and non-privileged M1/M2 verification; no network/system configuration changes
 **Purpose:** Record what is actually verified on this machine, what is only documented, and what remains unknown. If this file disagrees with another document, this file wins for environment facts.
 
 ---
@@ -11,7 +11,7 @@
 
 | Label | Meaning |
 |---|---|
-| **[V]** | Verified on this machine during Milestone 0, with the command or observation recorded below. |
+| **[V]** | Verified on this machine (during M0/M1/M2 as noted below), with the command or observation recorded below. |
 | **[D]** | Documented design decision or external fact with a source; not verified on this machine. |
 | **[U]** | Unverified. Must not be presented as working. |
 
@@ -21,14 +21,16 @@ No keys, PSKs, tokens, SSIDs, MAC addresses, packet captures or credentials are 
 
 ## 1. Bottom line
 
-- Milestone 0 research and architecture are **approved at G0 (2026-11-24)**, including the MIT OR Apache-2.0 license choice. **G2 read-only discovery is complete (2026-11-24). G1 toolchain installation is complete (2026-11-27) and verified. M1 non-hardware implementation is complete and locally verified (2026-12-22); formal M1 closure is pending two-phone USB-tether characterization.** M2 is next. **[V]**
+- Milestone 0 research and architecture are **approved at G0 (2026-11-24)**, including the MIT OR Apache-2.0 license choice. **G2 read-only discovery is complete (2026-11-24). G1 toolchain installation is complete (2026-11-27) and verified. M1 non-hardware implementation is complete and locally verified (2026-12-22); formal M1 closure is pending two-phone USB-tether characterization.** **M2 protocol core and deterministic simulation are implemented and locally verified (2026-12-26)**; M2 review gaps remain (fuzz smoke, property tests, key zeroization, Linux/WSL2 run, `cargo-deny`/Actions). **[V]**
 - **G1 installed (authorized):** VS Build Tools 2022 17.14.45, MSVC 14.44.35207 (cl 19.44.35230), Windows SDK 10.0.26100.0, Rustup 1.29.3, Rust 1.100.0 (x86_64-pc-windows-msvc), cargo 1.100.0, rustfmt 1.11.0-stable, clippy 0.1.100. Smoke test passed. **[V]**
-- **No network/system-boundary changes were made.** No Wintun adapter, route, DNS, firewall, driver, service, proxy, or Wi-Fi/Ethernet configuration change during M0, G1 or M1 verification. G1 installed only the approved toolchain; M1 ran read-only, non-privileged commands. **[V]**
-- **Repository and licenses:** Git repository initialized 2026-11-27; `.gitignore`, `LICENSE-MIT` and `LICENSE-APACHE` committed in initial commit `bcc910a`. License: **MIT OR Apache-2.0**; copyright holder recorded as **MultiLink contributors (provisional)** in both LICENSE files and workspace metadata. Confirm the final legal holder/name before public release. `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` were added with M1 (31 resolved packages, 29 third-party, all allowlisted and inventoried). **[V]**
-- **M1 implementation complete and locally verified (2026-12-22):** native Win32 discovery (`GetAdaptersAddresses`, `GetIfEntry2`, `GetIpForwardTable2`), evidence-bearing classification with PnP bus/service/parent evidence (`pnp_bus`, `pnp_service`, `pnp_parent_chain`), read-only JSON config plus repeatable CLI `--override` manual overrides, `doctor`, and interface-bound IPv4/IPv6 TCP probes (`IP_UNICAST_IF`/`IPV6_UNICAST_IF`). `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `pwsh -NoProfile -File scripts/check-licenses.ps1` all exit `0`; **46 tests pass**. Latest live discovery (16:07Z) found 24 adapters (9 up, 15 down), 56 routes (29 IPv4/27 IPv6), 2 default routes, 0 warnings, and PnP evidence on 16 adapters; Wi-Fi probes succeeded 2/2 for both families at 3000 ms. Changes are committed on `main` after `bcc910a`. **[V]**
-- The only active internet path observed during M0/G2 and M1 was Wi-Fi. Both IPv4 and IPv6 were reachable. No phone tethering was available during inspection; two-phone characterization is **pending** (plan: [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)). **[V]**
+- **No network/system-boundary changes were made.** No Wintun adapter, route, DNS, firewall, driver, service, proxy, or Wi-Fi/Ethernet configuration change during M0, G1, M1 or M2 verification. G1 installed only the approved toolchain; M1/M2 ran read-only or local CPU-only tests/simulation as a standard user. **[V]**
+- **Repository and licenses:** Git repository initialized 2026-11-27; `.gitignore`, `LICENSE-MIT` and `LICENSE-APACHE` committed in initial commit `bcc910a`. License: **MIT OR Apache-2.0**; copyright holder recorded as **MultiLink contributors (provisional)** in both LICENSE files and workspace metadata. Confirm the final legal holder/name before public release. `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` were added with M1 (then 31 resolved packages, 29 third-party) and updated with M2: **87 resolved packages, 83 third-party**, all allowlisted and inventoried in `THIRD_PARTY_NOTICES.md`. **[V]**
+- **M1 implementation complete and locally verified (2026-12-22):** native Win32 discovery (`GetAdaptersAddresses`, `GetIfEntry2`, `GetIpForwardTable2`), evidence-bearing classification with PnP bus/service/parent evidence (`pnp_bus`, `pnp_service`, `pnp_parent_chain`), read-only JSON config plus repeatable CLI `--override` manual overrides, `doctor`, and interface-bound IPv4/IPv6 TCP probes (`IP_UNICAST_IF`/`IPV6_UNICAST_IF`). `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `pwsh -NoProfile -File scripts/check-licenses.ps1` all exit `0`; **46 M1 tests pass**. Latest live discovery (16:07Z) found 24 adapters (9 up, 15 down), 56 routes (29 IPv4/27 IPv6), 2 default routes, 0 warnings, and PnP evidence on 16 adapters; Wi-Fi probes succeeded 2/2 for both families at 3000 ms. Changes are committed on `main` after `bcc910a`. **[V]**
+- **M2 protocol core and simulation complete locally (2026-12-26):** `multilink-proto` (wire codec, `snow` `IKpsk2` handshake wrapper, 1024-bit replay window, session transport, bounded reorder buffer, WDRR scheduler; **79 unit tests**) and `multilink-sim` (deterministic virtual-clock simulator with 12 scenarios; **18 tests**). Workspace **143 tests pass**; fmt, strict clippy, tests and license script exit `0`. Simulator: **12/12 scenarios, 92/92 checks** for default seed `0x4D756C74694C696E` (`5581486560434219374`) and seeds `1..=12`; all results **simulated** (`simulated=true`), never internet measurements. 12 Criterion benchmarks recorded (baseline in `TEST_STRATEGY.md` §0.1). Committed on `main` after M1. **Not verified/pending:** property tests, fuzz targets and smoke run, key zeroization on drop, `cargo-deny`/GitHub Actions execution, Linux/WSL2 compilation/tests, and any real UDP/TUN/client/server integration. Simulator caveats retained as warnings: NFR-003 wire overhead >5% when outer IPv4+UDP headers are counted, NFR-004 last-PONG-to-Suspect 2,979,222 us (outage-to-Suspect exactly 2,000,000 us), SIM-007 reorder hold p95 ~2.12 s. **[V]** (simulated results only) / **[D]**
+- The only active internet path observed during M0/G2, M1 and M2 was Wi-Fi. Both IPv4 and IPv6 were reachable. No phone tethering was available during inspection; two-phone characterization is **pending** (plan: [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)). **[V]**
 - **IPv6 is active and reachable (G2/M1).** An IPv4-only tunnel would leave IPv6 traffic outside the tunnel unless it is explicitly blocked. This confirms a real leak risk; it is not yet a tested tunnel behavior. **[V]**
-- **Remaining M1 gap:** two-phone USB-tether characterization is pending. PnP evidence, read-only config/CLI overrides, CI/license tooling and config/error handling are implemented and locally tested; `cargo-deny` itself and the GitHub Actions workflow have not been executed locally. Do not claim real USB-tether behavior or internet aggregation yet; M2 protocol foundation can proceed locally.
+- **Remaining M1 gap:** two-phone USB-tether characterization is pending. PnP evidence, read-only config/CLI overrides, CI/license tooling and config/error handling are implemented and locally tested; `cargo-deny` itself and the GitHub Actions workflow have not been executed locally. Do not claim real USB-tether behavior, internet aggregation, a working tunnel, server, Wintun adapter or service yet. **[V]**
+- **Remaining M2 gaps:** fuzz targets/smoke run and property tests are not implemented (M2 exit criterion on fuzz smoke unmet); no zeroization of keys/PSKs on drop (`zeroize`/`secrecy` not dependencies; only `Debug` redaction); no real client/server feedback loop; M2 tests have not run on Linux/WSL2; `cargo-deny`/GitHub Actions unrun. See §9.4 and §10.5. **[V]**
 
 ---
 
@@ -59,9 +61,10 @@ No keys, PSKs, tokens, SSIDs, MAC addresses, packet captures or credentials are 
 | Free space before G1 | 73.9 GB (≈31%) | [V] pre-G1 snapshot |
 | Free space after G1 (2026-11-27) | 64.8 GB | [V] `Get-Volume` post-install |
 | Current free space (2026-12-22 21:44 IST) | **43.6 GiB** (~46.8 GB decimal) of 234.5 GiB | [V] `Get-PSDrive C` |
+| Current free space (2026-12-26) | **40.5 GiB** (43,510,640,640 bytes) of 234.5 GiB; used 208,234,627,072 bytes | [V] `Get-PSDrive C` |
 | Health | Healthy | [V] `Get-Volume` |
 
-G1 consumed roughly ~9.1 GB from the pre-G1 baseline. By 2026-12-22 21:44 IST, C: had 43.6 GiB free (`Get-PSDrive C`), reflecting toolchain, dependency/build and workspace use. Packet captures and VM snapshots must be kept out of the repository and cleaned up.
+G1 consumed roughly ~9.1 GB from the pre-G1 baseline. By 2026-12-22 21:44 IST, C: had 43.6 GiB free (`Get-PSDrive C`), reflecting toolchain, dependency/build and workspace use. By 2026-12-26, C: had 40.5 GiB free (43,510,640,640 bytes) after M2 dependency/build/benchmark artifacts. Packet captures and VM snapshots must be kept out of the repository and cleaned up.
 
 ---
 
@@ -159,9 +162,13 @@ Captured 2026-11-24 16:27 IST; refreshed by G2 at 16:59–17:00 IST. Addresses a
 | Docker daemon | **stopped**; `com.docker.service` Manual/Stopped | [V] `Get-Service` (pre-G1) |
 | WSL | 2.7.10.0 | [V] `wsl --version` (pre-G1) |
 
-### 5.3 M1 workspace dependencies (2026-12-22)
+### 5.3 Workspace dependencies (M1 2026-12-22; M2 2026-12-26)
 
-M1 uses the pinned toolchain above and a small read-only dependency set in the Cargo workspace: `windows-sys` 0.61.2 (Win32 features: Foundation, IpHelper, Ndis, WinSock, SystemInformation, Registry, DeviceAndDriverInstallation), `anyhow` 1.0.105, `clap` 4.6.10 with `derive`, `serde` 1.0.229 with `derive`, and `serde_json` 1.0.154. Exact resolved versions are pinned in `Cargo.lock` (31 packages, 29 third-party). `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` are present; local fmt/strict-clippy/test/license-script checks pass, while the `cargo-deny` binary and GitHub Actions workflow have not been executed locally.
+M1 used the pinned toolchain above and a small read-only dependency set in the Cargo workspace: `windows-sys` 0.61.2 (Win32 features: Foundation, IpHelper, Ndis, WinSock, SystemInformation, Registry, DeviceAndDriverInstallation), `anyhow` 1.0.105, `clap` 4.6.10 with `derive`, `serde` 1.0.229 with `derive`, and `serde_json` 1.0.154. At M1 completion `Cargo.lock` resolved 31 packages (29 third-party).
+
+M2 adds: **`snow` 0.10.3** (`default-features = false`; features `std`, `use-chacha20poly1305`, `use-blake2`, `use-curve25519`, `use-getrandom`) for Noise `IKpsk2`; **`sha2` 0.11.3** (`default-features = false`) for the `key_id` hint; **`getrandom` 0.4** (resolved **0.4.4**; `getrandom` 0.2.17 is also present transitively via `snow`); and dev-only **`criterion` 0.8.2** (`default-features = false`, `cargo_bench_support`) for microbenchmarks. `Cargo.lock` currently resolves **87 packages (83 third-party)** for the Windows target graph. The root `Cargo.toml` uses `resolver = "2"` and adds `[profile.dev.package."*"] opt-level = 2` so crypto dependencies are optimized in dev/test builds while workspace crates remain unoptimized (cold build ~2 min on this laptop). `zeroize`/`secrecy`/`proptest`/`cargo-fuzz` are **not** dependencies yet.
+
+`.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` are present. The license script now inventories the target-selected normal/build/dev graph via `cargo tree --workspace --locked --target x86_64-pc-windows-msvc --edges normal,build,dev --prefix none --format '{p}|{l}'`; allowlist is MIT, Apache-2.0, Unlicense, Unicode-3.0, BSD-2-Clause, BSD-3-Clause. Local fmt/strict-clippy/test/license-script checks pass (2026-12-26), while the `cargo-deny` binary and GitHub Actions workflow have still not been executed locally.
 
 ---
 
@@ -224,27 +231,27 @@ Downloaded during M0 to a temporary folder. It is **not** installed, registered 
 
 ## 8. Repository and deliverables
 
-**Repository state (2026-12-22):** Git repository initialized 2026-11-27 with initial commit `bcc910a` ("M0 docs, G1 toolchain record, M1 discovery CLI first pass"). `.gitignore`, `LICENSE-MIT` and `LICENSE-APACHE` are committed; the license is **MIT OR Apache-2.0** and both license files name **MultiLink contributors** as the provisional 2026 copyright holder. The M1 implementation (native discovery/PnP/overrides, probes, tests, CI/license tooling and docs) is committed on `main` after `bcc910a` (no raw JSON is tracked). `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` are committed; there is still no installer and no Wintun DLL vendored in the repository. **[V]**
+**Repository state (2026-12-26):** Git repository initialized 2026-11-27 with initial commit `bcc910a` ("M0 docs, G1 toolchain record, M1 discovery CLI first pass"). `.gitignore`, `LICENSE-MIT` and `LICENSE-APACHE` are committed; the license is **MIT OR Apache-2.0** and both license files name **MultiLink contributors** as the provisional 2026 copyright holder. The M1 implementation (native discovery/PnP/overrides, probes, tests, CI/license tooling and docs) and the M2 protocol core and deterministic simulator (`crates/multilink-proto`, `crates/multilink-sim`, expanded notices/license policy and refreshed docs) are committed on `main` after `bcc910a` (no raw JSON, secrets or temp artifacts are tracked). `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` are committed; there is still no installer, real UDP/TUN client/server code, or Wintun DLL vendored in the repository. **[V]**
 
-All required Milestone 0 documents exist, and M1 added the discovery guide and pending phone test plan. Document status below reflects the 2026-12-22 records:
+All required Milestone 0 documents exist, and M1 added the discovery guide and pending phone test plan. Document status below reflects the 2026-12-26 records:
 
 | Document | Status |
 |---|---|
-| [README.md](README.md) | Complete; M1 status refreshed |
+| [README.md](README.md) | Complete; M1/M2 status and commands refreshed |
 | [PROJECT_VISION.md](PROJECT_VISION.md) | Complete |
-| [REQUIREMENTS.md](REQUIREMENTS.md) | Complete; living (M1 notes added) |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Complete; living (M1 implementation note added) |
-| [TECH_STACK.md](TECH_STACK.md) | Complete; living (G1/M1 facts refreshed) |
+| [REQUIREMENTS.md](REQUIREMENTS.md) | Complete; living (M1/M2 status notes) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Complete; living (M1/M2 implementation notes) |
+| [TECH_STACK.md](TECH_STACK.md) | Complete; living (M2 dependencies, dev profile, license facts refreshed) |
 | [NETWORKING_RESEARCH.md](NETWORKING_RESEARCH.md) | Complete |
-| [THREAT_MODEL.md](THREAT_MODEL.md) | Complete; living (M1 scope note added) |
-| [SECURITY.md](SECURITY.md) | Complete; living policy |
-| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | Complete; living (M1 status refreshed) |
-| [MILESTONES.md](MILESTONES.md) | Complete; living (M1 status refreshed) |
-| [TEST_STRATEGY.md](TEST_STRATEGY.md) | Complete; living (M1 executed tests recorded) |
-| [DECISIONS.md](DECISIONS.md) | Complete; living (M1 ADRs 0029–0032 added) |
+| [THREAT_MODEL.md](THREAT_MODEL.md) | Complete; living (M1 scope note) |
+| [SECURITY.md](SECURITY.md) | Complete; living policy (M2 scope note; zeroization pending) |
+| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | Complete; living (M2 status/exit evidence refreshed) |
+| [MILESTONES.md](MILESTONES.md) | Complete; living (M2 status/evidence refreshed) |
+| [TEST_STRATEGY.md](TEST_STRATEGY.md) | Complete; living (M2 executed verification §0.1 recorded) |
+| [DECISIONS.md](DECISIONS.md) | Complete; living (M1 ADRs 0029–0032 and M2 ADRs 0033–0037) |
 | **PROJECT_STATE.md** | This file |
-| [HANDOVER.md](HANDOVER.md) | Complete; resume state refreshed |
-| [docs/PROTOCOL.md](docs/PROTOCOL.md) | Complete; draft wire protocol |
+| [HANDOVER.md](HANDOVER.md) | Complete; resume state refreshed for M2 |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | Complete draft; M2 implementation notes added |
 | [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) | Complete; M1 non-hardware implementation verified locally, formal closure pending phones |
 | [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) | Complete plan; **pending execution** (no phones connected) |
 
@@ -255,14 +262,19 @@ All required Milestone 0 documents exist, and M1 added the discovery guide and p
 | Server inner address | `10.77.0.1/24` | Yes |
 | Client inner address | `10.77.0.2/24` | Yes |
 | UDP port | `51820` | Yes |
-| Default inner MTU | `1400`; fallback `1280` | Yes |
+| Default inner MTU | `1400`; fallback `1280`; minimum encodable `576` | Yes |
+| Effective inner MTU, outer IPv4 path MTU 1280 | `1202` (`1280 - 78`); outer IPv6 path 1280 -> `1182` | Yes (PROTOCOL §10, ADR-0033) |
+| Protocol overhead per DATA datagram | `50` bytes (4 prefix + 16 clear header + 14 inner header + 16 AEAD tag); 78 with outer IPv4+UDP | Yes (PROTOCOL §4.3/§10, ADR-0033) |
+| Fixed control payloads | `PING` 56, `PONG` 72, `PATH_ACK` 30 bytes; labels max 64 UTF-8 bytes; text max 256 UTF-8 bytes | Yes (codec/ADR-0033) |
 | Maximum paths | 8 | Yes |
 | Heartbeat | 1 s; `Suspect` at 2 misses; `Dead` at 3; recover after 2 successes | Yes |
 | Replay window | 1024 packets | Yes |
-| Reorder buffer | 5 ms default, 64 ms max | Yes |
+| Reorder buffer | 5 ms default, 64 ms max; 4096 packets / 32 MB | Yes |
+| Handshake cryptography | `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s` via `snow` 0.10.3; required 32-byte PSK | Yes |
+| M2 evidence | 79 proto + 18 sim tests; 12/12 scenarios, 92/92 checks (simulated, default seed and seeds 1–12) | Yes (all labeled simulated) |
 | Estimate | 58–92 engineer-days | Yes |
 
-The documents are internally consistent on these design values. That is a documentation check, **not** an implementation test. M1 read-only behavior is covered separately in §9.3 and [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md).
+The documents are internally consistent on these design values. That is a documentation check, **not** an implementation test. M1 read-only behavior is covered separately in §9.3, M2 protocol/simulator evidence in §9.4 and [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md).
 
 ---
 
@@ -430,6 +442,72 @@ Get-NetTCPConnection -LocalPort 51820
 
 **Safety and cleanup:** standard user; no MultiLink/Wintun adapter; no `10.77.0.0/24` route or `10.77.0.2` address; no TCP/UDP 51820 listener; proxy off; WinHTTP direct; Windows Firewall profiles unchanged; Wi-Fi profile Public with IPv4/IPv6 Internet connectivity. Raw discovery/probe JSON existed only under `%TEMP%` and was deleted after extracting redacted summaries. Branch `main`; M1 changes committed after `bcc910a`.
 
+### 9.4 M2 implementation and verification
+
+**Session:** 2026-12-26.
+**Mode:** standard user (`IsAdmin=False`); CPU-only unit tests, virtual-clock simulation and microbenchmarks. No real UDP sockets, TUN device, client/server engine, Wintun, route, DNS, firewall, proxy or service changes; no external network measurement.
+
+Representative commands (exit codes checked explicitly via `$LASTEXITCODE`):
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pwsh -NoProfile -File scripts/check-licenses.ps1
+cargo run -q -p multilink-sim -- run-all
+cargo run -q -p multilink-sim -- run-all --json
+cargo bench -p multilink-proto --bench proto_bench
+```
+
+**Automated checks (all exit 0):**
+
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean (no warnings hidden or allowed; fixed collapsed nested `if let` in `engine.rs`, a `&mut [u64]` latency-report signature, manual checked division in `scenarios.rs`, and a bool `assert_eq!` in simulator CLI tests).
+- `cargo test --workspace`: **143 passed, 0 failed** — 46 M1 tests (33 `multilink-core` unit + 3 native discovery + 3 interface probe + 7 CLI) plus **79 `multilink-proto` unit tests** (codec 13, handshake 16, replay 7, transport 14, reorder 15, scheduler 14) plus **18 `multilink-sim` tests** (CLI 9, simulator/scenario 9).
+- `scripts/check-licenses.ps1`: **87 resolved packages, 83 third-party**, all licenses allowlisted and all listed in `THIRD_PARTY_NOTICES.md` (83 rows). Allowlist now MIT, Apache-2.0, Unlicense, Unicode-3.0, BSD-2-Clause, BSD-3-Clause. `cargo-deny` and GitHub Actions were still not executed locally.
+
+**Deterministic simulator (SIMULATED; virtual clock, no wall-clock sleeps):**
+
+Default seed `0x4D756C74694C696E` = `5581486560434219374`: `run-all` reported `SUMMARY (simulated): 12/12 scenarios passed, 92/92 checks passed`; every JSON report had `simulated=true` and `label="simulated"`. Seed sweep `1..=12` also passed 12/12 scenarios and 92/92 checks for every seed. Full per-scenario table and caveats are in `TEST_STRATEGY.md` §0.1; key default-seed results:
+
+| Scenario | Checks | Key simulated results (default seed) |
+|---|---:|---|
+| SIM-001 | 7/7 | Two equal 10 Mbps paths: 19,986,400 bps window, 999,320 ppm of sum, 9,180 delivered, 0 skipped, 1,981 queue drops |
+| SIM-002 | 8/8 | 50+5 Mbps asymmetric: 55,661,200 bps, paths scheduled 22,555 vs 2,251 packets, ratio 1,012,021 ppm (accounting caveat), 0 skipped |
+| SIM-003 | 8/8 | Path 0 outage at 5,000,000 us -> Suspect 7,000,000, Dead 8,000,000; 1 session survives; warning last-PONG-to-Suspect 2,979,222 us |
+| SIM-004 | 7/7 | Flapping path: Suspect at 5,000,000/11,000,000 us, Dead at 6,000,000/12,000,000 us; 3 hello/ack re-registrations; 1 session |
+| SIM-005 | 8/8 | 5% loss + 1% reorder: 4,578 recv, 4,540 delivered, 38 late, 262 gaps skipped (277 seq skipped), path 0 Suspect at 3,000,000 us |
+| SIM-006 | 8/8 | Outer MTU 1280 -> effective inner MTU 1202; 1/1 oversize probe dropped; 0 fragmentation; protocol overhead 39,936 ppm, wire 60,937 ppm (warning) |
+| SIM-007 | 9/9 | 8 paths: path 5 Degraded, path 6 Dead 4,000,000 us, backup path 7 scheduled 0; reorder peak 4096 pkt/5,734,400 B, hold p95 2,123,152 us, 990 timeout + 71 overflow skips |
+| SIM-008 | 7/7 | Zero healthy paths: both Suspect 3,000,000 / Dead 4,000,000, recovered 6,020,103 us; queue peak 256 pkt/358,400 B; 3,281 drop-oldest |
+| SIM-009 | 9/9 | Server restart: 2 sessions, 3 attempts/2 failed, backoff 500,000/1,000,000 us, success 7,500,000 us; path scheduled 2,609+2,605 = 5,214 |
+| SIM-010 | 7/7 | High BDP (100 ms, 100 Mbps): 100,004,800 bps, ratio 1,000,048 ppm (accounting caveat), server received 20,185, 3,224 queue drops |
+| SIM-011 | 7/7 | Redundant: 65 duplicate copies, 65 replay duplicates rejected server-side, 1,429 delivered, paths scheduled 715/714 |
+| SIM-012 | 7/7 | Interleaved controls: 22 processed, max control delay 0 us, 11 recorded/advanced/0 evicted; 2,853 delivered, hold p95 5,000 us |
+
+**Run-wide vs session-scoped report semantics:** `protocol_overhead_bytes`, `original_data_datagrams`, `protocol_payload_bytes`, `delivered_*`, per-path model/delivery totals and per-path `scheduled_*` accumulate across reconnects; `handshake`, `reorder`, `scheduler`, `client_transport` and `server_transport` reset on reconnect (ADR-0036).
+
+**Benchmark baseline (PERF-001 partial; criterion 0.8.2, `bench` profile, 20 samples, 1 s measurement, ~21 s):** measured on the 2-core/4-thread i7-6600U laptop; microbenchmarks are order-of-magnitude baselines, not network throughput, and reruns vary under CPU contention.
+
+| Benchmark | Criterion 95% interval |
+|---|---|
+| Codec inner DATA 1400 round trip | `[331.60, 339.34, 350.49] ns` |
+| Codec outer DATA datagram round trip | `[236.01, 243.24, 251.76] ns` |
+| Full `IKpsk2` handshake | `[817.50, 842.26, 870.66] µs` |
+| Transport send DATA 1400 | `[3.5354, 3.7669, 4.1123] µs` |
+| Transport receive DATA 1400 | `[4.2256, 4.2912, 4.3534] µs` |
+| Replay sequential accept | `[29.160, 30.308, 31.485] ns` |
+| Replay out-of-order accept | `[35.846, 36.497, 37.177] ns` |
+| Replay duplicate check | `[1.7227, 1.7623, 1.8092] ns` |
+| Reorder in-order push | `[202.73, 207.10, 212.05] ns` |
+| Reorder swapped pair | `[467.66, 484.47, 500.71] ns` |
+| Scheduler, 4 paths | `[1.2316, 1.2576, 1.2867] µs` |
+| Feedback metrics + heartbeat, 8 paths | `[62.483, 63.726, 64.852] ns` |
+
+**Safety and cleanup:** standard user; only local build/test/simulator/benchmark artifacts under `target/` (build output is git-ignored, including `target/criterion`); no sockets bound, no listeners, no adapters/routes/DNS/firewall/service changes, no secrets or raw artifacts committed. Branch `main`; M2 changes committed after the M1 commit.
+
+**Not executed for M2:** property tests, fuzz targets/smoke run, key zeroization tests, Linux/WSL2 compile/run, `cargo-deny`, GitHub Actions, any real network/server/Windows-privileged test. See §10.5.
+
 ---
 
 ## 10. What is not verified
@@ -477,6 +555,18 @@ Everything below is **[U]** until a recorded test says otherwise.
 - Security contact and private disclosure channel.
 - Performance on the 2-core/8 GB development machine.
 
+### 10.5 M2 protocol core and simulation
+
+- Any real UDP transport, socket binding, TIMESTAMP/ECN, NAT rebinding, TUN device, client engine, aggregation server, Wintun adapter, service or UI. M2 is a CPU-only protocol library and virtual-clock simulator.
+- Key zeroization on drop: private keys, PSKs, handshake state and derived transport keys remain in ordinary memory; only `Debug` output is redacted. `zeroize`/`secrecy` are not dependencies yet. No DPAPI/secret-file storage or rotation has been implemented or tested.
+- Property-based tests (`proptest`) and fuzz targets/smoke runs (`cargo-fuzz`; `FUZZ-PKT-001`, `FUZZ-HS-001`, etc.). Malformed-input coverage is deterministic unit tests only; the M2 fuzz-smoke exit criterion is unmet.
+- Independent-implementation interoperability and fixed official Noise test vectors; the handshake is only tested against itself with synthetic keys and a test-only fixed-ephemeral helper.
+- Linux/WSL2 compilation and test execution of `multilink-proto`/`multilink-sim`; only Windows was run. The license inventory/script audits the `x86_64-pc-windows-msvc` target graph only, not a Linux dependency graph.
+- Real path feedback: PONG-driven rate/loss/queue-delay handling exists only inside the simulator; no real server echoes counters or queue delay yet, and the scheduler uses synthetic metrics.
+- Simulator realism and tuning: all throughput/overhead/reorder results are simulated (virtual clock, seeded path models), not internet measurements. Documented caveats: SIM-003 last-PONG-to-Suspect 2,979,222 us exceeds a literal 2 s NFR-004 reading (outage-to-Suspect is exactly 2,000,000 us); SIM-006 protocol overhead is 39,936 ppm while wire overhead including outer IPv4+UDP is 60,937 ppm (>5%; default 1400 payload: 34,482 ppm protocol vs 52,774 ppm wire) pending NFR-003 denominator clarification; SIM-002/SIM-010 throughput ratios slightly exceed 100% because path serialization counts inner payload bytes while overhead is reported separately; SIM-007 reorder hold reaches p95 2,123,152 us and the 4096-packet cap due to sequential gap deadlines under mixed health. NFR-003/004 wording and reorder-timer tuning remain open (ADR-0035/0036).
+- Line-rate/memory targets (PERF-005/006/008) and 200 Mbps-class performance on real paths; the laptop microbenchmarks in §9.4 are primitive-level baselines only and vary under CPU contention.
+- `cargo-deny` binary and GitHub Actions workflow (still not installed/run locally for M2 either); `nextest`, coverage and advisory audits are not configured/run.
+
 ---
 
 ## 11. System changes statement
@@ -490,6 +580,7 @@ Everything below is **[U]** until a recorded test says otherwise.
 - **No Wintun adapter, route, DNS, firewall, driver, service, proxy, or Wi-Fi/Ethernet configuration was changed.** **[V]**
 - **After G1 verification (authorized):** git repository initialized and initial commit `bcc910a` created containing `.gitignore`, `LICENSE-MIT`/`LICENSE-APACHE` (copyright **MultiLink contributors**, provisional), project docs, and the M1 first-pass workspace/code/tests. These are project files; no network/system configuration was changed. **[V]**
 - **M1 implementation session (2026-12-22, no new system change):** native Win32 discovery, PnP evidence, read-only config/CLI overrides, interface-bound probes, tests, CI/license tooling and documentation updates were made as project files on top of `bcc910a` and committed on `main`. No Wintun, routes, DNS, firewall, proxy, adapter, service or driver change was made. Raw discovery/probe JSON was written only to `%TEMP%` and deleted. **[V]**
+- **M2 implementation session (2026-12-26, no new system change):** `multilink-proto`, `multilink-sim`, benchmark, dependency/lockfile, license/notices/deny/script, and documentation updates were made as project files on `main`. Only local CPU-only builds, tests, simulator runs and microbenchmarks were executed as a standard user; no listeners, real UDP traffic, Wintun adapter, routes, DNS, firewall, proxy, adapter, service or driver changes. No secrets or raw discovery JSON were committed; build/benchmark outputs remain under git-ignored `target/`. **[V]**
 
 Transient actions during M0/planning:
 
@@ -508,7 +599,11 @@ If a future session changes any of this, append the exact commands, results and 
 | No administrator rights in the current session | Cannot install toolchain or create adapters | G1 complete; G3 approval required for Wintun/routes; no elevation in M1 |
 | Toolchain | Resolved by G1 (2026-11-27) | `cl`, `rustc`, `cargo`, `rustfmt`, `clippy` verified; M1 build/test clean |
 | 2 cores / 4 threads, 7.8 GB RAM | Slow builds; WSL2 + Docker + VS cannot all run comfortably | Build one target at a time; avoid VMs during builds |
-| 43.6 GiB free (2026-12-22 21:44 IST) | Toolchain, SDK, target builds and captures consume space | Clean captures and build caches; monitor free space |
+| 40.5 GiB free (2026-12-26) | Toolchain, SDK, target builds, M2 deps and benchmarks consume space | Clean captures and build caches; monitor free space |
+| M2 verification is simulated only | No real UDP/TUN/server/Wintun path exists; simulator outputs must never be presented as internet measurements | Keep **simulated** labels; complete M3 local integration and M5 field evidence before throughput claims |
+| M2 gaps: no fuzz/property tests, no key zeroization | M2 exit criteria/hardening incomplete; parser robustness and secret lifetime unproven | Add fuzz targets/smoke and property tests; add `zeroize`/`secrecy` + key-lifetime tests in M3/M4; do not claim hardened crypto |
+| NFR-003 wire overhead >5% when outer headers counted; NFR-004 last-PONG reading | Potential requirement mismatch/overclaim | Resolve definitions; report protocol vs wire ratios and retain SIM-003 warning; clarify before release |
+| Reorder hold latency compounds under many gaps (SIM-007 p95 ~2.12 s) | Latency target risk despite bounded memory | Tune timer/reorder strategy with M3/M5 data; consider per-gap deadlines or flow affinity |
 | No phones connected | Two-phone USB-tether characterization pending | Execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md); keep M1 formal closure open and label unverified |
 | Real phone USB-tether behavior unverified | PnP/manual override are tested locally but not on phone hardware | Keep field characterization pending; use read-only `--override` fallback in the field plan; do not claim verification |
 | IPv6 active on Wi-Fi | An IPv4-only tunnel would leak IPv6 traffic unless blocked | Block IPv6 at v1; verify with a capture at M4/G3; disclose until tested |
@@ -532,9 +627,9 @@ If a future session changes any of this, append the exact commands, results and 
 | **G4** | VPS spend, public UDP exposure, two-phone field test | Pending M5 |
 | **G5** | Release artifacts and public distribution | Pending M7 |
 
-**Immediate next action:** M1 implementation is committed on `main`. Connect the two Android phones and execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md), record results or explicitly accept the unverified gap, then record M1 formal closure/review. M1 formal closure remains pending that field evidence. M2 protocol foundation (codec, Noise handshake, replay/reorder/scheduler, deterministic simulation) can proceed locally in parallel without phones.
+**Immediate next action:** M1 and M2 implementations are committed on `main`. Close or explicitly waive M2's remaining evidence gaps before/while entering M3: add property tests and fuzz targets/smoke runs, implement/decide key zeroization (`zeroize`/`secrecy`), verify M2 tests on Linux/WSL2, and resolve the NFR-003/NFR-004/reorder-timer open questions (ADR-0035–0037). Then begin M3 local Linux server integration (`multilink-server`, real UDP client engine, TUN/NAT, local integration harness) only as non-privileged/local work (WSL2 Kali currently stopped; no Rust toolchain inside Kali). In parallel, when the two Android phones are connected, execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md), record results or explicitly accept the unverified gap, then record M1 formal closure/review. M1 formal closure remains pending that field evidence.
 
-Do not start M4 (Wintun/routes/DNS) before M3 works and G3 is approved.
+Do not start M4 (Wintun/routes/DNS) before M3 works and G3 is approved. Do not deploy to a VPS or claim internet aggregation before G4/M5.
 
 ---
 

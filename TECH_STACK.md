@@ -1,10 +1,10 @@
 # TECH STACK — MultiLink
 
 **Status:** Milestone 0 approved (G0); living document
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-26
 **Scope:** Languages, crates, platform APIs, build and test tooling, licensing.
 
-Version numbers below were checked against crates.io and the Rust release channel on **2026-11-24**, unless a later verified status is noted. They are starting points, not a commitment to never upgrade. `Cargo.lock` pins the exact dependency graph for every build; the M1 implementation now uses Rust 1.100.0 per `rust-toolchain.toml`.
+Version numbers below were checked against crates.io and the Rust release channel on **2026-11-24**, unless a later verified status is noted. They are starting points, not a commitment to never upgrade. `Cargo.lock` pins the exact dependency graph for every build; M1/M2 use Rust 1.100.0 per `rust-toolchain.toml`, and M2-resolved crates are recorded against `Cargo.lock` on **2026-12-26**. Tables below include planned crates for later milestones; only crates marked as used/added are in `Cargo.lock` today.
 
 ---
 
@@ -68,7 +68,7 @@ Rust is selected for memory safety without a garbage collector and for a single 
 
 ```text
 MultiLink/
-├─ Cargo.toml                     # workspace, resolver = "3"
+├─ Cargo.toml                     # workspace, resolver = "2"
 ├─ rust-toolchain.toml            # pinned stable + components
 ├─ crates/
 │  ├─ multilink-core/             # config, errors, IDs, metrics, secret wrappers
@@ -95,9 +95,11 @@ MultiLink/
    └─ field/                      # recorded field plans and results
 ```
 
-`multilink-proto` has no Windows or Linux dependency. It is `no_std`-friendly where practical and is the main target for property tests, fuzzing and simulation. Platform crates depend on it, never the reverse.
+`multilink-proto` has no Windows or Linux dependency. It is the main target for property tests, fuzzing and simulation. Platform crates depend on it, never the reverse.
 
-**Current M1 workspace (2026-12-22):** only `crates/multilink-core` (native Win32 discovery, classification, PnP evidence, config/overrides, doctor, interface probes, models) and `crates/multilink-cli` (`multilink` binary: `discover`, `doctor`, `probe`) exist in `Cargo.toml`. The multi-crate layout above is the planned M2+ target. Current M1 dependencies are `anyhow` 1.0.105, `clap` 4.6.10, `serde` 1.0.229, `serde_json` 1.0.154 and `windows-sys` 0.61.2 (exact versions resolved in `Cargo.lock`). A CI workflow (`.github/workflows/ci.yml`), `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` now exist; local fmt/clippy/test/license-script checks pass, while `cargo-deny` itself and GitHub Actions have not been executed locally.
+**Current workspace (2026-12-26):** `Cargo.toml` (`resolver = "2"`) has four members: `crates/multilink-core` (native Win32 discovery, classification, PnP evidence, config/overrides, doctor, interface probes, models), `crates/multilink-cli` (`multilink` binary: `discover`, `doctor`, `probe`), **`crates/multilink-proto`** (M2 wire codec, Noise handshake wrapper, replay, transport, reorder, scheduler; no OS I/O) and **`crates/multilink-sim`** (M2 seeded virtual-clock simulator, CLI `list`/`run`/`run-all`). The remaining crates/directories above are the planned M3+ target (no real UDP/client/server/Wintun code exists yet).
+
+Current resolved dependencies: M1 uses `anyhow` 1.0.105, `clap` 4.6.10, `serde` 1.0.229, `serde_json` 1.0.154 and `windows-sys` 0.61.2. M2 adds `snow` 0.10.3, `sha2` 0.11.3, `getrandom` 0.4.4 (with `getrandom` 0.2.17 transitively via `snow`) and dev-only `criterion` 0.8.2. Root `Cargo.toml` adds `[profile.dev.package."*"] opt-level = 2` so dependencies (notably crypto) are optimized in dev/test while workspace crates stay unoptimized. `Cargo.lock` resolves **87 packages (83 third-party)** for the Windows target graph; `zeroize`/`secrecy`/`proptest`/`cargo-fuzz` are not yet added. CI workflow, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` exist; local fmt/clippy/test/license-script checks pass (143 tests), while `cargo-deny` itself and GitHub Actions have still not been executed locally.
 
 ---
 
@@ -108,16 +110,20 @@ MultiLink/
 | Crate | Version | License | Role | Notes |
 |---|---:|---|---|---|
 | `tokio` | 1.54.1 | MIT | Async runtime, UDP, timers, channels | `rt-multi-thread`, `net`, `time`, `sync`, `macros`, `signal` |
-| `snow` | 0.10.0 | Apache-2.0 OR MIT | Noise handshake and transport | Supports `set_receiving_nonce` for out-of-order decrypt |
-| `bytes` | 1.12.2 | MIT | Buffer management | `BytesMut` for packet framing |
-| `socket2` | 0.6.5 | MIT OR Apache-2.0 | Socket options and binding | `IP_UNICAST_IF`, `IPV6_UNICAST_IF`, buffer sizes |
-| `rand` | 0.10.4 | MIT OR Apache-2.0 | CSPRNG for keys/nonces/session IDs | OS-backed `ThreadRng`/`getrandom` |
-| `zeroize` | 1.9.2 | Apache-2.0 OR MIT | Wipe secrets on drop | Keys, PSK, session material |
-| `secrecy` | 0.10.3 | Apache-2.0 OR MIT | Secret wrapper types | Prevent accidental `Debug`/logging |
-| `subtle` | 2.6.1 | BSD-3-Clause | Constant-time comparison | Key IDs, tags where needed |
-| `thiserror` | 2.0.21 | MIT OR Apache-2.0 | Typed library errors | No panics on malformed input |
-| `anyhow` | 1.0.105 | MIT OR Apache-2.0 | CLI/application errors | Not used in protocol core |
-| `parking_lot` | 0.13.0 | MIT OR Apache-2.0 | Low-overhead locks | Only where async locks are unsuitable |
+| `snow` | 0.10.3 | Apache-2.0 OR MIT | Noise handshake and transport | **Used in M2** (`default-features = false`; `std`, `use-chacha20poly1305`, `use-blake2`, `use-curve25519`, `use-getrandom`); supports `set_receiving_nonce` for out-of-order decrypt |
+| `sha2` | 0.11.3 | Apache-2.0 OR MIT | SHA-256 for `key_id` lookup hint | **Used in M2** (`default-features = false`) |
+| `getrandom` | 0.4.4 | MIT OR Apache-2.0 | OS-backed randomness | **Used in M2** (workspace `0.4`; `0.2.17` also transitive via `snow`) |
+| `bytes` | 1.12.2 | MIT | Buffer management | Planned; `BytesMut` for packet framing |
+| `socket2` | 0.6.5 | MIT OR Apache-2.0 | Socket options and binding | Planned; `IP_UNICAST_IF`, `IPV6_UNICAST_IF`, buffer sizes |
+| `rand` | 0.10.4 | MIT OR Apache-2.0 | CSPRNG for keys/nonces/session IDs | Planned (`getrandom` 0.4.4 already used in M2) |
+| `zeroize` | 1.9.2 | Apache-2.0 OR MIT | Wipe secrets on drop | **Not yet a dependency (deferred; ADR-0037)** — no Drop-based wiping in M2 |
+| `secrecy` | 0.10.3 | Apache-2.0 OR MIT | Secret wrapper types | **Not yet a dependency**; only redacted `Debug` exists in M2 |
+| `subtle` | 2.6.1 | BSD-3-Clause | Constant-time comparison | Present transitively via crypto stack in M2 |
+| `thiserror` | 2.0.21 | MIT OR Apache-2.0 | Typed library errors | Planned; M2 uses hand-written typed errors |
+| `anyhow` | 1.0.105 | MIT OR Apache-2.0 | CLI/application errors | **Used in M1**; not used in protocol core |
+| `parking_lot` | 0.13.0 | MIT OR Apache-2.0 | Low-overhead locks | Planned |
+
+Planned crates in this table (e.g. `tokio`, `bytes`, `socket2`, `rand`, `thiserror`, `parking_lot`) are not in `Cargo.lock` yet. `tokio` etc. below are likewise M3+ targets.
 
 ### 4.2 Windows client
 
@@ -155,7 +161,7 @@ The `tun` crate is WTFPL, a permissive license compatible with MIT/Apache-2.0. I
 
 | Crate | Version | License | Role |
 |---|---:|---|---|
-| `clap` | 4.6.9 | MIT OR Apache-2.0 | Argument parsing and help |
+| `clap` | 4.6.10 | MIT OR Apache-2.0 | Argument parsing and help (resolved 4.6.10 in M1 `Cargo.lock`) |
 | `serde` | 1.0.229 | MIT OR Apache-2.0 | Config/status types |
 | `toml` | 1.2.2 | MIT OR Apache-2.0 | Config format |
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 | `--json` output |
@@ -179,8 +185,8 @@ Tauri is **proposed**, not final. The UI framework decision is open (Svelte vs R
 
 | Crate / tool | Version | License | Role |
 |---|---:|---|---|
-| `proptest` | 1.12.0 | MIT OR Apache-2.0 | Property-based tests |
-| `criterion` | 0.8.2 | Apache-2.0 OR MIT | Microbenchmarks |
+| `proptest` | 1.12.0 | MIT OR Apache-2.0 | Property-based tests (not yet added) |
+| `criterion` | 0.8.2 | Apache-2.0 OR MIT | Microbenchmarks — **used in M2 dev-only** for `multilink-proto` (`default-features = false`, `cargo_bench_support`) |
 | `insta` | 1.49.0 | Apache-2.0 | Snapshot tests for CLI/JSON output |
 | `tempfile` | 3.27.0 | MIT OR Apache-2.0 | Isolated config/log tests |
 | `serial_test` | 4.0.1 | MIT | Tests that touch global Windows state |
@@ -211,10 +217,10 @@ These crates were evaluated as references or future options. They are not linked
 | Key exchange | X25519 | `snow` / `x25519-dalek` |
 | AEAD | ChaCha20-Poly1305 | `snow` |
 | Hash | BLAKE2s | `snow` |
-| PSK | 32 random bytes, required in v1 | `rand` CSPRNG |
-| RNG | OS CSPRNG | `rand` 0.10 / `getrandom` |
-| Secret wiping | `zeroize` on drop | `zeroize` |
-| Constant-time compare | `subtle` | `subtle` |
+| PSK | 32 random bytes, required in v1 | `getrandom` 0.4.4 (M2 handshake/tests); `rand` planned |
+| RNG | OS CSPRNG | `getrandom` 0.4.4 (`snow` uses `getrandom`; `getrandom` 0.2.17 also transitive) |
+| Secret wiping | `zeroize` on drop | **Planned for M3/M4 — not yet implemented** (`zeroize` deferred, ADR-0037) |
+| Constant-time compare | `subtle` (transitive crypto dependency) | `subtle` 2.6.1 present via Noise stack |
 
 Rules:
 
@@ -222,8 +228,8 @@ Rules:
 - No AES-GCM in v1; ChaCha20-Poly1305 avoids dependence on AES-NI and is constant-time in software.
 - No RSA, no SHA-1, no MD5, no ECB.
 - No "encryption optional" mode. A handshake or AEAD failure drops the packet; there is no plaintext fallback.
-- Session keys live only in memory and are zeroized. Keys and PSKs never appear in `Debug` output, logs, crash reports or diagnostic bundles.
-- The server static private key never leaves the server. The client static private key is protected with DPAPI on Windows.
+- Session keys live only in memory. **Zeroization on drop is not yet implemented** (`zeroize`/`secrecy` deferred to M3/M4 hardening, ADR-0037); M2 `Debug` implementations redact private keys and PSKs. Keys and PSKs never appear in `Debug` output and must never appear in logs, crash reports or diagnostic bundles.
+- The server static private key never leaves the server. The client static private key is protected with DPAPI on Windows (planned M4; not yet implemented).
 - A future protocol version may add rekeying. v1 re-establishes the session before the Noise nonce counter approaches its limit.
 
 The full handshake and packet formats are in [docs/PROTOCOL.md](docs/PROTOCOL.md).
@@ -317,19 +323,22 @@ The exact capability set is verified in M3. If TUN creation requires more, the u
 ### 8.1 Local commands
 
 ```text
-cargo fmt --all --check
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pwsh -NoProfile -File scripts/check-licenses.ps1
+cargo run -q -p multilink-sim -- run-all
+cargo bench -p multilink-proto --bench proto_bench
+# Planned/not yet run locally:
 cargo nextest run --workspace
-cargo test --workspace --doc
 cargo deny check
 cargo audit
-cargo bench -p multilink-proto
 cargo +nightly fuzz run packet_parser
 ```
 
-Windows-specific tests that touch privileged functionality (Wintun, routes, DNS) require an elevated manual test harness and are not run in ordinary CI. The M1 discovery/diagnostic/probe tests run as a standard user with `cargo test --workspace` (2026-12-22: 46 passing).
+Windows-specific tests that touch privileged functionality (Wintun, routes, DNS) require an elevated manual test harness and are not run in ordinary CI. The M1 discovery/diagnostic/probe tests and M2 protocol/simulator tests run as a standard user. Note: `cargo bench -p multilink-proto -- --sample-size ...` passes criterion args to lib unit tests and fails; target `--bench proto_bench` explicitly.
 
-**Current M1 state (2026-12-22):** `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` are present; the workflow runs Windows fmt/clippy/test and a dependency-policy job with `cargo deny check`. Local `cargo fmt --all -- --check`, strict `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `scripts/check-licenses.ps1` pass. `cargo-deny`, `nextest`, fuzzing, benchmarks and GitHub Actions execution are still pending/not run in this environment.
+**Current M1/M2 state (2026-12-26):** `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` are present; the workflow runs Windows fmt/clippy/test and a dependency-policy job with `cargo deny check`. Local `cargo fmt --all -- --check`, strict `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (**143 passing:** 46 M1 + 79 proto + 18 sim) and `scripts/check-licenses.ps1` (**87 resolved / 83 third-party**, target-specific `cargo tree` inventory) pass; 12 Criterion microbenchmarks recorded (canonical baseline in `TEST_STRATEGY.md` §0.1; reruns vary on the 2-core laptop). `cargo-deny`, `nextest`, `audit`, fuzzing (no fuzz targets), property tests, GitHub Actions execution and a Linux/WSL2 compile/test run are still pending/not run in this environment.
 
 ### 8.2 CI matrix
 
@@ -381,11 +390,13 @@ The installer choice is deferred to M7. The important requirement is a reliable 
 |---|---|---|
 | Wintun prebuilt DLL 0.14.1 | WireGuard LLC prebuilt-binary license | Bundle unmodified; include license; use only through the permitted API; no reverse engineering; no standalone redistribution |
 | Wintun source | GPL-2.0 | **Not used.** We do not link or modify Wintun source |
-| `wintun-bindings` | MIT | Include copyright notice |
-| `snow` | Apache-2.0 OR MIT | Include notice; patent grant under Apache option |
-| `tokio`, `bytes`, `tracing`, `axum` | MIT | Include notice |
-| `socket2`, `serde`, `toml`, `clap`, `windows`, `tauri` | MIT OR Apache-2.0 | Include notice |
-| `x25519-dalek`, `subtle` | BSD-3-Clause | Include notice |
+| `wintun-bindings` | MIT | Include copyright notice (planned M4; not in lockfile) |
+| `snow` | Apache-2.0 OR MIT | Include notice; patent grant under Apache option (used in M2) |
+| `sha2`, `criterion` | Apache-2.0 OR MIT | Include notice (`sha2` M2 runtime, `criterion` M2 dev-only) |
+| `getrandom` | MIT OR Apache-2.0 | Include notice (used in M2) |
+| `tokio`, `bytes`, `tracing`, `axum` | MIT | Include notice (planned M3+) |
+| `socket2`, `serde`, `toml`, `clap`, `windows`, `tauri` | MIT OR Apache-2.0 | Include notice (`serde`/`clap` used in M1; others planned) |
+| `x25519-dalek` (`curve25519-dalek` in M2), `subtle` | BSD-3-Clause | Include notice |
 | `tun` | WTFPL | Permissive; include notice; legal review of unusual wording |
 | `prometheus` | Apache-2.0 | Include notice |
 | `quinn` (future) | MIT OR Apache-2.0 | Not shipped in v1 |
@@ -395,7 +406,7 @@ The installer choice is deferred to M7. The important requirement is a reliable 
 | glorytun / mud / MLVPN (reference) | BSD-2-Clause | Reference only; no code copied |
 | ZeroTier (reference) | MPL-2.0 + nonfree source-available portions | **Not used.** License and architecture do not fit |
 
-`THIRD_PARTY_NOTICES.md` is maintained and checked locally by `scripts/check-licenses.ps1` (31 resolved packages, 29 third-party, all on the allowlist). `deny.toml` and CI's dependency-policy job enforce the same allowlist/source policy with `cargo-deny`; the workflow and `cargo-deny` binary have not yet been executed locally (2026-12-22). When the Wintun DLL is vendored in M4, its separate license text and hash must be added to the notices/license audit.
+`THIRD_PARTY_NOTICES.md` is maintained and checked locally by `scripts/check-licenses.ps1`: currently **87 resolved packages, 83 third-party**, all on the allowlist (MIT, Apache-2.0, Unlicense, Unicode-3.0, BSD-2-Clause, BSD-3-Clause). The script inventories the target-selected `x86_64-pc-windows-msvc` normal/build/dev graph via `cargo tree --workspace --locked --target ... --edges normal,build,dev` and verifies notices/version synchronization. `deny.toml` and CI's dependency-policy job enforce the same allowlist/source policy with `cargo-deny`; the workflow and `cargo-deny` binary have not yet been executed locally (2026-12-26). When the Wintun DLL is vendored in M4, its separate license text and hash must be added to the notices/license audit.
 
 ### 9.3 Legal notes
 

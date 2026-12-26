@@ -1,7 +1,7 @@
 # MILESTONES — MultiLink
 
-**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 next
-**Last updated:** 2026-12-22
+**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code and deterministic simulation implemented and locally verified, M2 review/fuzz-smoke gaps open
+**Last updated:** 2026-12-26
 **Purpose:** Define what each milestone delivers, how it is verified, and what is explicitly out of scope.
 
 A milestone is complete only when its exit criteria are met and the evidence is recorded. Compiling code is not a milestone.
@@ -25,7 +25,7 @@ A milestone is complete only when its exit criteria are met and the evidence is 
 |---|---|---|---:|---|---|
 | **M0** | — | Research, architecture, docs, environment verification | 2–3 d | **G0** | **Approved 2026-11-24** |
 | **M1** | - | Discovery CLI and environment characterization | 6–10 d | G1 complete; G2 complete | Implementation verified; two-phone field characterization pending |
-| **M2** | — | Protocol core and deterministic simulation | 12–18 d | — | Not started |
+| **M2** | — | Protocol core and deterministic simulation | 12–18 d | — | Implementation and simulation verified; M2 review open (fuzz-smoke/zeroization/property gaps) |
 | **M3** | v0.1 | Local Linux server integration | 8–12 d | — | Not started |
 | **M4** | v0.2-alpha | Wintun, routes, DNS, Windows service | 10–16 d | G3 | Not started |
 | **M5** | v0.2 | VPS and two-phone field validation | 6–10 d | G4 | Not started |
@@ -145,30 +145,33 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 **Duration:** 12–18 engineer-days.
 **Dependencies:** M1.
 
+**M2 status (2026-12-26):** `multilink-proto` and `multilink-sim` are implemented and locally verified: 79 protocol unit tests and 18 simulator tests (143 workspace tests total), 12 deterministic scenarios passing 92/92 checks for the default seed and seeds 1–12, 12 Criterion benchmarks, and `scripts/check-licenses.ps1` clean at 87 resolved packages / 83 third-party. M2 is **not yet complete**: fuzz targets/smoke run, property tests, key zeroization on drop and `cargo-deny`/GitHub Actions execution remain open; see `PROJECT_STATE.md` §9.4, `TEST_STRATEGY.md` §0.1 and ADR-0033–0037.
+
 ### 5.1 Deliverables
 
-- `multilink-proto`: codec, Noise wrapper, session sequence, replay, reorder, scheduler.
-- `multilink-sim`: deterministic virtual network with delay, loss, bandwidth and reordering.
-- Unit, property, fuzz-smoke and benchmark suites.
-- Updated protocol document with any implementation-driven corrections.
+- [x] `multilink-proto`: codec, Noise wrapper, session sequence, replay, reorder, scheduler (79 unit tests; deterministic).
+- [x] `multilink-sim`: deterministic virtual network with delay, loss, bandwidth and reordering (12 scenarios, 18 tests, virtual clock).
+- [ ] Unit, property, fuzz-smoke and benchmark suites — **partial:** unit tests and 12 Criterion benchmarks done; property tests (`proptest`) and fuzz targets/smoke run **not implemented**.
+- [x] Updated protocol document with implementation-driven corrections/notes (`docs/PROTOCOL.md`).
 
 ### 5.2 Exit criteria
 
-- [ ] Codec round-trips valid packets and rejects truncated/invalid lengths without panic.
-- [ ] Noise handshake succeeds with valid keys/PSK and fails closed with wrong key, wrong PSK or stale timestamp.
-- [ ] Replay window passes boundary tests and commits only after successful AEAD decryption.
-- [ ] Reorder buffer handles in-order, gaps, timeout, overflow and late packets; memory is bounded.
-- [ ] WDRR scheduler meets distribution/no-starvation tests and responds to RTT/loss/queue delay.
-- [ ] Simulation scenarios reproduce exactly from a seed; no wall-clock sleeps.
-- [ ] Fuzz smoke run finds no crashes in the packet/handshake parsers.
-- [ ] Benchmarks record codec, crypto, reorder and scheduler cost.
+- [x] Codec round-trips valid packets and rejects truncated/invalid lengths without panic (13 deterministic codec tests; fuzz smoke still pending).
+- [x] Noise handshake succeeds with valid keys/PSK and fails closed with wrong key, wrong PSK or stale timestamp (16 handshake tests; ±120 s inclusive boundary checked against caller-supplied time).
+- [x] Replay window passes boundary tests and commits only after successful AEAD decryption (7 replay + 14 transport tests).
+- [x] Reorder buffer handles in-order, gaps, timeout, overflow and late packets; memory is bounded (15 reorder tests; SIM-007 hold-latency caveat documented under ADR-0035).
+- [x] WDRR scheduler meets distribution/no-starvation tests and responds to RTT/loss/queue delay (14 scheduler tests + seeded simulator scenarios; deterministic fixed-seed checks).
+- [x] Simulation scenarios reproduce exactly from a seed; no wall-clock sleeps (same-seed reports identical for all 12 scenarios; virtual clock only; results labeled simulated).
+- [ ] Fuzz smoke run finds no crashes in the packet/handshake parsers — **unmet:** no fuzz targets or smoke run exist; only deterministic malformed-input unit tests.
+- [x] Benchmarks record codec, crypto, reorder and scheduler cost (12 Criterion benchmarks; canonical baseline in `TEST_STRATEGY.md` §0.1; microbenchmarks on the 2-core development laptop only).
 
 ### 5.3 Evidence
 
-- Test and benchmark output.
-- Simulation scenario results with seeds.
-- Fuzz run summary.
-- Protocol diff/notes.
+- Test and benchmark output: `TEST_STRATEGY.md` §0.1 and `PROJECT_STATE.md` §9.4 (143 tests passing: 46 M1 + 79 proto + 18 sim; `fmt`/strict `clippy`/tests/license script exit 0; 12 Criterion benchmarks recorded).
+- Simulation scenario results with seeds: 12/12 scenarios, 92/92 checks for default seed `0x4D756C74694C696E` (`5581486560434219374`) and seeds `1..=12`; all reports labeled **simulated**; known NFR/accounting caveats preserved as warnings (ADR-0036).
+- Fuzz run summary: **missing** — not executed, M2 exit criterion open.
+- Protocol diff/notes: `docs/PROTOCOL.md` M2 implementation notes; ADR-0033–0037 in `DECISIONS.md`.
+- Not verified: real UDP/TUN/client/server integration, Linux/WSL2 execution of M2 tests, property tests, fuzzing, key zeroization, `cargo-deny` and GitHub Actions; see `PROJECT_STATE.md` §10.
 
 ### 5.4 Non-goals
 
@@ -428,12 +431,13 @@ A milestone is done when:
 
 ## 15. Current status and next step
 
-**Current:** G0 approved (2026-11-24), including MIT OR Apache-2.0 with provisional copyright holder **MultiLink contributors**. **G2 complete (2026-11-24). G1 complete and verified (2026-11-27). M1 non-hardware implementation complete and locally verified (2026-12-22):** read-only native discovery, PnP evidence/manual overrides, `doctor`, interface-bound probes, CI/license tooling and 46 tests are complete and committed. M1 formal closure awaits the two-phone field characterization (pending) or explicit waiver; `cargo-deny`/GitHub Actions have not been run locally. No bonding tunnel, Wintun adapter, route/DNS/firewall change or aggregation server exists; no system changes occurred in M1.
+**Current:** G0 approved (2026-11-24), including MIT OR Apache-2.0 with provisional copyright holder **MultiLink contributors**. **G2 complete (2026-11-24). G1 complete and verified (2026-11-27). M1 non-hardware implementation complete and locally verified (2026-12-22):** read-only native discovery, PnP evidence/manual overrides, `doctor`, interface-bound probes, CI/license tooling and 46 tests are complete and committed. M1 formal closure awaits the two-phone field characterization (pending) or explicit waiver; `cargo-deny`/GitHub Actions have not been run locally.
 
-**Next step:** start M2 protocol core and deterministic simulation while the phone plan remains tracked; record/close M1 field evidence when phones are available.
+**M2 (2026-12-26, locally verified; not formally complete):** `multilink-proto` and `multilink-sim` are implemented and committed on `main` after M1: 79 protocol unit tests, 18 simulator tests (143 workspace tests total), 12 deterministic **simulated** scenarios passing 92/92 checks for the default seed and seeds 1–12, 12 Criterion benchmarks, 87 resolved packages / 83 third-party with clean license/notices script. Known gaps: fuzz targets/smoke run and property tests are not implemented (M2 fuzz exit criterion unmet); key zeroization on drop is not implemented (`zeroize` deferred); simulator caveats on NFR-003 wire overhead, NFR-004 last-PONG reference and SIM-007 reorder hold latency are documented (ADR-0033–0037). No real UDP, TUN, client engine, aggregation server or Wintun adapter exists; no system changes occurred in M2; M2 tests have not run on Linux/WSL2.
 
-1. Keep M1 changes committed (no raw JSON) and record the final M1 review once the phone gap is verified or explicitly waived.
-2. Execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) with both phones and record results.
-3. Begin M2: `multilink-proto` codec, Noise handshake, replay/reorder/scheduler, `multilink-sim` deterministic scenarios, tests/benchmarks; update notices/license policy for any new crate.
+**Next step:** close or explicitly defer the M2 gaps (property tests/fuzz smoke, key zeroization hardening) and begin M3 local Linux server integration (`multilink-server`, real UDP client engine, TUN/NAT, local integration harness) under non-privileged/local-only constraints; keep the M1 phone characterization planned and tracked.
 
-Do not create a Wintun adapter, change routes/DNS, or run privileged tests until M4 and **G3** approval.
+1. Keep M1/M2 changes committed (no raw JSON, secrets or temp files).
+2. Close remaining M2 evidence gaps or record an explicit review waiver: fuzz smoke targets/runs, property tests, `zeroize` key-wiping decision, Linux/WSL2 compile/test pass, `cargo-deny`/GitHub Actions execution.
+3. Execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) with both phones when available and record results.
+4. Begin M3 only when M2 review accepts the remaining gaps; do not run privileged Wintun/route/DNS work before M4 and **G3** approval, and do not deploy to a VPS or treat results as internet aggregation before **G4**.

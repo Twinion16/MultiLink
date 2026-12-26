@@ -4,8 +4,8 @@
 
 MultiLink combines multiple independent internet connections — Wi-Fi, Ethernet, and Android USB tethering — into one logical virtual network interface. Normal Windows applications use the bonded connection without modification.
 
-> **Project status: Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified; two-phone field characterization pending.**
-> A read-only M1 discovery, diagnostics and interface-bound probe implementation now exists and is locally verified. No bonding tunnel, Wintun adapter, service or aggregation server has been built or verified yet. Nothing in this repository has been verified as a working bonding product.
+> **Project status: Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified; M2 protocol core and deterministic simulator implemented and locally verified; two-phone field characterization pending.**
+> A read-only M1 discovery, diagnostics and interface-bound probe CLI exists, and an M2 protocol library (`multilink-proto`: codec, Noise handshake wrapper, replay/reorder, scheduler) plus seeded virtual-clock simulator (`multilink-sim`) are implemented and tested on Windows. **All throughput/behavior results so far are simulated, not internet measurements.** No real UDP client engine, TUN/NAT aggregation server, Wintun adapter or service has been built or verified yet. Nothing in this repository has been verified as a working bonding product.
 
 ---
 
@@ -83,9 +83,24 @@ Refreshed by M1 read-only verification on **2026-12-22** (full log in [PROJECT_S
 | USB tethering | Not connected; two-phone characterization **pending** |
 | Wintun / MultiLink adapter | None installed or created |
 
-## What is implemented today (M1)
+## What is implemented today (M1 + M2)
 
-Read-only, standard-user commands:
+**M2 protocol core and deterministic simulator (simulated only):**
+
+```powershell
+cargo test --workspace
+cargo run -q -p multilink-sim -- list
+cargo run -q -p multilink-sim -- run-all
+cargo run -q -p multilink-sim -- run-all --json
+cargo bench -p multilink-proto --bench proto_bench
+```
+
+- `multilink-proto`: wire codec, Noise `IKpsk2` handshake wrapper via `snow` 0.10.3, 1024-bit replay window, session transport, bounded reorder buffer and WDRR scheduler (79 unit tests).
+- `multilink-sim`: seeded virtual-clock simulator with delay/loss/bandwidth/reordering/outages and 12 scenarios (18 tests). Default seed `0x4D756C74694C696E` and seeds `1..=12` pass **12/12 scenarios, 92/92 checks**; every report is labeled **simulated** (`simulated=true`, "not an internet measurement").
+- **143 workspace tests pass** (46 M1 + 79 proto + 18 sim); `cargo fmt --all -- --check`, strict `clippy`, `cargo test --workspace` and `scripts/check-licenses.ps1` exit `0`; 87 resolved packages / 83 third-party are allowlisted and listed in `THIRD_PARTY_NOTICES.md`. 12 Criterion microbenchmark baselines are recorded in [TEST_STRATEGY.md](TEST_STRATEGY.md) §0.1. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4 and ADR-0033–0037 in [DECISIONS.md](DECISIONS.md).
+- Known caveats: SIM-003 last-PONG-to-Suspect is 2,979,222 us (outage-to-Suspect 2,000,000 us); SIM-006 protocol overhead 39,936 ppm but wire overhead including outer IPv4+UDP 60,937 ppm (>5% pending NFR-003 denominator); SIM-002/SIM-010 throughput ratios slightly >100% due to accounting; SIM-007 reorder hold p95 ~2.12 s. No property tests, fuzz smoke, key zeroization or Linux/WSL2 run yet.
+
+**M1 read-only, standard-user commands:**
 
 ```powershell
 cargo run -p multilink-cli -- discover
@@ -98,22 +113,24 @@ cargo run -p multilink-cli -- probe --interface WiFi --timeout-ms 3000 --json
 - Native Win32 discovery via `GetAdaptersAddresses`, `GetIfEntry2` and `GetIpForwardTable2`, with NDIS filter pseudo-interfaces excluded.
 - Evidence-bearing adapter classification with PnP enumerator/service/parent-chain evidence (`pnp_bus`, `pnp_service`, `pnp_parent_chain`), plus read-only JSON `adapter_overrides` and repeatable `--override SELECTOR=CLASS` manual overrides (in-memory, `manual` confidence/evidence).
 - Interface-bound TCP probes using `IP_UNICAST_IF` (IPv4, network byte order) and `IPV6_UNICAST_IF` (IPv6, host byte order), literal IP targets only and no DNS resolution. No system configuration is changed.
-- **46 automated tests pass** (`cargo fmt --all -- --check`, strict `clippy`, `cargo test --workspace`, and `scripts/check-licenses.ps1` clean). `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and the license check script are in place; `cargo-deny`/GitHub Actions have not yet been executed locally. See [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md).
+- `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and the license check script are in place; `cargo-deny`/GitHub Actions have not yet been executed locally. See [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md).
 
 ## What is not true yet
 
-- No tunnel protocol, scheduler, reorder buffer, client engine or aggregation server has been implemented.
+- No real UDP transport, client engine with connectivity/NAT traversal, Linux TUN/NAT aggregation server, Windows service or installer has been implemented. M2 only models paths in a simulator.
 - No Wintun adapter has been created on this machine; no routes, DNS, firewall or proxy changes have been made.
-- No real internet aggregation, failover or throughput has been measured; no number in these documents is a real internet measurement.
+- No real internet aggregation, failover or throughput has been measured; no simulation number in these documents is an internet measurement.
 - Two Android phones have not been connected or characterized. The field test plan is pending ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)); simultaneous USB tethering and duplicate-subnet behavior remain unverified.
+- Key material is not zeroized on drop (`zeroize`/`secrecy` not yet dependencies); property tests and fuzz targets are not implemented; no security audit or independent-implementation interop test has occurred.
 
-## Milestone 1 (implementation complete; field characterization pending)
+## Milestone status
 
 1. **G1 (complete 2026-11-27):** Rust toolchain and MSVC Build Tools installed and verified.
 2. **G2 (complete 2026-11-24):** read-only network discovery and limited reachability probes recorded.
 3. **M1 implementation (complete and locally verified 2026-12-22):** native Win32 `discover`/`doctor`, interface-bound `probe`, PnP evidence + manual overrides, 46 tests, CI/license tooling and documentation. Changes are committed on `main`.
-4. **M1 open field item:** connect the two Android phones and execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md); record the results or explicitly accept the unverified gap at M1 closure. No real USB-tether or simultaneous-path behavior is claimed yet.
-5. **Next:** start Milestone 2 protocol core and deterministic simulation (`multilink-proto`, `multilink-sim`); route, DNS, firewall and adapter changes remain blocked until **G3** at M4. Exact commands and safety rules are in [HANDOVER.md](HANDOVER.md); they have **not** been executed.
+4. **M1 open field item (pending):** connect the two Android phones and execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md); record the results or explicitly accept the unverified gap at M1 closure. No real USB-tether or simultaneous-path behavior is claimed yet.
+5. **M2 (implementation and deterministic simulation locally verified 2026-12-26; not formally closed):** `multilink-proto` and `multilink-sim` (79 + 18 tests; 12/12 scenarios, 92/92 checks simulated for default seed and seeds 1–12; 12 benchmarks; 87 packages / 83 third-party). Remaining M2 gaps: fuzz targets/smoke run, property tests, key zeroization, Linux/WSL2 run, `cargo-deny`/GitHub Actions. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4 and §10.5.
+6. **Next:** close or explicitly waive the M2 gaps, then start M3 local Linux server integration (`multilink-server`, real UDP client/server paths, TUN/NAT, local integration harness). Route, DNS, firewall and adapter changes remain blocked until **G3** at M4; VPS/field tests require **G4**. Exact commands and safety rules are in [HANDOVER.md](HANDOVER.md); privileged commands have **not** been executed.
 
 ## License
 

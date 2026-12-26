@@ -131,7 +131,9 @@ MultiLink/
    └─ field/                  # recorded field test plans/results
 ```
 
-`multilink-proto` is `no_std`-friendly where practical and has no Windows or Linux dependencies. This makes the critical logic testable on any platform and keeps the protocol portable.
+**Implementation status (2026-12-26):** the actual workspace has `multilink-core` (M1 Windows discovery/probes/config/doctor), `multilink-cli`, `multilink-proto` (M2: codec, `snow` `IKpsk2` handshake wrapper, replay, transport, reorder, scheduler) and `multilink-sim` (M2 deterministic virtual-clock simulator). `multilink-discovery`, `multilink-client`, `multilink-server`, `multilinkd`, the desktop app, Wintun integration and real UDP/TUN remain planned (M3+); see [PROJECT_STATE.md](PROJECT_STATE.md) and [TECH_STACK.md](TECH_STACK.md).
+
+`multilink-proto` has no Windows or Linux API dependency and performs no OS I/O; it currently uses `std` and has only been compiled/tested on Windows. This keeps critical logic testable on any platform and portable; see ADR-0033–0037 for M2 rules and gaps.
 
 ## 4. Process model
 

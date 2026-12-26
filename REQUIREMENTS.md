@@ -195,7 +195,7 @@ These are acceptance targets, not measured results. Real internet performance is
 |---|---|
 | M0 | All required docs exist and agree; environment verified; 10 research questions answered; architecture, threat model, milestones and risks reviewed by user; no implementation started. |
 | M1 | `discover --json` enumerates every adapter with required fields; USB tether classification verified with both phones **or explicitly recorded as pending/unverified**; PnP bus/service evidence and manual override (FR-004) implemented and tested, with two-phone field behavior recorded or pending; per-interface probes work without admin; tests pass; no routes/DNS/firewall/adapter changes. *(Status 2026-12-22: implementation + PnP/override + CI/license tooling + 46 tests + Wi-Fi probes/override verified; M1 formal closure remains pending two-phone field characterization and review/acceptance.)* |
-| M2 | Protocol codec, handshake, replay window, reorder buffer and scheduler pass deterministic tests; simulation covers 2–4 paths with delay/loss/bandwidth changes; benchmarks recorded. |
+| M2 | Protocol codec, handshake, replay window, reorder buffer and scheduler pass deterministic tests; simulation covers 2–4 paths with delay/loss/bandwidth changes; benchmarks recorded. *(Status 2026-12-26: 79 deterministic protocol unit tests, 18 simulator tests, 12/12 **simulated** scenarios and 92/92 checks for default seed and seeds 1–12, 12 Criterion benchmarks recorded; fuzz smoke and property tests are not implemented and key zeroization is pending, so formal M2 closure remains open — see `PROJECT_STATE.md` §9.4/§10.5.)* |
 | M3 | Local Linux server in WSL2; two paths; ordered reconstruction; failover ≤2 s; reconnect ≤5 s; throughput target met in simulation; overhead measured. |
 | M4 | Wintun adapter up; ping/HTTP/DNS through tunnel; routes and DNS applied and removed; crash recovery verified; IPv6 behavior documented; user approval recorded for each privileged test. |
 | M5 | Public VPS; two phones on independent networks; real aggregate throughput and failover measured and reported with caveats; server deployable from docs. |
@@ -212,3 +212,6 @@ These are acceptance targets, not measured results. Real internet performance is
 6. Are the two Android phones able to share Wi-Fi over USB tethering on their OEM firmware?
 7. What Windows 10 support level is required, if any?
 8. Is code signing budget available for release binaries?
+9. Does NFR-003's ≤5% byte-overhead target count outer IPv4+UDP headers? (At inner MTU 1400 protocol overhead is 34,482 ppm but wire overhead is 52,774 ppm; at effective MTU 1202 they are 39,936 ppm and 60,937 ppm — see ADR-0036.)
+10. Does NFR-004's 2 s failover target measure from outage start (SIM-003: exactly 2,000,000 us to Suspect) or from the last successful PONG (2,979,222 us)?
+11. When should key zeroization (`zeroize`/`secrecy`) and key-lifetime tests be added — M3 client/server engine or M4 service hardening? (ADR-0037)

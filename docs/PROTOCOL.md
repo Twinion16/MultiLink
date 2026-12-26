@@ -1,10 +1,12 @@
 # MultiLink Wire Protocol v1 (Draft)
 
-**Status:** Draft v1; direction approved at G0. Not implemented.
-**Last updated:** 2026-11-24
+**Status:** Draft v1; direction approved at G0. M2 protocol core (`multilink-proto`) implemented and deterministically simulated (`multilink-sim`); no real UDP transport, client engine or server yet.
+**Last updated:** 2026-12-26
 **Audience:** Implementers of `multilink-proto`, client and server.
 
 This document specifies the intended v1 protocol. It is deliberately conservative: it uses the Noise Protocol Framework and standard AEAD primitives, avoids custom cryptography, and keeps the data plane unreliable (no tunnel-level retransmission).
+
+**Implementation status (M2, 2026-12-26):** `crates/multilink-proto` implements the wire codec, the `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (79 deterministic unit tests). `crates/multilink-sim` wires that crate into a seeded virtual-clock simulator (12 scenarios, 18 tests). No real UDP sockets, TUN device, client engine, aggregation server or Wintun adapter exist yet. Subsections marked "M2 implementation note" record behavior fixed by the implementation and remaining gaps: no key zeroization on drop, no property or fuzz suite yet, and simulator-only feedback/accounting caveats.
 
 ---
 
@@ -105,6 +107,37 @@ The plaintext inside the Noise message starts with a 14-byte inner header:
 
 The inner header is encrypted and authenticated. The receiver MUST validate `payload_len` against the decrypted length and drop mismatches.
 
+### 4.3 Implemented framing and validation (M2 implementation note)
+
+`multilink-proto` encodes and decodes every packet type above with these fixed sizes and rules:
+
+| Item | Size / limit |
+|---|---|
+| Common prefix (`"ML"`, version `1`, outer type) | 4 bytes |
+| Handshake header (prefix + `key_id`) | 8 bytes |
+| Clear transport header (`session_id` + `seq`) | 16 bytes (not separately authenticated) |
+| Encrypted inner header | 14 bytes (authenticated and encrypted) |
+| AEAD tag | 16 bytes |
+| `DATA` inner payload | 0 bytes up to the plaintext bound of 65471 bytes including the 14-byte inner header (maximum UDP datagram 65507 bytes) |
+| `PING` payload | exactly 56 bytes |
+| `PONG` payload | exactly 72 bytes |
+| `PATH_HELLO` payload | 24-byte fixed part + label (0–64 UTF-8 bytes) |
+| `PATH_ACK` payload | exactly 30 bytes |
+| `PATH_CLOSE` payload | empty |
+| `SESSION_CLOSE` / `ERROR` payload | 6-byte fixed part + text (0–256 UTF-8 bytes) |
+| Handshake INIT payload | 31-byte fixed part + client label (0–64 UTF-8 bytes) |
+| Handshake RESP payload | 23-byte fixed part + server label (0–64 UTF-8 bytes) |
+
+Validation rules enforced by the codec (typed errors, no panics, no out-of-bounds reads):
+
+- Datagrams larger than 65507 bytes, truncated headers, missing payloads, trailing bytes, `payload_len` mismatches and declared inner payloads over the datagram bound are rejected.
+- Magic must be `"ML"`, version must be `1`, outer type must be `1..=4`, inner type `0..=7`; inner type `8` (`REKEY`) and unknown values are rejected. `path_id` must be `0..=7`. MTU fields below `MIN_INNER_MTU = 576` are rejected.
+- `flags` and reserved fields are encoded as zero. The codec preserves unknown `flags` bits on decode for forward compatibility, but senders set them to zero and receivers MUST ignore them. Decoders ignore unknown reserved-field values.
+- Transport decoding rejects an outer type that disagrees with the authenticated inner type: `DATA` bodies require the `DATA` outer header and all control bodies require `CONTROL`.
+- One `DATA` datagram carries **50 bytes of MultiLink protocol overhead** (4 prefix + 16 clear header + 14 inner header + 16 AEAD tag) on top of the inner IPv4 packet.
+
+---
+
 ## 5. Handshake
 
 ### 5.1 Pattern and primitives
@@ -193,6 +226,17 @@ stateDiagram-v2
 - `seq` MUST NOT be reused in a session. If the counter approaches `2^32`, the session MUST be re-established (v1) or rekeyed (future).
 - Replay protection is separate from the nonce (see §7).
 
+### 5.6 Handshake implementation notes (M2 implementation note)
+
+- `multilink-proto` uses `snow` 0.10.3 with `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`, prologue `b"MultiLink v1"`, and a required 32-byte PSK bound at Noise modifier location 2 (`IKpsk2`). The initiator pins the server static public key; the responder takes an explicit allowlist of client static public keys.
+- `key_id` is computed as the first 4 bytes of `SHA-256(client static public key)`. The responder uses it only to select a candidate from the allowlist. After the Noise message is processed, it verifies the authenticated remote static key equals that allowlisted key; a matching `key_id` alone is never sufficient.
+- The responder authenticates the Noise message before decoding the INIT payload, requires `proto_version == 1`, and validates the client timestamp. The initiator validates the echoed `key_id`, authenticates the RESP, verifies the pinned server static key, decodes the payload, requires `session_id != 0`, and validates the server timestamp.
+- The ±120 s timestamp tolerance is inclusive on both sides and is checked against a caller-supplied `now_us` (`abs_diff <= 120_000_000`); the library never reads the wall clock.
+- Handshake payloads are bounded by a fixed 512-byte scratch buffer; labels are limited to 64 UTF-8 bytes and control text to 256 UTF-8 bytes. Oversized or malformed payloads fail closed with typed errors.
+- `Debug` implementations for private keys and PSKs redact key material. **Not yet implemented:** no `zeroize`-based wiping on drop exists for private keys, PSKs, handshake state or derived transport keys; this is tracked as M3/M4 hardening and must not be described as complete. The deterministic fixed-ephemeral helper is test-only and must not be used in production handshakes.
+
+---
+
 ## 6. Path management
 
 ### 6.1 Path identity
@@ -260,6 +304,10 @@ Sent when a path is intentionally removed. The server frees the path state after
 - The replay check MUST happen before decryption to avoid wasting CPU, but a forged high `seq` must not advance the window until decryption succeeds. Implementation: tentatively check, decrypt, then commit the window update on success.
 - A failed decryption MUST NOT update the window.
 
+**M2 implementation note:** `ReplayWindow` is a 1024-bit sliding window covering `[max_seq - 1023, max_seq]`. The first accepted sequence initializes the window; a duplicate inside the window or a sequence older than `max_seq - 1023` is rejected, and any accepted sequence above `max_seq` shifts the window. `TransportSession` validates the outer header, `session_id`, sequence bound and the tentative replay check before AEAD, commits the sequence to the replay window only after successful AEAD verification, and rejects sequences `>= 2^32` (`MAX_TRANSPORT_MESSAGES`). Because commit precedes inner-header validation, an authenticated packet with a malformed inner payload or a valid outer/inner type mismatch is rejected and counted while its sequence stays consumed and never becomes replayable. A failed AEAD never advances the replay window and does not increment the received-packet counter. The replay window is per direction; duplicate copies from redundant scheduling are dropped by this window.
+
+---
+
 ## 8. Reordering
 
 - The receiver maintains a reorder buffer for `DATA` packets, keyed by `seq`.
@@ -272,6 +320,12 @@ Sent when a path is intentionally removed. The server frees the path state after
 - Buffer limits: 4096 packets or 32 MB. On overflow, skip the oldest gap and count `overflow`.
 - Control packets are processed immediately after decryption and are not delayed by the data reorder buffer. Their `seq` values are recorded so the data buffer can skip them when advancing (see §9.3).
 - Late packets after a skip are dropped, not reinserted.
+
+**M2 implementation note:** `ReorderBuffer` exposes `push_data(seq, data, now_us)`, `note_control(seq, now_us)` and `poll(now_us)`, each returning `ReorderStep` events. The gap deadline starts when the first gap opens and is reset to a fresh `now + timeout` window after contiguous progress or when a new gap opens; consequently each gap in a burst is waited on sequentially rather than concurrently. This can compound hold latency when many gaps are outstanding (see SIM-007 in `TEST_STRATEGY.md`: the default 5 ms timeout still produced ~2.12 s p95 hold and reached the 4096-packet buffer cap under the eight-path mixed-health scenario). It stays bounded by the buffer limits and is tracked as a tuning caveat, not an M2 correctness failure.
+
+- `timeout_us == 0` skips gaps immediately. An incoming packet larger than `max_bytes` is rejected as `oversized_dropped` without being buffered. On buffer overflow the buffer skips the oldest gap (advancing over any recorded controls in that range), increments `gaps_skipped`/`sequences_skipped`/`overflow_skips`, and retries the incoming packet; if it still cannot fit because no buffered packet exists to advance to, it is dropped as oversized.
+- Up to `MAX_TRACKED_CONTROL_SEQS = 4096` future control sequence numbers are remembered. If recording another control exceeds that bound, the highest tracked sequence is evicted and counted (`controls_evicted`), so a control slot far in the future can no longer be skipped implicitly.
+- Late DATA arriving after `next_expected` has passed it is dropped and counted; delivery order is strictly increasing with no duplicates.
 
 ## 9. Control messages
 
@@ -353,6 +407,17 @@ Error text is diagnostic only and MUST NOT contain secrets.
 
 Not used in v1. A future version will rekey using Noise's `rekey_*` functions with an explicit epoch and key-phase handling. Until then, sessions are re-established before the sequence counter approaches its limit.
 
+### 9.7 Feedback semantics (M2 simulator implementation note)
+
+The M2 simulator feeds `PathMetricsUpdate` into the scheduler from PONGs:
+
+- **RTT** is measured at the client as `now_us - PING.send_time_us` for the matching `ping_id`.
+- **Loss** is interval loss from the cumulative `(path_seq, rx_lost)` counters echoed in PONG: `(rx_lost - previous_rx_lost) / (path_seq - previous_path_seq)`. On the first PONG of a session, or if a counter moves backwards (reset), it falls back to cumulative `rx_lost / path_seq`. A zero denominator yields zero loss. Sample state resets when the session is re-established. Using lifetime loss would leave a recovered path permanently Degraded after an outage.
+- **Delivery rate** is sampled only when the server's echoed `rx_bytes` increased since the previous PONG: `delta_bytes * 8 * 1_000_000 / delta_us` bits per second. A zero delta (idle path or outage) produces no rate sample rather than 0 bps, which would collapse pacing to `min_rate_bps` and starve the path after recovery.
+- **Queue delay** is taken directly from PONG's `queue_delay_us` field.
+
+These rules are implemented in `crates/multilink-sim/src/engine.rs`; no real client or server feedback loop exists yet. An early simulator pass sampled the delivery rate on every PONG; that caused a path recovering from an outage to stay at the minimum rate and was corrected in M2 (see ADR-0034).
+
 ## 10. MTU and packet size
 
 Default inner MTU: **1400 bytes**.
@@ -377,6 +442,17 @@ Path MTU discovery:
 - If probing fails repeatedly, fall back to 1280.
 - Do not fragment inner IP packets. If an inner packet exceeds the effective MTU, drop it and send an ICMPv4 "fragmentation needed" message to the sender if possible (future); v1 documents the drop and counts it.
 
+**M2 implementation note:** The minimum encodable inner MTU is `MIN_INNER_MTU = 576` bytes (the IPv4 minimum reassembly buffer, RFC 791). The codec rejects MTU fields below 576 in handshake payloads, `PATH_HELLO` and `PATH_ACK`; default 1400 and configured fallback 1280 are unchanged. Because effective path MTU subtracts tunnel and UDP/IP overhead, the effective inner MTU is bounded by `min(configured_inner_mtu, path_mtu - 78)` for IPv4 outer paths and `min(configured_inner_mtu, path_mtu - 98)` for IPv6 outer paths. An outer IPv4 path with MTU 1280 therefore yields effective inner MTU **1202** (an outer IPv6 path of 1280 yields 1182), which is above the 576 floor.
+
+**Overhead accounting (M2):** One `DATA` datagram adds **50 bytes** of MultiLink protocol overhead (4-byte prefix + 16-byte clear header + 14-byte inner header + 16-byte AEAD tag). Using the ratio `overhead / (inner payload + overhead)`:
+
+| Inner payload | Protocol overhead (50 B) | Including outer IPv4 (20 B) + UDP (8 B) headers (78 B total) |
+|---:|---:|---:|
+| 1400 bytes (default) | 34,482 ppm (3.45%) | 52,774 ppm (5.28%) |
+| 1202 bytes (outer IPv4 MTU 1280) | 39,936 ppm (3.99%) | 60,937 ppm (6.09%) |
+
+The 5% NFR-003 target passes at the default 1400-byte inner MTU if only MultiLink protocol overhead is counted, but fails at both 1400 and 1202 if outer IPv4+UDP headers are counted. SIM-006 records both ratios and a warning; the denominator wording of NFR-003 remains an open question (ADR-0036, §15).
+
 ## 11. Scheduling
 
 The wire protocol does not mandate a scheduler, but both sides SHOULD implement compatible feedback:
@@ -388,6 +464,8 @@ The wire protocol does not mandate a scheduler, but both sides SHOULD implement 
 - Reduce weight when queue delay rises above `min_rtt + 100 ms` or loss exceeds 20%.
 - Remove `Dead` paths from scheduling; probe them in the background.
 - For `redundant` mode, send the same packet on N paths with the same `seq`; the receiver accepts the first copy and drops duplicates via the replay window. (Note: duplicate `seq` values are allowed only in redundant mode; the replay window treats the second copy as a duplicate.)
+
+**M2 implementation note:** `PathScheduler` implements policies `balanced` (default), `throughput`, `latency`, `failover` and `redundant` (default 2 copies, validated `2..=8`). Weights derive from the measured delivery rate clamped to `[min_rate_bps, capacity_bps]` (`DEFAULT_MIN_RATE_BPS = 1_000`), scaled by health (Ready 100%, Degraded 50% weight and pacing rate). `throughput` squares the normalized weight; `latency` selects the lowest-SRTT eligible path; `failover` selects the lowest-id eligible primary; `redundant` selects up to `redundant_copies` eligible paths. Backup paths enter the eligible pool only when no primary path is schedulable. Each path's token bucket holds one BDP at the effective pacing rate (floor `2 × MSS`) and in-flight bytes are capped at `max(2 × MSS, 2 × BDP)`; `mss_bytes` defaults to 1400. A path becomes Degraded after loss strictly above 20% (`200_000` ppm) or queue delay above `min_rtt + 100 ms` continuously for 2 s, and clears when the condition clears. `Suspect` and `Dead` paths are not schedulable. When no eligible path can accept a packet, it is queued FIFO up to 256 packets / 512 KiB with drop-oldest overflow. The scheduler is deterministic given caller-supplied timestamps and metrics; it performs no I/O.
 
 ## 12. Session and path limits
 
@@ -416,6 +494,10 @@ The wire protocol does not mandate a scheduler, but both sides SHOULD implement 
 
 ## 14. Test vectors and interoperability
 
+**M2 implementation status (2026-12-26):** deterministic unit tests in `crates/multilink-proto` cover codec round trips and malformed inputs, Noise handshake success/failure/timestamp boundaries, replay boundaries, out-of-order transport decrypt and tamper rejection, reorder gaps/timeouts/overflow/control interleaving, and scheduler distribution/health/pacing/redundant behavior (79 tests). Fixed deterministic handshake tests use a test-only fixed ephemeral key helper. `crates/multilink-sim` exercises the real `multilink-proto` handshake, transport, replay, reorder and scheduler in a seeded virtual-clock simulator (12 scenarios, 18 tests); `cargo bench -p multilink-proto` records codec/crypto/reorder/scheduler baselines (see `TEST_STRATEGY.md` §0.1). **Still pending:** property tests (`proptest` is not a dependency), fuzz targets and smoke runs, independent-implementation interop, and execution of the M2 tests on Linux/WSL2 (only Windows was run for M2).
+
+Intended checks:
+
 - Handshake: use `snow`'s Noise test vectors for the chosen pattern; add a fixed-seed test for deterministic messages.
 - Packet codec: property tests for round-trip, truncated input, invalid lengths, unknown types.
 - Replay window: boundary tests (0, 1, 1023, 1024, 1025, wraparound, duplicates, out-of-order).
@@ -434,3 +516,5 @@ The wire protocol does not mandate a scheduler, but both sides SHOULD implement 
 6. Should the server assign path IDs instead of the client to avoid collisions?
 7. Should the protocol carry IPv6 in v1 or defer it?
 8. Should the server support multiple clients with per-client PSKs in v1?
+9. Where and when should key material be wiped on drop (`zeroize`/secret wrappers are not yet dependencies; `PrivateKey`/`Psk` only redact `Debug` output today) — M3 client/server engine or M4 service hardening?
+10. Does NFR-003's ≤5% byte-overhead target count outer IPv4+UDP headers? At inner MTU 1400 the MultiLink protocol overhead is 34,482 ppm (3.45%) but the outer IPv4+UDP+MultiLink wire overhead is 52,774 ppm (5.28%); at effective inner MTU 1202 they are 39,936 ppm and 60,937 ppm (ADR-0036).
