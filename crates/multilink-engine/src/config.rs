@@ -27,8 +27,10 @@ pub const DEFAULT_MAX_SESSIONS: usize = 16;
 pub const DEFAULT_HANDSHAKE_RATE_PER_IP_PER_SEC: u32 = 5;
 /// Default global handshake rate limit per second.
 pub const DEFAULT_HANDSHAKE_RATE_GLOBAL_PER_SEC: u32 = 100;
-/// Default capacity assumed for a server-side path until real feedback arrives.
+/// Default speed assumed for a server-side path until real feedback arrives.
 pub const DEFAULT_SERVER_PATH_CAPACITY_BPS: u64 = 10_000_000;
+/// Default upper limit for the measured speed of a server-side path (1 Gbps).
+pub const DEFAULT_SERVER_PATH_MAX_CAPACITY_BPS: u64 = 1_000_000_000;
 /// Default base RTT assumed for a server-side path until real feedback arrives.
 pub const DEFAULT_SERVER_PATH_RTT_US: u64 = 20_000;
 
@@ -269,8 +271,10 @@ pub struct ServerConfig {
     pub handshake_rate_per_ip_per_sec: u32,
     /// Handshake attempts allowed globally per second.
     pub handshake_rate_global_per_sec: u32,
-    /// Initial scheduler capacity for server paths (bits per second).
+    /// Speed assumed for a new server path (bits per second).
     pub default_path_capacity_bps: u64,
+    /// Upper limit for the measured speed of server paths (bits per second).
+    pub max_path_capacity_bps: u64,
     /// Initial scheduler base RTT for server paths (microseconds).
     pub default_path_rtt_us: u64,
 }
@@ -293,6 +297,7 @@ impl ServerConfig {
             handshake_rate_per_ip_per_sec: DEFAULT_HANDSHAKE_RATE_PER_IP_PER_SEC,
             handshake_rate_global_per_sec: DEFAULT_HANDSHAKE_RATE_GLOBAL_PER_SEC,
             default_path_capacity_bps: DEFAULT_SERVER_PATH_CAPACITY_BPS,
+            max_path_capacity_bps: DEFAULT_SERVER_PATH_MAX_CAPACITY_BPS,
             default_path_rtt_us: DEFAULT_SERVER_PATH_RTT_US,
         }
     }
@@ -341,7 +346,10 @@ impl ServerConfig {
                 "handshake rate limits must be non-zero".to_owned(),
             ));
         }
-        if self.default_path_capacity_bps == 0 || self.default_path_rtt_us == 0 {
+        if self.default_path_capacity_bps == 0
+            || self.max_path_capacity_bps == 0
+            || self.default_path_rtt_us == 0
+        {
             return Err(EngineError::InvalidConfig(
                 "default server path capacity/RTT must be non-zero".to_owned(),
             ));

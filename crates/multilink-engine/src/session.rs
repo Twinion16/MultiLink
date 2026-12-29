@@ -18,6 +18,10 @@ use crate::config::ClientPathConfig;
 use crate::error::EngineError;
 use crate::feedback::PathFeedback;
 
+/// First delay before an unanswered `PATH_HELLO` is repeated; it doubles.
+const HELLO_RETRY_INITIAL_US: u64 = 250_000;
+const HELLO_RETRY_MAX_US: u64 = 4_000_000;
+
 /// Which side of the session this engine instance represents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionRole {
@@ -90,6 +94,7 @@ pub(crate) struct SessionSettings {
     pub heartbeat_interval_us: u64,
     pub dead_probe_interval_us: u64,
     pub default_path_capacity_bps: u64,
+    pub max_path_capacity_bps: u64,
     pub default_path_rtt_us: u64,
     pub scheduler: SchedulerConfig,
     pub reorder: ReorderConfig,
@@ -104,6 +109,7 @@ impl SessionSettings {
             heartbeat_interval_us: config.heartbeat_interval_us,
             dead_probe_interval_us: config.dead_probe_interval_us,
             default_path_capacity_bps: 1,
+            max_path_capacity_bps: 1,
             default_path_rtt_us: 1,
             scheduler: config.scheduler.clone(),
             reorder: config.reorder,
@@ -118,6 +124,7 @@ impl SessionSettings {
             heartbeat_interval_us: config.heartbeat_interval_us,
             dead_probe_interval_us: config.dead_probe_interval_us,
             default_path_capacity_bps: config.default_path_capacity_bps,
+            max_path_capacity_bps: config.max_path_capacity_bps,
             default_path_rtt_us: config.default_path_rtt_us,
             scheduler: config.scheduler.clone(),
             reorder: config.reorder,
@@ -125,8 +132,18 @@ impl SessionSettings {
     }
 }
 
+/// Client-side registration of a configured path with the server.
+#[derive(Debug, Clone)]
+struct PathSetup {
+    config: ClientPathConfig,
+    /// Next `PATH_HELLO` while the server has not answered.
+    next_hello_at_us: Option<u64>,
+    hello_delay_us: u64,
+}
+
 #[derive(Debug, Clone)]
 struct PathRuntime {
+    setup: Option<PathSetup>,
     registered: bool,
     endpoint: Option<SocketAddr>,
     feedback: PathFeedback,
@@ -148,6 +165,7 @@ struct PathRuntime {
 impl Default for PathRuntime {
     fn default() -> Self {
         Self {
+            setup: None,
             registered: false,
             endpoint: None,
             feedback: PathFeedback::default(),
@@ -184,6 +202,8 @@ pub(crate) struct SessionCore {
     settings: SessionSettings,
     next_ping_id: u64,
     next_heartbeat_at_us: u64,
+    /// By when at least one path must have been registered.
+    setup_deadline_us: u64,
     inflight: VecDeque<InflightEntry>,
 }
 
@@ -191,13 +211,13 @@ impl SessionCore {
     pub(crate) fn new(
         established: multilink_proto::Established,
         settings: SessionSettings,
-        initial_paths: &[PathConfig],
         now_us: u64,
     ) -> Result<Self, EngineError> {
         let scheduler = PathScheduler::new(settings.scheduler.clone())?;
         let reorder = ReorderBuffer::new(settings.reorder)?;
         let transport = TransportSession::from_established(established);
-        let mut core = Self {
+        let setup_time = settings.heartbeat_interval_us.saturating_mul(3);
+        Ok(Self {
             transport,
             scheduler,
             reorder,
@@ -205,19 +225,26 @@ impl SessionCore {
             settings,
             next_ping_id: 1,
             next_heartbeat_at_us: now_us,
+            setup_deadline_us: now_us.saturating_add(setup_time),
             inflight: VecDeque::new(),
-        };
-        for path in initial_paths {
-            core.add_path(*path, now_us)?;
-        }
-        Ok(core)
+        })
+    }
+
+    /// Configure a client path. It carries data once the server accepts it.
+    pub(crate) fn configure_path(&mut self, config: ClientPathConfig, now_us: u64) {
+        let runtime = self.paths.entry(config.path_id).or_default();
+        runtime.setup = Some(PathSetup {
+            config,
+            next_hello_at_us: Some(now_us),
+            hello_delay_us: HELLO_RETRY_INITIAL_US,
+        });
     }
 
     pub(crate) fn session_id(&self) -> u64 {
         self.transport.session_id()
     }
 
-    pub(crate) fn add_path(&mut self, config: PathConfig, now_us: u64) -> Result<(), EngineError> {
+    fn add_path(&mut self, config: PathConfig, now_us: u64) -> Result<(), EngineError> {
         let path_id = config.path_id;
         if self.paths.get(&path_id).is_some_and(|rt| rt.registered) {
             return Ok(());
@@ -237,9 +264,10 @@ impl SessionCore {
     ) -> Result<(), EngineError> {
         let config = PathConfig::new(
             path_id,
-            self.settings.default_path_capacity_bps,
+            self.settings.max_path_capacity_bps,
             self.settings.default_path_rtt_us,
-        );
+        )
+        .with_initial_rate(self.settings.default_path_capacity_bps);
         self.add_path(config, now_us)
     }
 
@@ -277,11 +305,36 @@ impl SessionCore {
         })
     }
 
-    pub(crate) fn send_path_hello(
+    fn send_due_hellos(&mut self, now_us: u64, output: &mut CoreOutput) -> Result<(), EngineError> {
+        let mut due = Vec::new();
+        for (&path_id, runtime) in &mut self.paths {
+            if let Some(setup) = &mut runtime.setup
+                && setup.next_hello_at_us.is_some_and(|at| now_us >= at)
+            {
+                setup.next_hello_at_us = Some(now_us.saturating_add(setup.hello_delay_us));
+                setup.hello_delay_us = (setup.hello_delay_us * 2).min(HELLO_RETRY_MAX_US);
+                due.push(path_id);
+            }
+        }
+        for path_id in due {
+            self.send_path_hello(path_id, now_us, output)?;
+        }
+        Ok(())
+    }
+
+    fn send_path_hello(
         &mut self,
-        path: &ClientPathConfig,
+        path_id: u8,
         now_us: u64,
-    ) -> Result<CoreOutbound, EngineError> {
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        let Some(runtime) = self.paths.get_mut(&path_id) else {
+            return Ok(());
+        };
+        let Some(setup) = &runtime.setup else {
+            return Ok(());
+        };
+        let path = &setup.config;
         let body = Body::PathHello(PathHello {
             path_id: path.path_id,
             if_index: path.if_index,
@@ -289,10 +342,41 @@ impl SessionCore {
             mtu: path.mtu,
             label: path.label.clone(),
         });
-        if let Some(runtime) = self.paths.get_mut(&path.path_id) {
-            runtime.path_hellos_sent = runtime.path_hellos_sent.saturating_add(1);
+        runtime.path_hellos_sent = runtime.path_hellos_sent.saturating_add(1);
+        let outbound = self.send_control(path_id, body, now_us)?;
+        output.outbound.push(outbound);
+        Ok(())
+    }
+
+    /// Apply the server's answer to a `PATH_HELLO`.
+    fn apply_path_status(
+        &mut self,
+        path_id: u8,
+        status: PathAckStatus,
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        let Some(runtime) = self.paths.get_mut(&path_id) else {
+            return Ok(());
+        };
+        let Some(setup) = &mut runtime.setup else {
+            return Ok(());
+        };
+        setup.next_hello_at_us = None;
+        if status == PathAckStatus::Accepted {
+            let path = &setup.config;
+            let config = PathConfig::new(path_id, path.capacity_bps, path.base_rtt_us)
+                .with_backup(path.backup);
+            if !runtime.registered {
+                self.add_path(config, now_us)?;
+                self.send_ping(path_id, now_us, output)?;
+            }
+        } else if runtime.registered {
+            runtime.registered = false;
+            runtime.delayed_ping_at_us = None;
+            self.scheduler.remove_path(path_id)?;
         }
-        self.send_control(path.path_id, body, now_us)
+        Ok(())
     }
 
     pub(crate) fn send_session_close(
@@ -320,6 +404,7 @@ impl SessionCore {
             self.next_heartbeat_at_us = now_us.saturating_add(interval);
             self.heartbeat(now_us, &mut output)?;
         }
+        self.send_due_hellos(now_us, &mut output)?;
         self.send_delayed_pings(now_us, &mut output)?;
         self.pump_scheduler(now_us, &mut output)?;
         self.sync_health_events(&mut output);
@@ -433,6 +518,7 @@ impl SessionCore {
                         observed_ip: ack.observed_ip,
                         observed_port: ack.observed_port,
                     });
+                    self.apply_path_status(path_id, ack.status, now_us, &mut output)?;
                 }
             }
             Body::Ping(ping) => {
@@ -620,6 +706,14 @@ impl SessionCore {
         now_us: u64,
         output: &mut CoreOutput,
     ) -> Result<(), EngineError> {
+        // The path may be silent because its address changed. The server only
+        // answers known addresses, so introduce the path again.
+        if matches!(
+            self.scheduler.health(path_id),
+            Some(HealthState::Suspect | HealthState::Dead)
+        ) {
+            self.send_path_hello(path_id, now_us, output)?;
+        }
         let queue_delay_us = self
             .scheduler
             .path_snapshot(path_id, now_us)
@@ -826,13 +920,18 @@ impl SessionCore {
     pub(crate) fn next_timer_us(&self) -> Option<u64> {
         self.paths
             .values()
-            .filter_map(|runtime| runtime.delayed_ping_at_us)
+            .flat_map(|runtime| {
+                let hello = runtime.setup.as_ref().and_then(|s| s.next_hello_at_us);
+                [runtime.delayed_ping_at_us, hello]
+            })
+            .flatten()
             .chain(self.reorder.gap_deadline_us())
             .chain([self.next_heartbeat_at_us])
             .min()
     }
 
-    pub(crate) fn all_registered_paths_dead(&self) -> bool {
+    /// Whether every registered path is dead, or none was registered in time.
+    pub(crate) fn has_no_usable_path(&self, now_us: u64) -> bool {
         let mut any = false;
         for (&path_id, runtime) in &self.paths {
             if !runtime.registered {
@@ -843,7 +942,7 @@ impl SessionCore {
                 return false;
             }
         }
-        any
+        any || now_us >= self.setup_deadline_us
     }
 
     pub(crate) fn snapshots(&mut self, now_us: u64) -> Vec<PathSnapshot> {
