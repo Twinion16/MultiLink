@@ -89,16 +89,18 @@ Refreshed by M1 read-only verification on **2026-12-22** (full log in [PROJECT_S
 
 ```powershell
 cargo test --workspace
+cargo test -p multilink-proto --test property
+cargo test -p multilink-core --test config_property
 cargo run -q -p multilink-sim -- list
 cargo run -q -p multilink-sim -- run-all
 cargo run -q -p multilink-sim -- run-all --json
 cargo bench -p multilink-proto --bench proto_bench
 ```
 
-- `multilink-proto`: wire codec, Noise `IKpsk2` handshake wrapper via `snow` 0.10.3, 1024-bit replay window, session transport, bounded reorder buffer and WDRR scheduler (79 unit tests).
+- `multilink-proto`: wire codec, Noise `IKpsk2` handshake wrapper via `snow` 0.10.3, 1024-bit replay window, session transport, bounded reorder buffer and WDRR scheduler (79 unit tests + 15 property tests).
 - `multilink-sim`: seeded virtual-clock simulator with delay/loss/bandwidth/reordering/outages and 12 scenarios (18 tests). Default seed `0x4D756C74694C696E` and seeds `1..=12` pass **12/12 scenarios, 92/92 checks**; every report is labeled **simulated** (`simulated=true`, "not an internet measurement").
-- **143 workspace tests pass** (46 M1 + 79 proto + 18 sim); `cargo fmt --all -- --check`, strict `clippy`, `cargo test --workspace` and `scripts/check-licenses.ps1` exit `0`; 87 resolved packages / 83 third-party are allowlisted and listed in `THIRD_PARTY_NOTICES.md`. 12 Criterion microbenchmark baselines are recorded in [TEST_STRATEGY.md](TEST_STRATEGY.md) §0.1. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4 and ADR-0033–0037 in [DECISIONS.md](DECISIONS.md).
-- Known caveats: SIM-003 last-PONG-to-Suspect is 2,979,222 us (outage-to-Suspect 2,000,000 us); SIM-006 protocol overhead 39,936 ppm but wire overhead including outer IPv4+UDP 60,937 ppm (>5% pending NFR-003 denominator); SIM-002/SIM-010 throughput ratios slightly >100% due to accounting; SIM-007 reorder hold p95 ~2.12 s. No property tests, fuzz smoke, key zeroization or Linux/WSL2 run yet.
+- **160 workspace tests pass** (46 M1 + 2 config property + 79 proto unit + 15 proto property + 18 sim); `cargo fmt --all -- --check`, strict `clippy`, `cargo test --workspace`, `scripts/check-licenses.ps1` and simulator `run-all` exit `0`; **94 resolved packages / 90 third-party** are allowlisted and listed in `THIRD_PARTY_NOTICES.md` (M2 baseline commit: 143 tests, 87/83 packages). Property tests use dev-only `proptest` 1.12.0 with fixed seed `0x4D756C74694C696E`, 64 cases, bounded inputs and `failure_persistence = None`; `PROPTEST_CASES`/`PROPTEST_RNG_SEED` override for longer runs. 12 Criterion microbenchmark baselines are recorded in [TEST_STRATEGY.md](TEST_STRATEGY.md) §0.1. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4/§9.4.1 and ADR-0033–0038 in [DECISIONS.md](DECISIONS.md).
+- Known caveats: SIM-003 last-PONG-to-Suspect is 2,979,222 us (outage-to-Suspect 2,000,000 us); SIM-006 protocol overhead 39,936 ppm but wire overhead including outer IPv4+UDP 60,937 ppm (>5% pending NFR-003 denominator); SIM-002/SIM-010 throughput ratios slightly >100% due to accounting; SIM-007 reorder hold p95 ~2.12 s. Property tests are bounded/sampled; no fuzz smoke, key zeroization or Linux/WSL2 run yet.
 
 **M1 read-only, standard-user commands:**
 
@@ -121,7 +123,7 @@ cargo run -p multilink-cli -- probe --interface WiFi --timeout-ms 3000 --json
 - No Wintun adapter has been created on this machine; no routes, DNS, firewall or proxy changes have been made.
 - No real internet aggregation, failover or throughput has been measured; no simulation number in these documents is an internet measurement.
 - Two Android phones have not been connected or characterized. The field test plan is pending ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)); simultaneous USB tethering and duplicate-subnet behavior remain unverified.
-- Key material is not zeroized on drop (`zeroize`/`secrecy` not yet dependencies); property tests and fuzz targets are not implemented; no security audit or independent-implementation interop test has occurred.
+- Key material is not zeroized on drop (`zeroize`/`secrecy` not yet dependencies); property tests exist (17 tests, bounded/fixed-seed defaults) but fuzz targets are not implemented; no security audit or independent-implementation interop test has occurred.
 
 ## Milestone status
 
@@ -129,7 +131,7 @@ cargo run -p multilink-cli -- probe --interface WiFi --timeout-ms 3000 --json
 2. **G2 (complete 2026-11-24):** read-only network discovery and limited reachability probes recorded.
 3. **M1 implementation (complete and locally verified 2026-12-22):** native Win32 `discover`/`doctor`, interface-bound `probe`, PnP evidence + manual overrides, 46 tests, CI/license tooling and documentation. Changes are committed on `main`.
 4. **M1 open field item (pending):** connect the two Android phones and execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md); record the results or explicitly accept the unverified gap at M1 closure. No real USB-tether or simultaneous-path behavior is claimed yet.
-5. **M2 (implementation and deterministic simulation locally verified 2026-12-26; not formally closed):** `multilink-proto` and `multilink-sim` (79 + 18 tests; 12/12 scenarios, 92/92 checks simulated for default seed and seeds 1–12; 12 benchmarks; 87 packages / 83 third-party). Remaining M2 gaps: fuzz targets/smoke run, property tests, key zeroization, Linux/WSL2 run, `cargo-deny`/GitHub Actions. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4 and §10.5.
+5. **M2 (implementation, deterministic simulation and property tests locally verified 2026-12-26; not formally closed):** `multilink-proto` and `multilink-sim` (79 proto unit + 15 proto property + 2 config property + 18 sim tests = 160 total; 12/12 scenarios, 92/92 checks simulated for default seed and seeds 1–12; 12 benchmarks; 94 packages / 90 third-party). Remaining M2 gaps: fuzz targets/smoke run, key zeroization, Linux/WSL2 run, `cargo-deny`/GitHub Actions. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4/§9.4.1 and §10.5.
 6. **Next:** close or explicitly waive the M2 gaps, then start M3 local Linux server integration (`multilink-server`, real UDP client/server paths, TUN/NAT, local integration harness). Route, DNS, firewall and adapter changes remain blocked until **G3** at M4; VPS/field tests require **G4**. Exact commands and safety rules are in [HANDOVER.md](HANDOVER.md); privileged commands have **not** been executed.
 
 ## License

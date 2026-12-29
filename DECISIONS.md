@@ -54,6 +54,7 @@ Status values:
 | 0035 | Reorder gap timer: sequential waits and bounded-buffer tradeoff | Accepted |
 | 0036 | Simulator report semantics, NFR caveats and seed-robust checks | Accepted |
 | 0037 | M2 dependencies, build profile, license allowlist expansion and zeroization gap | Accepted |
+| 0038 | Property-based tests with `proptest` and bounded deterministic defaults | Accepted |
 
 ---
 
@@ -653,6 +654,27 @@ Status values:
 **Alternatives:** Keep dependencies unoptimized in dev (rejected; simulator/crypto too slow on this laptop), add `zeroize` now (deferred with M3/M4 secret-handling design), allow only MIT/Apache-2.0 (rejected; would exclude standard RustCrypto/Noise crates), single-license allowlist checks via `cargo metadata` only (rejected; included unrelated target-fenced crates).
 **Revisit:** Add `zeroize`/`secrecy` and key-lifetime tests in M3/M4 hardening; add property/fuzz tooling before claiming M2 exit completeness; run `cargo-deny`/CI when available; re-audit licenses at each milestone and before release.
 
+**Follow-up (2026-12-26):** ADR-0038 adds dev-only `proptest` and 17 property tests. The 87/83 package counts in this ADR are the committed M2 baseline (`1e599b0`); the current inventory is 94 resolved packages / 90 third-party. Fuzzing and zeroization remain deferred.
+
+---
+
+## ADR-0038 — Property-based tests with `proptest` and bounded deterministic defaults
+
+**Status:** Accepted (M2 follow-up, 2026-12-26)
+**Context:** `TEST_STRATEGY.md` §5 listed eight property tests (`PROP-PROTO-001` through `PROP-CONFIG-001`), but M2 committed with deterministic example/boundary tests only. Adding property-based tests needed a dev-only generator dependency, bounded and reproducible defaults suitable for a 2-core/8 GB laptop, and a policy that does not leave regression files in the working tree.
+**Decision:**
+- Add dev-only `proptest` **1.12.0** (`default-features = false`, feature `std`) as a workspace dependency and to `multilink-proto` and `multilink-core` `[dev-dependencies]`. No runtime dependency changes; `deny.toml` and the license allowlist are unchanged. `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` now report **94 resolved packages, 90 third-party** (7 new packages: `proptest` 1.12.0, `bitflags` 2.13.2, `core_detect` 1.0.0, `rand` 0.10.5, `rand_core` 0.10.1, `rand_xorshift` 0.5.0, `unarray` 0.1.4; all MIT/Apache-2.0 variants).
+- Implement all eight §5 properties in integration test files: `crates/multilink-proto/tests/property.rs` (15 tests) and `crates/multilink-core/tests/config_property.rs` (2 tests).
+- Defaults: fixed seed `0x4D756C74694C696E` (`5581486560434219374`), 64 cases per property, bounded input lengths/counts, and `failure_persistence = None` so local runs do not create `proptest-regressions/` files in the repository (failures still print the seed and minimal failing input). `PROPTEST_CASES` and `PROPTEST_RNG_SEED` environment variables override the defaults for longer runs.
+- `PROP-SCHED-001` is restricted to `Balanced` and `Throughput` policies over static `Ready` paths, because other policies intentionally prefer a subset or cap copies; deterministic unit tests cover those policies. `PROP-SCHED-002` covers all five policies with static path metrics. `PROP-PROTO-001` exercises arbitrary and one-bit-mutated handshake/transport inputs with bounded generators; it is sampled testing, not an exhaustive proof or a replacement for coverage-guided fuzzing.
+- Property tests supplement deterministic unit tests; they do not close the M2 fuzz-smoke exit criterion.
+**Consequences:**
+- Workspace tests increase from **143 to 160**: 46 M1 + 2 config property + 79 protocol unit + 15 protocol property + 18 simulator. Property files run in under a second on the development laptop (targeted runs: protocol 0.28 s, config 0.03 s; workspace run: protocol 0.68 s, config 0.02 s).
+- License/notices inventory increases from 87/83 to **94 resolved / 90 third-party** without adding allowlist entries.
+- Still open: fuzz targets/smoke run, key zeroization on drop, Linux/WSL2 compile/test, `cargo-deny`/GitHub Actions, real UDP/TUN/server/Wintun integration, and the NFR-003/NFR-004/reorder-timer decisions.
+**Alternatives:** Random seed/case count (rejected; non-reproducible defaults and slower on the laptop), default failure persistence (rejected; pollutes the working tree), only codec properties (rejected; all eight §5 IDs are cheap enough for default runs), treating property tests as fuzz coverage (rejected; bounded generators are not coverage-guided).
+**Revisit:** When adding fuzz targets; run extended property cases via `PROPTEST_CASES`/`PROPTEST_RNG_SEED` periodically and re-check the properties whenever codec, handshake, replay, reorder or scheduler behavior changes.
+
 ---
 
 ## Decision log
@@ -677,7 +699,8 @@ Status values:
 | 2026-12-26 | PONG feedback: delivery rate only on byte increase; interval loss | Accepted | ADR-0034; simulator feedback only, real server pending |
 | 2026-12-26 | Reorder single gap deadline (sequential waits) | Accepted | ADR-0035; SIM-007 hold-latency caveat retained |
 | 2026-12-26 | Simulator report semantics and NFR caveats | Accepted | ADR-0036; 12/12 scenarios, 92/92 checks default seed and seeds 1–12 |
-| 2026-12-26 | M2 deps, dev profile, BSD license allowlist, zeroization deferred | Accepted | ADR-0037; 87 resolved/83 third-party; property/fuzz not implemented |
+| 2026-12-26 | M2 deps, dev profile, BSD license allowlist, zeroization deferred | Accepted | ADR-0037; 87 resolved/83 third-party at M2 commit; fuzz not implemented |
+| 2026-12-26 | Property-based tests with dev-only `proptest` | Accepted | ADR-0038; 17 property tests; 160 workspace tests; 94 resolved/90 third-party |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

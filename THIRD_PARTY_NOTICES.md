@@ -13,8 +13,8 @@ Cargo registry and in `Cargo.lock`-pinned source packages.
 The current dependency set uses only permissive licenses: MIT, Apache-2.0,
 Unlicense, Unicode-3.0, BSD-2-Clause, and BSD-3-Clause. No GPL, AGPL, LGPL,
 SSPL, or other copyleft dependency is currently included in the build graph.
-Dev-only crates (`criterion`) are included because test and benchmark builds
-compile them.
+Dev-only crates (`criterion`, `proptest`) and their transitive dependencies are
+included because test and benchmark builds compile them.
 
 | Package | Version | License |
 | --- | --- | --- |
@@ -28,6 +28,7 @@ compile them.
 | `anstyle-wincon` | `3.0.11` | MIT OR Apache-2.0 |
 | `anyhow` | `1.0.105` | MIT OR Apache-2.0 |
 | `autocfg` | `1.5.2` | Apache-2.0 OR MIT |
+| `bitflags` | `2.13.2` | MIT OR Apache-2.0 |
 | `blake2` | `0.11.0` | MIT OR Apache-2.0 |
 | `block-buffer` | `0.12.3` | MIT OR Apache-2.0 |
 | `cast` | `0.3.0` | MIT OR Apache-2.0 |
@@ -45,6 +46,7 @@ compile them.
 | `clap_lex` | `1.1.2` | MIT OR Apache-2.0 |
 | `cmov` | `0.5.4` | Apache-2.0 OR MIT |
 | `colorchoice` | `1.0.5` | MIT OR Apache-2.0 |
+| `core_detect` | `1.0.0` | MIT/Apache-2.0 |
 | `cpufeatures` | `0.3.2` | MIT OR Apache-2.0 |
 | `criterion` | `0.8.2` | Apache-2.0 OR MIT |
 | `criterion-plot` | `0.8.2` | Apache-2.0 OR MIT |
@@ -70,7 +72,11 @@ compile them.
 | `page_size` | `0.6.0` | MIT/Apache-2.0 |
 | `poly1305` | `0.9.1` | Apache-2.0 OR MIT |
 | `proc-macro2` | `1.0.107` | MIT OR Apache-2.0 |
+| `proptest` | `1.12.0` | MIT OR Apache-2.0 |
 | `quote` | `1.0.47` | MIT OR Apache-2.0 |
+| `rand` | `0.10.5` | MIT OR Apache-2.0 |
+| `rand_core` | `0.10.1` | MIT OR Apache-2.0 |
+| `rand_xorshift` | `0.5.0` | MIT OR Apache-2.0 |
 | `regex` | `1.13.2` | MIT OR Apache-2.0 |
 | `regex-automata` | `0.4.19` | MIT OR Apache-2.0 |
 | `regex-syntax` | `0.8.12` | MIT OR Apache-2.0 |
@@ -90,6 +96,7 @@ compile them.
 | `syn` | `3.0.10` | MIT OR Apache-2.0 |
 | `tinytemplate` | `1.2.1` | Apache-2.0 OR MIT |
 | `typenum` | `1.20.1` | MIT OR Apache-2.0 |
+| `unarray` | `0.1.4` | MIT OR Apache-2.0 |
 | `unicode-ident` | `1.0.27` | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `universal-hash` | `0.6.1` | MIT OR Apache-2.0 |
 | `utf8parse` | `0.2.2` | Apache-2.0 OR MIT |

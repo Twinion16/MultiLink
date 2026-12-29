@@ -145,13 +145,13 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 **Duration:** 12–18 engineer-days.
 **Dependencies:** M1.
 
-**M2 status (2026-12-26):** `multilink-proto` and `multilink-sim` are implemented and locally verified: 79 protocol unit tests and 18 simulator tests (143 workspace tests total), 12 deterministic scenarios passing 92/92 checks for the default seed and seeds 1–12, 12 Criterion benchmarks, and `scripts/check-licenses.ps1` clean at 87 resolved packages / 83 third-party. M2 is **not yet complete**: fuzz targets/smoke run, property tests, key zeroization on drop and `cargo-deny`/GitHub Actions execution remain open; see `PROJECT_STATE.md` §9.4, `TEST_STRATEGY.md` §0.1 and ADR-0033–0037.
+**M2 status (2026-12-26):** `multilink-proto` and `multilink-sim` are implemented and locally verified: 79 protocol unit tests, 15 protocol property tests, 2 config property tests and 18 simulator tests (160 workspace tests total), 12 deterministic scenarios passing 92/92 checks for the default seed and seeds 1–12, 12 Criterion benchmarks, and `scripts/check-licenses.ps1` clean at 94 resolved packages / 90 third-party (M2 baseline commit: 143 tests, 87/83). M2 is **not yet complete**: fuzz targets/smoke run, key zeroization on drop, Linux/WSL2 compile/test and `cargo-deny`/GitHub Actions execution remain open; see `PROJECT_STATE.md` §9.4/§9.4.1, `TEST_STRATEGY.md` §0.1/§0.1.1 and ADR-0033–0038.
 
 ### 5.1 Deliverables
 
 - [x] `multilink-proto`: codec, Noise wrapper, session sequence, replay, reorder, scheduler (79 unit tests; deterministic).
 - [x] `multilink-sim`: deterministic virtual network with delay, loss, bandwidth and reordering (12 scenarios, 18 tests, virtual clock).
-- [ ] Unit, property, fuzz-smoke and benchmark suites — **partial:** unit tests and 12 Criterion benchmarks done; property tests (`proptest`) and fuzz targets/smoke run **not implemented**.
+- [ ] Unit, property, fuzz-smoke and benchmark suites — **partial:** unit tests, 17 property tests (`PROP-*` §5, bounded/fixed-seed defaults, ADR-0038) and 12 Criterion benchmarks done; fuzz targets/smoke run **not implemented**.
 - [x] Updated protocol document with implementation-driven corrections/notes (`docs/PROTOCOL.md`).
 
 ### 5.2 Exit criteria
@@ -167,11 +167,11 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 
 ### 5.3 Evidence
 
-- Test and benchmark output: `TEST_STRATEGY.md` §0.1 and `PROJECT_STATE.md` §9.4 (143 tests passing: 46 M1 + 79 proto + 18 sim; `fmt`/strict `clippy`/tests/license script exit 0; 12 Criterion benchmarks recorded).
+- Test and benchmark output: `TEST_STRATEGY.md` §0.1, §0.1.1 and `PROJECT_STATE.md` §9.4, §9.4.1 (160 tests passing: 46 M1 + 2 config property + 79 proto unit + 15 proto property + 18 sim; `fmt`/strict `clippy`/tests/license script exit 0; 12 Criterion benchmarks recorded).
 - Simulation scenario results with seeds: 12/12 scenarios, 92/92 checks for default seed `0x4D756C74694C696E` (`5581486560434219374`) and seeds `1..=12`; all reports labeled **simulated**; known NFR/accounting caveats preserved as warnings (ADR-0036).
 - Fuzz run summary: **missing** — not executed, M2 exit criterion open.
-- Protocol diff/notes: `docs/PROTOCOL.md` M2 implementation notes; ADR-0033–0037 in `DECISIONS.md`.
-- Not verified: real UDP/TUN/client/server integration, Linux/WSL2 execution of M2 tests, property tests, fuzzing, key zeroization, `cargo-deny` and GitHub Actions; see `PROJECT_STATE.md` §10.
+- Protocol diff/notes: `docs/PROTOCOL.md` M2 implementation notes; ADR-0033–0038 in `DECISIONS.md`.
+- Not verified: real UDP/TUN/client/server integration, Linux/WSL2 execution of M2 tests, fuzzing, key zeroization, `cargo-deny` and GitHub Actions; property tests exist but are bounded/sampled; see `PROJECT_STATE.md` §10.
 
 ### 5.4 Non-goals
 
@@ -433,11 +433,11 @@ A milestone is done when:
 
 **Current:** G0 approved (2026-11-24), including MIT OR Apache-2.0 with provisional copyright holder **MultiLink contributors**. **G2 complete (2026-11-24). G1 complete and verified (2026-11-27). M1 non-hardware implementation complete and locally verified (2026-12-22):** read-only native discovery, PnP evidence/manual overrides, `doctor`, interface-bound probes, CI/license tooling and 46 tests are complete and committed. M1 formal closure awaits the two-phone field characterization (pending) or explicit waiver; `cargo-deny`/GitHub Actions have not been run locally.
 
-**M2 (2026-12-26, locally verified; not formally complete):** `multilink-proto` and `multilink-sim` are implemented and committed on `main` after M1: 79 protocol unit tests, 18 simulator tests (143 workspace tests total), 12 deterministic **simulated** scenarios passing 92/92 checks for the default seed and seeds 1–12, 12 Criterion benchmarks, 87 resolved packages / 83 third-party with clean license/notices script. Known gaps: fuzz targets/smoke run and property tests are not implemented (M2 fuzz exit criterion unmet); key zeroization on drop is not implemented (`zeroize` deferred); simulator caveats on NFR-003 wire overhead, NFR-004 last-PONG reference and SIM-007 reorder hold latency are documented (ADR-0033–0037). No real UDP, TUN, client engine, aggregation server or Wintun adapter exists; no system changes occurred in M2; M2 tests have not run on Linux/WSL2.
+**M2 (2026-12-26, locally verified; not formally complete):** `multilink-proto` and `multilink-sim` plus property tests are implemented and committed on `main` after M1: 79 protocol unit tests, 15 protocol property tests, 2 config property tests, 18 simulator tests (160 workspace tests total), 12 deterministic **simulated** scenarios passing 92/92 checks for the default seed and seeds 1–12, 12 Criterion benchmarks, 94 resolved packages / 90 third-party with clean license/notices script (M2 baseline commit: 143 tests, 87/83). Known gaps: fuzz targets/smoke run are not implemented (M2 fuzz exit criterion unmet); key zeroization on drop is not implemented (`zeroize` deferred); simulator caveats on NFR-003 wire overhead, NFR-004 last-PONG reference and SIM-007 reorder hold latency are documented (ADR-0033–0038); property tests exist but are bounded/sampled. No real UDP, TUN, client engine, aggregation server or Wintun adapter exists; no system changes occurred in M2; M2 tests have not run on Linux/WSL2; `cargo-deny`/Actions are unrun.
 
-**Next step:** close or explicitly defer the M2 gaps (property tests/fuzz smoke, key zeroization hardening) and begin M3 local Linux server integration (`multilink-server`, real UDP client engine, TUN/NAT, local integration harness) under non-privileged/local-only constraints; keep the M1 phone characterization planned and tracked.
+**Next step:** close or explicitly defer the M2 gaps (fuzz smoke, key zeroization hardening, Linux/WSL2 pass, `cargo-deny`/Actions, NFR/reorder-timer decisions) and begin M3 local Linux server integration (`multilink-server`, real UDP client engine, TUN/NAT, local integration harness) under non-privileged/local-only constraints; keep the M1 phone characterization planned and tracked.
 
-1. Keep M1/M2 changes committed (no raw JSON, secrets or temp files).
-2. Close remaining M2 evidence gaps or record an explicit review waiver: fuzz smoke targets/runs, property tests, `zeroize` key-wiping decision, Linux/WSL2 compile/test pass, `cargo-deny`/GitHub Actions execution.
+1. Keep M1/M2/follow-up changes committed (no raw JSON, secrets or temp files).
+2. Close remaining M2 evidence gaps or record an explicit review waiver: fuzz smoke targets/runs, `zeroize` key-wiping decision, Linux/WSL2 compile/test pass, `cargo-deny`/GitHub Actions execution.
 3. Execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) with both phones when available and record results.
 4. Begin M3 only when M2 review accepts the remaining gaps; do not run privileged Wintun/route/DNS work before M4 and **G3** approval, and do not deploy to a VPS or treat results as internet aggregation before **G4**.

@@ -4,7 +4,7 @@
 **Last updated:** 2026-12-26
 **Purpose:** Define how every claimed behavior is verified, what counts as evidence, and what is explicitly not tested.
 
-A read-only Milestone 1 implementation was locally verified on 2026-12-22 (46 tests passing; see §0), and the Milestone 2 protocol core plus deterministic simulator were locally verified on 2026-12-26 (97 additional tests; 143 workspace tests total; see §0.1). Planned tests for later milestones are listed below and are **not executed** unless recorded in §0, §0.1 or a linked field report. Results are recorded with date, environment, commands and raw/redacted output.
+A read-only Milestone 1 implementation was locally verified on 2026-12-22 (46 tests passing; see §0), and the Milestone 2 protocol core plus deterministic simulator were locally verified on 2026-12-26 (97 additional tests; 143 workspace tests total; see §0.1). A follow-up added 17 property-based tests (160 workspace tests total; see §0.1.1 and ADR-0038). Planned tests for later milestones are listed below and are **not executed** unless recorded in §0, §0.1, §0.1.1 or a linked field report. Results are recorded with date, environment, commands and raw/redacted output.
 
 ---
 
@@ -43,6 +43,8 @@ Additional live evidence is recorded in [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY
 ---
 
 ## 0.1 M2 executed verification (2026-12-26)
+
+> **Baseline note:** This section records the committed M2 baseline (`1e599b0`): 143 tests and 87 resolved / 83 third-party packages. The later property-test increment (current total **160 tests**, **94 resolved / 90 third-party**) is recorded in §0.1.1; statements below about property tests being pending describe that baseline commit only.
 
 **Scope:** `multilink-proto` (wire codec, Noise `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer, WDRR scheduler) and `multilink-sim` (seeded virtual-clock simulator with virtual delay, loss, bandwidth, reordering and outages). Standard-user, Windows 11 Pro 10.0.26200 (`x86_64-pc-windows-msvc`, Rust 1.100.0). No real UDP sockets, TUN device, client/server engine, Wintun adapter, route, DNS, firewall, proxy or service changes. All simulation output is **simulated**, not an internet measurement.
 
@@ -114,6 +116,38 @@ cargo bench -p multilink-proto --bench proto_bench
 **Lint fix recorded:** strict clippy found and M2 fixed collapsed nested `if let` in `engine.rs` (two sites), a `&mut [u64]` latency-report signature, manual checked division in `scenarios.rs` (replaced with `checked_mul`/`checked_div`), and a bool `assert_eq!` in simulator CLI tests. No warnings were hidden or allowed globally.
 
 **Not executed / pending for M2:** property tests (`proptest` is not a dependency; §5 rows remain unexecuted); fuzz targets and smoke runs (`FUZZ-PKT-001`, `FUZZ-HS-001`, etc. do not exist yet; M2 exit criterion on fuzz smoke is unmet); real UDP/TUN/server integration (M3); any Windows system, field, soak, security-audit or independent-implementation interop test; M2 tests on Linux/WSL2; `cargo-deny` binary and GitHub Actions workflow; key zeroization on drop (`zeroize` not present) and tests for it. The two-phone M1 characterization remains pending.
+
+### 0.1.1 Property-test follow-up (2026-12-26, after M2 commit `1e599b0`)
+
+**Scope:** dev-only `proptest` 1.12.0 (`default-features = false`, feature `std`) for `multilink-proto` and `multilink-core`; no runtime dependency or network/system change. Local CPU-only tests as a standard user.
+
+Commands (all exit `0`; `$LASTEXITCODE` checked explicitly):
+
+```powershell
+cargo test -p multilink-proto --test property
+cargo test -p multilink-core --test config_property
+$env:PROPTEST_CASES = '8'; $env:PROPTEST_RNG_SEED = '42'
+cargo test -p multilink-proto --test property
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pwsh -NoProfile -File scripts/check-licenses.ps1
+cargo run -q -p multilink-sim -- run-all
+```
+
+| Suite | Location | Result |
+|---|---|---|
+| Protocol property tests | `crates/multilink-proto/tests/property.rs` | 15 passed |
+| Config property tests | `crates/multilink-core/tests/config_property.rs` | 2 passed |
+| **Property subtotal** | | **17 passed, 0 failed** |
+| **Workspace total** (46 M1 + 2 config property + 79 proto unit + 15 proto property + 18 sim) | | **160 passed, 0 failed** |
+
+- **Defaults:** fixed seed `0x4D756C74694C696E` (`5581486560434219374`), 64 cases per property, bounded input sizes, `failure_persistence = None` so failures do not leave `proptest-regressions/` files in the working tree. `PROPTEST_CASES` and `PROPTEST_RNG_SEED` override the defaults; env-override sanity run (`PROPTEST_CASES=8`, `PROPTEST_RNG_SEED=42`) passed 15/15 protocol property tests.
+- **Coverage:** all eight properties in §5. `PROP-PROTO-001` = 7 tests (arbitrary outer bytes, arbitrary inner bytes, arbitrary body payloads, arbitrary handshake payloads, arbitrary handshake messages, one-bit-mutated handshake messages, arbitrary datagrams against transport); `PROP-PROTO-002` = 3 round-trip tests; `PROP-REPLAY-001`, `PROP-REORDER-001`, `PROP-REORDER-002`, `PROP-SCHED-001`, `PROP-SCHED-002` = 1 each; `PROP-CONFIG-001` = 2 tests.
+- **Verification:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean (one collapsible-`if` lint in the new test file fixed; no warnings hidden); `cargo test --workspace` **160 passed, 0 failed**; `scripts/check-licenses.ps1` **94 resolved packages, 90 third-party** (7 new dev-only packages: `proptest` 1.12.0, `bitflags` 2.13.2, `core_detect` 1.0.0, `rand` 0.10.5, `rand_core` 0.10.1, `rand_xorshift` 0.5.0, `unarray` 0.1.4; allowlist unchanged, `deny.toml` unchanged); `cargo run -q -p multilink-sim -- run-all` **12/12 scenarios, 92/92 checks** (**simulated**; simulator code unchanged from `1e599b0`; seed-sweep evidence in §0.1).
+- **Property-test caveats:** `PROP-SCHED-001` covers only `Balanced` and `Throughput` with static `Ready` paths (other policies intentionally prefer subsets or cap copies and are covered by deterministic unit tests); `PROP-SCHED-002` covers all five policies with static path metrics; property tests are bounded/sampled, not exhaustive proofs and not a substitute for fuzzing.
+
+**Still pending after this follow-up:** fuzz targets/smoke run (M2 fuzz-smoke exit criterion unmet), key zeroization on drop, Linux/WSL2 compile/test, `cargo-deny`/GitHub Actions, real UDP/TUN/server/Wintun integration, and the NFR-003/NFR-004/reorder-timer decisions. The §0.1 simulator caveats remain in force.
 
 ---
 
@@ -229,20 +263,20 @@ cargo bench -p multilink-proto --bench proto_bench
 
 ## 5. Property tests
 
-**Status (2026-12-26):** **not implemented/executed.** `proptest` is not in `Cargo.toml`/`Cargo.lock`; the M2 unit tests are deterministic example/boundary tests only. All rows below remain pending.
+**Status (2026-12-26, property-test follow-up):** **implemented and passing locally** — 17 tests (15 in `crates/multilink-proto/tests/property.rs`, 2 in `crates/multilink-core/tests/config_property.rs`); see §0.1.1 and ADR-0038. Defaults: fixed seed `0x4D756C74694C696E`, 64 cases per property, bounded inputs, `failure_persistence = None`. `PROPTEST_CASES` and `PROPTEST_RNG_SEED` override the defaults for longer/nightly runs.
 
-| ID | Property | Tool |
-|---|---|---|
-| PROP-PROTO-001 | Any byte sequence decodes to a typed error or a valid packet; never panics | `proptest` |
-| PROP-PROTO-002 | Encode(decode(x)) == x for valid packets | `proptest` |
-| PROP-REPLAY-001 | A sequence accepted by the window is never accepted twice | `proptest` |
-| PROP-REORDER-001 | Delivered packets are unique and in non-decreasing sequence order | `proptest` |
-| PROP-REORDER-002 | Buffer size never exceeds the configured cap | `proptest` |
-| PROP-SCHED-001 | Every ready path receives traffic over a long run | `proptest` |
-| PROP-SCHED-002 | No path exceeds its in-flight cap | `proptest` |
-| PROP-CONFIG-001 | Valid configs round-trip; invalid configs never panic | `proptest` |
+| ID | Property | Tool | Coverage (2026-12-26) |
+|---|---|---|---|
+| PROP-PROTO-001 | Any byte sequence decodes to a typed error or a valid packet; never panics | `proptest` | 7 tests: arbitrary outer/inner bytes, body payloads, handshake payloads, arbitrary/mutated handshake messages, transport datagrams |
+| PROP-PROTO-002 | Encode(decode(x)) == x for valid packets | `proptest` | 3 round-trip tests: outer frames, inner packets, handshake payloads |
+| PROP-REPLAY-001 | A sequence accepted by the window is never accepted twice | `proptest` | 1 test: check/accept/commit agreement and duplicate rejection |
+| PROP-REORDER-001 | Delivered packets are unique and in non-decreasing sequence order | `proptest` | 1 test: event trace with DATA/control/poll events |
+| PROP-REORDER-002 | Buffer size never exceeds the configured cap | `proptest` | 1 test: packet/byte/control caps and packet conservation |
+| PROP-SCHED-001 | Every ready path receives traffic over a long run | `proptest` | 1 test: `Balanced`/`Throughput`, static `Ready` paths, 180–240 packets |
+| PROP-SCHED-002 | No path exceeds its in-flight cap | `proptest` | 1 test: all five policies, static `Ready` paths, submit/poll/release trace |
+| PROP-CONFIG-001 | Valid configs round-trip; invalid configs never panic | `proptest` | 2 tests: valid config round-trip/canonical override; arbitrary text/selectors never panic |
 
-Property tests use bounded input sizes so CI stays fast. Longer runs are nightly.
+Property tests use bounded input sizes so CI stays fast (protocol property suite runs in under a second on the 2-core laptop). `PROP-SCHED-001` is restricted to policies that are expected to distribute across all ready paths; deterministic unit tests cover `Latency`/`Failover`/`Redundant` preference behavior. Property tests are sampled, not exhaustive proofs and not a substitute for fuzzing (§6; still pending).
 
 ---
 
@@ -452,7 +486,7 @@ Usability tests are manual and recorded with notes/screenshots. Screenshots must
 
 ### 14.1 CI jobs
 
-**Current state (2026-12-26):** `.github/workflows/ci.yml` runs a Windows fmt/clippy/test job and a dependency-policy job with `scripts/check-licenses.ps1` plus `cargo deny check`; `deny.toml` and `THIRD_PARTY_NOTICES.md` exist and the local license script passes (87 resolved packages, 83 third-party, target-specific inventory). M2 added `multilink-proto` and `multilink-sim` to `cargo test --workspace` (143 tests total locally: 46 M1 + 79 proto + 18 sim) and benchmarks (not run in CI). **Still not locally executed:** the GitHub Actions workflow and `cargo-deny` (not installed); `nextest`, `audit`, coverage, property-test and fuzzing jobs are not configured. The matrix below remains the target.
+**Current state (2026-12-26, including property-test follow-up):** `.github/workflows/ci.yml` runs a Windows fmt/clippy/test job and a dependency-policy job with `scripts/check-licenses.ps1` plus `cargo deny check`; `deny.toml` and `THIRD_PARTY_NOTICES.md` exist and the local license script passes (**94 resolved packages, 90 third-party**, target-specific inventory; M2 baseline commit was 87/83). M2 added `multilink-proto` and `multilink-sim` to `cargo test --workspace` (**160 tests total locally:** 46 M1 + 2 config property + 79 protocol unit + 15 protocol property + 18 simulation), and benchmarks (not run in CI). **Still not locally executed:** the GitHub Actions workflow and `cargo-deny` (not installed); `nextest`, `audit`, coverage and fuzzing jobs are not configured. The matrix below remains the target.
 
 | Job | Runner | Command/scope |
 |---|---|---|
@@ -577,7 +611,7 @@ Before v1.0:
 - M1 classifier tests cover PnP enumerator/service/parent evidence, description heuristics, generic USB Ethernet non-tether behavior and manual override parsing/precedence/warnings; real two-phone USB-tether classification and field behavior are still pending.
 - External probe results depend on network conditions: a single IPv6 probe timed out at 1000 ms and succeeded on retry, so probe failures must be interpreted with retries and network evidence.
 - M2 protocol/simulator evidence is **simulated only** (virtual clock and seeded path models); no real UDP, TUN, client/server engine, Wintun or internet path was exercised, and simulator throughput/overhead numbers are not field measurements.
-- M2 property tests and fuzz targets are not implemented yet; malformed-input coverage comes from deterministic unit tests only, so the M2 fuzz-smoke exit criterion is unmet.
+- M2 property tests are implemented (17 tests, bounded defaults; §0.1.1) but are sampled, not exhaustive; fuzz targets and smoke runs are not implemented yet, so M2 fuzz-smoke exit criterion is unmet.
 - Key material is not zeroized on drop in M2 (`Debug` is redacted only); no security audit has occurred. Do not describe the crypto/key handling as production-hardened.
 - Known simulator caveats are retained as warnings rather than hidden: SIM-003 last-PONG-to-Suspect (2,979,222 us) exceeds a literal 2 s reading of NFR-004 (outage-to-Suspect is 2,000,000 us); SIM-006 protocol overhead is 39,936 ppm but wire overhead including outer IPv4+UDP is 60,937 ppm (>5%, and 52,774 ppm at default 1400 payload) pending NFR-003 denominator clarification; SIM-002/SIM-010 throughput ratios exceed 100% because path serialization counts inner payload bytes while overhead is reported separately; SIM-007 reorder hold reaches p95 ~2.12 s and the 4096-packet cap due to per-gap deadline compounding under mixed health (bounded, but holds are high).
 - Microbenchmark baselines on the 2-core/4-thread i7-6600U laptop vary under CPU contention and measure library primitives only; they do not establish 200 Mbps line-rate performance or memory targets (PERF-005/006/008 remain unmeasured).

@@ -1,6 +1,6 @@
 # HANDOVER — MultiLink
 
-**Status:** M1 non-hardware implementation complete and locally verified; M2 protocol core and deterministic simulation implemented and locally verified (review gaps: fuzz smoke/property tests/zeroization) — G0 approved; G2 complete; G1 complete; M1 two-phone field characterization pending
+**Status:** M1 non-hardware implementation complete and locally verified; M2 protocol core, deterministic simulation and property tests implemented and locally verified (review gaps: fuzz smoke/zeroization/Linux/cargo-deny) — G0 approved; G2 complete; G1 complete; M1 two-phone field characterization pending
 **Last updated:** 2026-12-26
 **Audience:** The next engineer or AI agent resuming this project.
 
@@ -10,7 +10,7 @@ This document tells you where the project is, what is safe to do, what requires 
 
 ## 1. Current state in one paragraph
 
-Milestone 0 is approved (G0). **G2 read-only discovery is complete (2026-11-24)** and **G1 toolchain installation is complete and verified (2026-11-27)**. The M1 Windows network discovery CLI is implemented and locally verified (2026-12-22): native Win32 discovery via `GetAdaptersAddresses`/`GetIfEntry2`/`GetIpForwardTable2`, read-only PnP evidence and JSON/CLI manual overrides, interface-bound IPv4/IPv6 TCP probes using `IP_UNICAST_IF`/`IPV6_UNICAST_IF`, 46 tests, CI/license tooling, and live Wi-Fi verification (both families; one earlier transient IPv6 timeout recorded honestly). M1 formal closure remains pending the two-phone USB-tether characterization (no phones connected). The M2 protocol core and deterministic simulator are implemented and locally verified (2026-12-26): `multilink-proto` (codec, `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer, WDRR scheduler; 79 unit tests) and `multilink-sim` (seeded virtual-clock simulator, 12 scenarios, 18 tests; **12/12 scenarios, 92/92 checks** for default seed and seeds 1–12, all labeled **simulated**); 143 workspace tests total, 12 Criterion benchmarks, license/notices updated to 87 resolved/83 third-party packages. M2 review gaps remain: no fuzz targets/smoke run or property tests, no key zeroization on drop, no Linux/WSL2 run, `cargo-deny`/Actions unrun, and simulator caveats for NFR-003 wire overhead, NFR-004 last-PONG timing and SIM-007 reorder hold latency. The design remains a Windows userspace multipath UDP tunnel using Wintun, Noise `IKpsk2`, per-path interface binding, and a Linux TUN/NAT aggregation server. No Wintun, network configuration, routes, DNS, firewall, proxy, service or driver changes were made during G1, M1 or M2.
+Milestone 0 is approved (G0). **G2 read-only discovery is complete (2026-11-24)** and **G1 toolchain installation is complete and verified (2026-11-27)**. The M1 Windows network discovery CLI is implemented and locally verified (2026-12-22): native Win32 discovery via `GetAdaptersAddresses`/`GetIfEntry2`/`GetIpForwardTable2`, read-only PnP evidence and JSON/CLI manual overrides, interface-bound IPv4/IPv6 TCP probes using `IP_UNICAST_IF`/`IPV6_UNICAST_IF`, 46 tests, CI/license tooling, and live Wi-Fi verification (both families; one earlier transient IPv6 timeout recorded honestly). M1 formal closure remains pending the two-phone USB-tether characterization (no phones connected). The M2 protocol core and deterministic simulator are implemented and locally verified (2026-12-26, baseline commit `1e599b0`): `multilink-proto` (codec, `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer, WDRR scheduler; 79 unit tests) and `multilink-sim` (seeded virtual-clock simulator, 12 scenarios, 18 tests; **12/12 scenarios, 92/92 checks** for default seed and seeds 1–12, all labeled **simulated**); plus the property-test follow-up (17 property tests: 15 protocol + 2 config; **160 workspace tests total**, 12 Criterion benchmarks, license/notices at **94 resolved / 90 third-party** packages; M2 baseline commit had 143 tests and 87/83 packages). M2 review gaps remain: no fuzz targets/smoke run, no key zeroization on drop, no Linux/WSL2 run, `cargo-deny`/Actions unrun, and simulator caveats for NFR-003 wire overhead, NFR-004 last-PONG timing and SIM-007 reorder hold latency. The design remains a Windows userspace multipath UDP tunnel using Wintun, Noise `IKpsk2`, per-path interface binding, and a Linux TUN/NAT aggregation server. No Wintun, network configuration, routes, DNS, firewall, proxy, service or driver changes were made during G1, M1 or M2.
 
 ---
 
@@ -20,8 +20,8 @@ Milestone 0 is approved (G0). **G2 read-only discovery is complete (2026-11-24)*
 2. [PROJECT_STATE.md](PROJECT_STATE.md) — verified environment and what is not verified.
 3. [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) — M1 native discovery/probes, tests, verified results and gaps.
 4. [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md) — **pending** two-phone USB-tether characterization plan.
-5. [PROJECT_STATE.md](PROJECT_STATE.md) §9.4 and [TEST_STRATEGY.md](TEST_STRATEGY.md) §0.1 — M2 executed verification (all results simulated).
-6. [DECISIONS.md](DECISIONS.md) — accepted/proposed/rejected decisions (M1 ADRs 0029–0032, M2 ADRs 0033–0037).
+5. [PROJECT_STATE.md](PROJECT_STATE.md) §9.4, §9.4.1 and [TEST_STRATEGY.md](TEST_STRATEGY.md) §0.1, §0.1.1 — M2 executed verification and property-test follow-up (simulator results simulated).
+6. [DECISIONS.md](DECISIONS.md) — accepted/proposed/rejected decisions (M1 ADRs 0029–0032, M2 ADRs 0033–0038).
 7. [ARCHITECTURE.md](ARCHITECTURE.md) — components, data flow, Windows integration.
 8. [docs/PROTOCOL.md](docs/PROTOCOL.md) — wire format, handshake, replay/reorder (M2 implementation notes).
 9. [REQUIREMENTS.md](REQUIREMENTS.md) — FR/NFR IDs and acceptance criteria.
@@ -44,14 +44,15 @@ If you only read one file before touching the machine, read `PROJECT_STATE.md` a
 - Architecture, protocol draft, requirements, threat model, security policy, tech stack, test strategy, milestones, implementation plan, decisions.
 - Git repository initialized 2026-11-27; initial commit `bcc910a` includes docs, `.gitignore` and `LICENSE-MIT`/`LICENSE-APACHE` (MIT OR Apache-2.0; copyright **MultiLink contributors**, provisional).
 - **M1 implementation complete and locally verified (2026-12-22):** native Win32 `discover`/`doctor`, interface-bound IPv4/IPv6 `probe`, PnP bus/service/parent evidence, read-only JSON config + repeatable `--override` manual overrides, 46 passing tests, `fmt`/strict `clippy`/`test`/license-script clean, CI workflow + `deny.toml` + `THIRD_PARTY_NOTICES.md`, live Wi-Fi verification, and documentation (see [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) and [PROJECT_STATE.md](PROJECT_STATE.md) §9.3). Committed on `main` after `bcc910a`.
-- **M2 protocol core and deterministic simulator complete locally (2026-12-26):** `multilink-proto` (wire codec, `snow` `IKpsk2` handshake wrapper, 1024-bit replay window, session transport, bounded reorder buffer, WDRR scheduler; 79 unit tests) and `multilink-sim` (seeded virtual-clock simulator with 12 scenarios; 18 tests; 12/12 scenarios, 92/92 checks for default seed and seeds 1–12, all **simulated**); 143 workspace tests pass with fmt/strict clippy/license script; 12 Criterion benchmarks recorded in `TEST_STRATEGY.md` §0.1; license allowlist expanded (BSD-2/BSD-3) and target-specific audit at 87 resolved/83 third-party packages; docs updated (PROTOCOL, TEST_STRATEGY, PROJECT_STATE §9.4, ADR-0033–0037). Committed on `main` after M1.
+- **M2 protocol core and deterministic simulator complete locally (2026-12-26, baseline commit `1e599b0`):** `multilink-proto` (wire codec, `snow` `IKpsk2` handshake wrapper, 1024-bit replay window, session transport, bounded reorder buffer, WDRR scheduler; 79 unit tests) and `multilink-sim` (seeded virtual-clock simulator with 12 scenarios; 18 tests; 12/12 scenarios, 92/92 checks for default seed and seeds 1–12, all **simulated**); 143 workspace tests, fmt/strict clippy/license script clean; 12 Criterion benchmarks recorded in `TEST_STRATEGY.md` §0.1; license allowlist expanded (BSD-2/BSD-3) and target-specific audit at 87 resolved/83 third-party packages; docs updated (PROTOCOL, TEST_STRATEGY, PROJECT_STATE §9.4, ADR-0033–0037). Committed on `main` after M1.
+- **M2 property-test follow-up complete locally (2026-12-26):** dev-only `proptest` 1.12.0; 17 property tests (15 protocol in `crates/multilink-proto/tests/property.rs`, 2 config in `crates/multilink-core/tests/config_property.rs`); workspace **160 tests**; fmt/strict clippy/tests/license script/simulator `run-all` clean; 94 resolved/90 third-party packages; docs updated (TEST_STRATEGY §0.1.1/§5, PROJECT_STATE §9.4.1, ADR-0038). Committed on `main` after `1e599b0`.
 - Wintun 0.14.1 DLL downloaded to a temp folder during M0, hash and signature verified (not installed/loaded).
 - WSL2 Kali TUN capability verified.
 
 ## 4. What is not done
 
 - **M1 formal closure pending:** two-phone USB-tether characterization is pending (no phones connected; plan in [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)). The implementation gaps (PnP evidence, manual override, CI/`cargo-deny` config, config/error skeleton) are closed in code/tooling; the GitHub Actions workflow and `cargo-deny` binary have still not been executed locally.
-- **M2 gaps (not formally closed):** property tests (`proptest`) and fuzz targets/smoke runs not implemented (fuzz-smoke exit criterion unmet); key material is not zeroized on drop (`zeroize`/`secrecy` deferred; only `Debug` redaction); M2 not compiled/tested on Linux/WSL2; `cargo-deny`/GitHub Actions still unrun; simulator-only feedback and documented NFR/accounting/reorder-timing caveats (ADR-0035/0036).
+- **M2 gaps (not formally closed):** fuzz targets/smoke runs not implemented (fuzz-smoke exit criterion unmet); key material is not zeroized on drop (`zeroize`/`secrecy` deferred; only `Debug` redaction); M2 not compiled/tested on Linux/WSL2; `cargo-deny`/GitHub Actions still unrun; simulator-only feedback and documented NFR/accounting/reorder-timing caveats (ADR-0035/0036). Property tests are implemented (17 tests; bounded defaults, ADR-0038) but are not a substitute for fuzzing.
 - No real UDP transport, client engine, Linux aggregation server (TUN/NAT) or reconnect/PMTU logic implemented (M3 next; M2 is library + virtual-clock simulator only).
 - No Wintun adapter created.
 - No routes, DNS, firewall, proxy or drivers changed.
@@ -112,7 +113,7 @@ Check **Settings → Apps** for a separately installed Windows SDK before removi
 
 ### 6.3 Repository (initialized 2026-11-27)
 
-The workspace is a Git repository on branch `main`; initial commit `bcc910a` contains the M0 docs, toolchain record and first-pass M1 files. The M1 implementation and M2 protocol core/simulator/docs are committed on `main` after that. Check the current state before touching anything:
+The workspace is a Git repository on branch `main`; initial commit `bcc910a` contains the M0 docs, toolchain record and first-pass M1 files. The M1 implementation, M2 protocol core/simulator and property-test follow-up/docs are committed on `main` after that. Check the current state before touching anything:
 
 ```powershell
 git status --short --branch
@@ -215,8 +216,8 @@ Completed M1:
 
 M2 status (2026-12-26, locally verified; **not formally closed**):
 
-- Done in code: `multilink-proto` codec (fixed sizes/validation, MTU floor 576), `snow` `IKpsk2` handshake wrapper, replay window + transport, bounded reorder buffer, WDRR scheduler (79 unit tests); `multilink-sim` virtual-clock simulator (12 scenarios, 18 tests; 12/12 scenarios, 92/92 checks for default seed and seeds 1–12, all labeled **simulated**); 12 Criterion benchmarks (baseline in `TEST_STRATEGY.md` §0.1); dependencies/dev profile/license allowlist/notices/script updated (87 resolved / 83 third-party); docs + ADR-0033–0037 updated.
-- Remaining M2 gaps: fuzz targets and smoke run (M2 exit criterion unmet); property tests; key zeroization on drop (`zeroize`/`secrecy` deferred); Linux/WSL2 compile/test; `cargo-deny`/GitHub Actions run; resolve NFR-003 denominator, NFR-004 reference point and reorder-timer tuning (simulator warnings in `PROJECT_STATE.md` §10.5).
+- Done in code: `multilink-proto` codec (fixed sizes/validation, MTU floor 576), `snow` `IKpsk2` handshake wrapper, replay window + transport, bounded reorder buffer, WDRR scheduler (79 unit tests + 15 property tests); `multilink-sim` virtual-clock simulator (12 scenarios, 18 tests; 12/12 scenarios, 92/92 checks for default seed and seeds 1–12, all labeled **simulated**); 12 Criterion benchmarks (baseline in `TEST_STRATEGY.md` §0.1); config property tests (2); dependencies/dev profile/license allowlist/notices/script updated (**94 resolved / 90 third-party**; M2 baseline 87/83); docs + ADR-0033–0038 updated.
+- Remaining M2 gaps: fuzz targets and smoke run (M2 exit criterion unmet); key zeroization on drop (`zeroize`/`secrecy` deferred); Linux/WSL2 compile/test; `cargo-deny`/GitHub Actions run; resolve NFR-003 denominator, NFR-004 reference point and reorder-timer tuning (simulator warnings in `PROJECT_STATE.md` §10.5). Property tests are done but bounded/sampled (ADR-0038).
 
 Next tasks (M1 closure):
 
@@ -226,7 +227,7 @@ Next tasks (M1 closure):
 
 Next tasks (M2 closure / M3 start):
 
-1. Add fuzz targets + short smoke run and property tests (`proptest`) or obtain an explicit review waiver for the M2 exit criterion; add `zeroize`/`secrecy` key-wiping and tests as M3/M4 hardening; compile/run M2 tests on Linux/WSL2 once toolchain is available there (currently no Rust in Kali).
+1. Add fuzz targets + short smoke run (or obtain an explicit review waiver for the M2 exit criterion); add `zeroize`/`secrecy` key-wiping and tests as M3/M4 hardening; compile/run M2 tests on Linux/WSL2 once toolchain is available there (currently no Rust in Kali); run `cargo-deny`/Actions when available. Property tests are done (17 tests, ADR-0038); extend them nightly via `PROPTEST_CASES`/`PROPTEST_RNG_SEED`.
 2. Resolve/document NFR-003 overhead denominator, NFR-004 failover reference point and reorder gap-timer strategy using ADR-0035/0036.
 3. Then begin M3 local Linux server integration (`multilink-server`, real UDP client/server, TUN/NAT, integration harness). Do not start M4 (Wintun/routes/DNS) before M3 is working and G3 is approved; do not deploy to a VPS or claim internet aggregation before G4/M5.
 
@@ -298,7 +299,8 @@ Next tasks (M2 closure / M3 start):
 | M2 NFR caveats | SIM-006 protocol overhead 39,936 ppm vs wire overhead (outer IPv4+UDP) 60,937 ppm at MTU 1202 (>5%; at 1400: 34,482 vs 52,774 ppm). SIM-003 last-PONG-to-Suspect 2,979,222 us (>2 s literal NFR-004) while outage-to-Suspect is exactly 2,000,000 us. SIM-002/SIM-010 ratio >100% is an accounting convention, not a throughput claim. Keep warnings visible (ADR-0036). |
 | M2 key handling | No zeroization on drop yet; only `Debug` is redacted. Do not claim production-hardened crypto or secret wiping. |
 | Cargo benchmark invocation | Use `cargo bench -p multilink-proto --bench proto_bench -- ...`; running `cargo bench -p multilink-proto -- --sample-size ...` passes args to lib unit tests and exits 101. Reruns on this 2-core laptop vary under CPU contention; canonical baseline is in `TEST_STRATEGY.md` §0.1. |
-| M2 dependency/license changes | Any dependency change requires `Cargo.lock`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` update. Script inventories target-selected `x86_64-pc-windows-msvc` normal/build/dev graph (87 resolved/83 third-party); allowlist includes BSD-2-Clause/BSD-3-Clause. Dev profile optimizes dependencies (`opt-level = 2`), not workspace crates; cold build ~2 min. |
+| M2 dependency/license changes | Any dependency change requires `Cargo.lock`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` update. Script inventories target-selected `x86_64-pc-windows-msvc` normal/build/dev graph (**94 resolved / 90 third-party**; M2 baseline 87/83); allowlist includes BSD-2-Clause/BSD-3-Clause. Dev profile optimizes dependencies (`opt-level = 2`), not workspace crates; cold build ~2 min. |
+| M2 property tests | Defaults are fixed seed `0x4D756C74694C696E`, 64 cases, bounded inputs and `failure_persistence = None`; `PROPTEST_CASES`/`PROPTEST_RNG_SEED` override them. `PROP-SCHED-001` is restricted to Balanced/Throughput with static Ready paths (other policies prefer subsets/cap copies); do not weaken it to claim failover/latency behavior. Property tests are sampled, not fuzzing; fuzz smoke is still missing. |
 
 ---
 
@@ -335,7 +337,7 @@ G0 was approved on 2026-11-24. Recorded confirmations:
 - [x] G2 read-only discovery completed 2026-11-24; no system changes.
 - [x] G1 toolchain install approved and completed/verified 2026-11-27 (exact plan in §6.1).
 - [ ] M1 review/closure (non-hardware implementation locally verified and committed 2026-12-22; formal closure pending two-phone characterization; see §7).
-- [ ] M2 review/closure (protocol core + simulator locally verified 2026-12-26; fuzz smoke/property tests/zeroization/Linux pass pending; see §7).
+- [ ] M2 review/closure (protocol core + simulator + property tests locally verified 2026-12-26; fuzz smoke/zeroization/Linux pass pending; see §7).
 - [ ] IPv6 policy: proposed IPv4-first with IPv6 blocked at v1; confirm at M4.
 - [ ] Any changes to the remaining open decisions.
 
@@ -378,8 +380,8 @@ Where things stand:
 - G0 is approved, G2 is complete, and G1 is complete/verified.
 - The read-only M1 discovery/doctor/probe implementation is committed on `main` after `bcc910a` and passes 46 tests, including PnP evidence, read-only config/CLI manual overrides, CI/license tooling and live Wi-Fi probes for both families (with one transient external IPv6 timeout recorded). Latest live discovery reported 24 adapters, 56 routes and PnP evidence on 16 adapters.
 - M1 remains **open for formal closure** only because two phones have not been characterized (the implementation/CI/license gaps are closed in code/tooling; `cargo-deny` and GitHub Actions have not yet been run locally).
-- M2 protocol core (`multilink-proto`) and deterministic simulator (`multilink-sim`) are implemented and locally verified (2026-12-26) and committed on `main`: 79 + 18 tests (143 workspace total), 12/12 **simulated** scenarios and 92/92 checks for default seed and seeds 1–12, 12 Criterion benchmarks, license/notices at 87 resolved packages / 83 third-party, docs/ADRs updated (ADR-0033–0037). **M2 is not formally complete:** fuzz smoke and property tests are missing, keys are not zeroized, tests have not run on Linux/WSL2, and NFR-003/NFR-004/reorder-timing caveats remain open.
+- M2 protocol core (`multilink-proto`), deterministic simulator (`multilink-sim`) and property tests are implemented and locally verified (2026-12-26) and committed on `main`: 79 proto unit + 15 proto property + 2 config property + 18 sim tests (160 workspace total), 12/12 **simulated** scenarios and 92/92 checks for default seed and seeds 1–12, 12 Criterion benchmarks, license/notices at 94 resolved packages / 90 third-party, docs/ADRs updated (ADR-0033–0038). **M2 is not formally complete:** fuzz smoke and key zeroization are missing, tests have not run on Linux/WSL2, `cargo-deny`/Actions are unrun, and NFR-003/NFR-004/reorder-timing caveats remain open.
 - Nothing has been installed or changed on the network/system side since the approved G1 toolchain install; no Wintun adapter, routes, DNS, firewall or service changes; M2 performed no real network I/O.
 - The risky parts remain identified: Windows per-path binding, duplicate tether subnets, DNS/IPv6 leaks, reordering hold behavior, path-feedback correctness and crash-safe rollback.
 
-Next action: close or explicitly waive the M2 gaps (fuzz smoke/property tests, zeroize key handling, Linux/WSL2 pass, NFR-003/NFR-004/reorder tuning decisions) and start M3 local Linux server integration; execute the pending two-phone plan when phones are available to record/close the M1 field gap. Do not start privileged M4 work before M3 works and G3 is approved.
+Next action: close or explicitly waive the M2 gaps (fuzz smoke, zeroize key handling, Linux/WSL2 pass, cargo-deny/Actions, NFR-003/NFR-004/reorder tuning decisions) and start M3 local Linux server integration; execute the pending two-phone plan when phones are available to record/close the M1 field gap. Do not start privileged M4 work before M3 works and G3 is approved.
