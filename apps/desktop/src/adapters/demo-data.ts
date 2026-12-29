@@ -855,7 +855,7 @@ export function buildDemoSnapshot(params: {
       handshake_protocol: "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s",
       server_key_fingerprint: "9f84:b2c1:a03e:44d1:e72a",
       psk_configured: settings.server.psk_configured,
-      replay_window_bits: 1024,
+      replay_window_bits: 4096,
       effective_inner_mtu: effectiveConnected ? Math.min(settings.configured_inner_mtu, 1400) : null,
       configured_inner_mtu: settings.configured_inner_mtu,
     },

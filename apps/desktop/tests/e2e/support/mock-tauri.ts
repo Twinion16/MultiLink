@@ -49,7 +49,7 @@ export function buildMockTauriInitScript() {
         handshake_protocol: "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s",
         server_key_fingerprint: "ab12:cd34:ef56:7890:1234",
         psk_configured: true,
-        replay_window_bits: 1024,
+        replay_window_bits: 4096,
         effective_inner_mtu: 1400,
         configured_inner_mtu: 1400,
       },

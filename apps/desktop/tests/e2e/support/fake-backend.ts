@@ -3,6 +3,8 @@ import type { ConnectionLifecycleState, EvidenceSource } from "../../../src/cont
 import { buildMockTauriInitScript } from "./mock-tauri";
 
 export interface FakeBackendOptions {
+  /** Theme stored in the backend settings. */
+  theme?: "dark" | "light";
   lifecycle?: ConnectionLifecycleState;
   evidence?: EvidenceSource;
   connectFails?: boolean;
@@ -121,6 +123,10 @@ export async function openWithFakeBackend(page: Page, options: FakeBackendOption
         case "ml_update_settings": {
           const current = (await base("ml_get_settings")) as Record<string, unknown>;
           return { ...current, ...(args.patch as Record<string, unknown>), server: current.server, preferences: current.preferences };
+        }
+        case "ml_get_settings": {
+          const stored = (await base(cmd)) as { preferences: Record<string, unknown> };
+          return { ...stored, preferences: { ...stored.preferences, theme: opts.theme ?? "dark" } };
         }
         default:
           return base(cmd, args);
