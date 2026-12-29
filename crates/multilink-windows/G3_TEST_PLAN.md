@@ -1,5 +1,10 @@
 # G3 owner review for the Windows packet layer
 
+**G3 is closed.** Before any G3 run, a reviewer independent of the
+bindings author must check the FFI/ABI against the official Wintun 0.14.1
+`wintun.h` and record the result as required by [ADR-0002](../../DECISIONS.md#adr-0002--wintun-layer-3-adapter).
+Both owners accepted direct bindings. Independent review is still pending.
+
 **Blocked.** The manual adapter harness and native network executor do
 not exist yet. These are future experiments. They require separate review
 of the actual harness, executor, checkpoint, and owner-approved commands.

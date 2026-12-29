@@ -1,19 +1,20 @@
-# Proposed amendment to ADR-0002 · Wintun loading and bindings
+# ADR-0002 amendment · Wintun implementation notes
 
-**Status** Proposed for owner decision. ADR-0002 remains accepted. This
-draft carries no G3 or redistribution approval. The proposal is limited
-to the Windows 11 x64 adapter boundary.
+Both owners accepted option 2 for the Windows 11 x64 adapter. The
+[amended ADR-0002](../../DECISIONS.md#adr-0002--wintun-layer-3-adapter)
+controls. Independent FFI/ABI review against the official header is
+pending and mandatory before any G3 run. G3 remains closed.
 
-## Decision requested
+## Scope
 
-Decide whether to keep the small direct Rust declarations for the pinned
-Wintun 0.14.1 C API in place of the `wintun-bindings` package selected in
-ADR-0002. Retain the official unmodified signed amd64 DLL, stable GUID,
-protected installation path, Authenticode verification and file pin in
-either case. The release owner must independently reverify the image.
+Use direct Rust declarations for the pinned Wintun 0.14.1 C API instead
+of the `wintun-bindings` package originally selected in ADR-0002.
+Retain the official unmodified signed amd64 DLL, stable GUID,
+protected installation path, Authenticode verification and pinned SHA-256.
+The release owner must independently reverify the image.
 The adapter still requires explicit approval before use.
 
-## Why the draft diverged
+## Why the owners chose direct bindings
 
 The wrapper needs to verify a file before executing its loader entrypoint,
 hold its protected path stable across that check, and control dependency
@@ -26,10 +27,10 @@ one-packet lookahead handles a partially drained ring.
 
 Direct declarations made this sequence explicit and avoided adding a
 runtime crate before the M3 handoff. They also put the ABI audit and
-unsafe lifetime obligations on this project. These are implementation
-reasons for owner review. They establish no measured speed advantage.
+unsafe lifetime obligations on this project. The decision rests on loader
+control and explicit ownership. Performance remains unmeasured.
 
-## Options for the owners
+## Options considered
 
 1. **Keep ADR-0002 as written.** Evaluate the binding's
    [load_from_library entry](https://docs.rs/wintun-bindings/latest/wintun_bindings/)
@@ -55,8 +56,6 @@ native evidence using the future [G3 plan](G3_TEST_PLAN.md). The opt-in
 module stays outside the default build. CI only compiles and lints that
 module. Portable tests cover synthetic decisions, waiting and packet queues.
 
-The architecture owners should record the outcome in the shared decision
-log after independent review. Declining this proposal keeps ADR-0002 in
-force and blocks integration of the direct loader. The public PacketDevice
-boundary, fake, plan and recovery tests can remain in use while the loader
-is replaced.
+If the independent review finds an ABI mismatch, block use until a fix
+has been reviewed. The owners can reconsider the bindings package without
+changing the public packet interface or recovery model.

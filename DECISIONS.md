@@ -86,10 +86,35 @@ Status values:
 
 ## ADR-0002 — Wintun Layer-3 adapter
 
-**Status:** Accepted
+**Status:** Accepted, amended in [PR #18](https://github.com/Twinion16/MultiLink/pull/18)
 **Date:** 2026-11-24
 **Context:** The client needs a system-wide virtual interface. Options include Wintun, TAP-Windows6, WinDivert, WFP callouts and NDIS filters.
-**Decision:** Use Wintun 0.14.1, official signed amd64 DLL, stable adapter GUID, loaded through `wintun-bindings` (MIT). Verify Authenticode and a pinned SHA-256 before loading.
+**Original decision:** Use Wintun 0.14.1, official signed amd64 DLL, stable adapter GUID, loaded through `wintun-bindings` (MIT). Verify Authenticode and a pinned SHA-256 before loading.
+
+### Amendment to ADR-0002 — Direct Wintun bindings
+
+**Decision:** Both owners accepted direct Rust FFI declarations in
+`multilink-windows` in place of `wintun-bindings` for Windows 11 x64.
+The wrapper verifies Authenticode and the pinned SHA-256 before loading
+the official signed amd64 DLL, controls dependency search, and keeps the
+module alive until every borrowed packet, session and adapter is released.
+This puts responsibility for matching the C ABI and managing unsafe
+lifetimes on MultiLink. The stable adapter GUID and license rules still apply.
+
+**Mandatory prerequisite before any G3 run:** An independent reviewer
+other than the bindings author must compare the FFI and ABI code against
+the [official Wintun 0.14.1 header](https://git.zx2c4.com/wintun/plain/api/wintun.h?h=0.14.1)
+for the pinned image. Check exports, calling convention, parameter and
+return types, widths, layout, pointer and handle lifetimes, ring ownership,
+thread transfer and cleanup on every error path. Record the reviewer,
+commit, header version, findings and resolution in the PR. Repeat for
+changes to the ABI, driver, or target. Build and Clippy results alone
+cannot satisfy this review.
+
+**G3 remains closed.** Independent FFI/ABI review is pending. A separate
+owner approval of the exact native test plan is also required. This amendment
+only changes the binding choice and its review conditions.
+
 **Consequences:**
 - No custom kernel driver.
 - Layer 3 only (no bridging).
