@@ -30,6 +30,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #7 | BE-2 path setup | Draft; stacked on #5 |
 | #8 | BE-3 path lifecycle | Draft; stacked on #7 |
 | #9 | BE-4 sessions | Draft; stacked on #8 |
+| #10 | UI-2 connection safety | Draft; stacked on #6 |
+| #11 | BE-5 addresses and MTU | Draft; stacked on #9 |
+| #12 | BE-6 UDP and tuning | Draft; stacked on #11 |
 
 ## Backend bugs
 
@@ -40,25 +43,35 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | B3 | High | PATH_CLOSE does not close the path | BE-3 (PR #8) | Fixed, not merged (simulated) |
 | B4 | High | A late PATH_HELLO moves a path back to an old address | BE-3 (PR #8) | Fixed, not merged (simulated) |
 | B4b | High | A relayed PATH_HELLO can redirect a path | Needs a decision on ADR-0045 before any public server | Open |
-| B5 | High | No return routing or source-address check | BE-5 | Open |
-| B6 | Medium | Per-path MTU is stored but not used | BE-5 | Open |
+| B5 | High | No return routing or source-address check | BE-5 (PR #11) | Fixed, not merged (local test) |
+| B6 | Medium | Per-path MTU is stored but not used | BE-5 (PR #11) | Fixed, not merged (simulated) |
 | B7 | High | Session limits can be defeated | BE-4 (PR #9) | Fixed, not merged (simulated) |
 | B9 | High | An oversized packet silently ends the client's session | BE-4 (PR #9) | Fixed, not merged (local test) |
 | B8 | Medium | Statistics are credited to the wrong path | BE-3 (PR #8) | Fixed, not merged (simulated) |
+| B10 | High | A server with a smaller MTU than the client refuses every path | BE-5 (PR #11) | Fixed, not merged (simulated) |
+| B11 | High | One failed socket or vanished client stops all UDP traffic | BE-6 (PR #12) | Fixed, not merged (local test) |
+| B12 | Medium | Datagrams above the read limit are thrown away | BE-6 (PR #12) | Fixed, not merged (local test) |
+| B13 | Medium | Lagging paths lose packets, and waits add up under loss | BE-6 (PR #12) | Fixed, not merged (simulated) |
+
+Known limits, not fixed:
+
+- With 5% loss the typical delay is still about 200 ms (simulated).
+- With 20% loss on both links the sender slows down to about 3 of 20 Mbps (simulated).
+- A forged handshake reply can end a connection attempt. The client then tries again.
 
 ## Desktop bugs
 
 | ID | Severity | Problem | Fixed in | Status |
 |---|---|---|---|---|
-| U1 | High | Switching to Demo hides a tunnel that is still up | UI-2 | Open |
-| U2 | High | Retry connects without a new confirmation | UI-2 | Open |
-| U3 | High | Cancel does not stop a connection in progress | UI-2 | Open |
-| U4 | High | Old data is shown as live | UI-2 | Open |
+| U1 | High | Switching to Demo hides a tunnel that is still up | UI-2 (PR #10) | In review, not merged |
+| U2 | High | Retry connects without a new confirmation | UI-2 (PR #10) | In review, not merged |
+| U3 | High | Cancel does not stop a connection in progress | UI-2 (PR #10) | In review, not merged |
+| U4 | High | Old data is shown as live | UI-2 (PR #10) | In review, not merged |
 | U5 | Medium | An incomplete snapshot blanks the app | UI-3 | Open |
-| U6 | Medium | An older snapshot can replace a newer one | UI-2 | Open |
+| U6 | Medium | An older snapshot can replace a newer one | UI-2 (PR #10) | In review, not merged |
 | U7 | Medium | Saving settings can undo a path priority | UI-3 | Open |
 | U8 | Medium | Data cap is applied on every keystroke | UI-3 | Open |
-| U9 | Medium | Connect is enabled in the wrong states | UI-2 | Open |
+| U9 | Medium | Connect is enabled in the wrong states | UI-2 (PR #10) | In review, not merged |
 | U10 | Low | Unsaved or invalid settings are not caught | UI-3 | Open |
 | CI | High | GitHub checks do not test the desktop app | UI-1 (PR #6) | In review, not merged |
 
@@ -69,7 +82,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 - BE-2 finished in PR #7 (simulated): refused paths carry no data, lost hellos are repeated, a changed address keeps the session, and downloads are no longer capped at 10 Mbps.
 - BE-3 finished in PR #8 (simulated): paths can be closed and reopened, late messages cannot move a path, and redundant mode keeps sending copies.
 - BE-4 finished in PR #9 (simulated): one session per client key, and one failing session no longer affects others. Every device now needs its own key.
-- Next: BE-5 (addresses and MTU) and UI-2 (connection safety).
+- BE-5 finished in PR #11 (simulated): every client key has one inner address, replies find the right client, and packets fit the smallest path.
+- BE-6 finished in PR #12 (simulated, local sockets): one socket error no longer stops the rest. Two 50 Mbps paths with a 150 ms difference deliver 80 of 80 Mbps, up from 57.
+- All planned backend fixes are written. Next: UI-3, UI-4, then a trial merge of everything.
 
 ### 2026-12-29
 
