@@ -126,6 +126,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const pushCountRef = useRef<number>(0);
   const receivedAtRef = useRef<{ wall: number; monotonic: number } | null>(null);
   const attemptRef = useRef<{ cancelled: boolean } | null>(null);
+  const themeChosenRef = useRef<boolean>(false);
 
   const [capabilities, setCapabilities] = useState<BackendCapabilities | null>(null);
   const [rawSnapshot, setRawSnapshot] = useState<DashboardSnapshot | null>(null);
@@ -284,6 +285,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         if (cfgRes.status === "fulfilled") {
           setSettings(cfgRes.value);
           setSettingsError(null);
+          if (!themeChosenRef.current) {
+            setThemeState(cfgRes.value.preferences.theme === "light" ? "light" : "dark");
+          }
         } else {
           setSettings(null);
           setSettingsError(normalizeError(cfgRes.reason));
@@ -586,6 +590,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setTheme = useCallback((nextTheme: "dark" | "light") => {
+    themeChosenRef.current = true;
     setThemeState(nextTheme);
   }, []);
 

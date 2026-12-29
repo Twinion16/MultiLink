@@ -124,7 +124,7 @@ Returned by `ml_get_snapshot` and optionally pushed via `multilink://snapshot` e
   - `handshake_protocol: string` (`"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"`)
   - `server_key_fingerprint: string | null` (pinned public key SHA-256 prefix, never private material)
   - `psk_configured: boolean`
-  - `replay_window_bits: number` (`1024`)
+  - `replay_window_bits: number` (`4096`, see ADR-0048)
   - `effective_inner_mtu: number | null`
   - `configured_inner_mtu: number`
 - `aggregate`:

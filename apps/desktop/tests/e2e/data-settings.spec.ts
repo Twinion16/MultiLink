@@ -42,6 +42,26 @@ test.describe("backend data", () => {
 });
 
 test.describe("settings", () => {
+  test("UT-7 the saved theme is used at startup and a later switch is kept", async ({ page }) => {
+    const backend = await openWithFakeBackend(page, { theme: "light" });
+    const dropField = (field?: string) =>
+      page.evaluate((name) => {
+        (window as unknown as { __fake: { options: { dropField?: string } } }).__fake.options.dropField = name;
+      }, field);
+    const html = page.locator("html");
+    await expect(html).not.toHaveClass(/dark/);
+    await page.getByRole("button", { name: "Switch to dark theme" }).click();
+    await expect(html).toHaveClass(/dark/);
+    await dropField("paths");
+    await backend.push("connected");
+    const recheck = page.getByRole("button", { name: "Recheck", exact: true }).first();
+    await expect(recheck).toBeVisible();
+    await dropField(undefined);
+    await recheck.click();
+    await expect(page.getByTestId("combined-download-speed")).toHaveText("72.0");
+    await expect(html).toHaveClass(/dark/);
+  });
+
   test("UT-7 path priority survives an unrelated settings save", async ({ page }) => {
     await page.goto("/");
     await nav(page, "Settings");

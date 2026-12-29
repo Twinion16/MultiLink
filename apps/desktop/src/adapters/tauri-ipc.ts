@@ -120,7 +120,7 @@ export function buildUnavailableSnapshot(reason: string, error?: ContractError):
       handshake_protocol: "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s",
       server_key_fingerprint: null,
       psk_configured: false,
-      replay_window_bits: 1024,
+      replay_window_bits: 4096,
       effective_inner_mtu: null,
       configured_inner_mtu: 1400,
     },
