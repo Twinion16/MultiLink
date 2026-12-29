@@ -29,6 +29,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #6 | UI-1 desktop CI | Draft; merges into #3 |
 | #7 | BE-2 path setup | Draft; stacked on #5 |
 | #8 | BE-3 path lifecycle | Draft; stacked on #7 |
+| #9 | BE-4 sessions | Draft; stacked on #8 |
 
 ## Backend bugs
 
@@ -41,7 +42,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | B4b | High | A relayed PATH_HELLO can redirect a path | Needs a decision on ADR-0045 before any public server | Open |
 | B5 | High | No return routing or source-address check | BE-5 | Open |
 | B6 | Medium | Per-path MTU is stored but not used | BE-5 | Open |
-| B7 | High | Session limits can be defeated | BE-4 | Open |
+| B7 | High | Session limits can be defeated | BE-4 (PR #9) | Fixed, not merged (simulated) |
+| B9 | High | An oversized packet silently ends the client's session | BE-4 (PR #9) | Fixed, not merged (local test) |
 | B8 | Medium | Statistics are credited to the wrong path | BE-3 (PR #8) | Fixed, not merged (simulated) |
 
 ## Desktop bugs
@@ -66,7 +68,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 
 - BE-2 finished in PR #7 (simulated): refused paths carry no data, lost hellos are repeated, a changed address keeps the session, and downloads are no longer capped at 10 Mbps.
 - BE-3 finished in PR #8 (simulated): paths can be closed and reopened, late messages cannot move a path, and redundant mode keeps sending copies.
-- Next: BE-4 (sessions) and UI-2 (connection safety).
+- BE-4 finished in PR #9 (simulated): one session per client key, and one failing session no longer affects others. Every device now needs its own key.
+- Next: BE-5 (addresses and MTU) and UI-2 (connection safety).
 
 ### 2026-12-29
 
