@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,29 +6,31 @@ import { chromium, expect, test } from "@playwright/test";
 
 // Drives the compiled Tauri executable through WebView2's DevTools port, so the
 // real Rust commands, CSP and capability file are exercised instead of a mock.
+// The port comes from tauri.smoke.conf.json; run "npm run build:host" first.
 const exe = path.resolve("src-tauri/target/debug/multilink-desktop.exe");
 const port = 9333;
 
 let app: ChildProcess;
 let profile: string;
+let output = "";
 
 test.beforeAll(() => {
   profile = mkdtempSync(path.join(tmpdir(), "multilink-smoke-"));
   app = spawn(exe, [], {
     env: {
       ...process.env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       WEBVIEW2_USER_DATA_FOLDER: profile,
     },
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  app.stdout?.on("data", (chunk) => (output += chunk));
+  app.stderr?.on("data", (chunk) => (output += chunk));
 });
 
-test.afterAll(async () => {
-  if (app.exitCode === null) {
-    const exited = new Promise((resolve) => app.once("exit", resolve));
-    app.kill();
-    await exited;
+test.afterAll(() => {
+  // WebView2 runs in child processes that outlive a plain kill and hold the profile open.
+  if (app.pid && app.exitCode === null) {
+    spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]);
   }
   rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 });
@@ -41,9 +43,15 @@ test("built Tauri app reaches the Rust stubs and reports them as not connected",
           (r) => r.ok,
           () => false,
         ),
-      { timeout: 45000 },
+      {
+        timeout: 45000,
+        message: "WebView2 did not open its DevTools port",
+      },
     )
-    .toBe(true);
+    .toBe(true)
+    .catch((err: Error) => {
+      throw new Error(`${err.message}\napp exit code: ${app.exitCode}\napp output: ${output || "none"}`);
+    });
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
   const context = browser.contexts()[0];
   await expect.poll(() => context.pages().length).toBeGreaterThan(0);
