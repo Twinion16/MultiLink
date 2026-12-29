@@ -39,6 +39,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { AppStateProvider, useAppState } from "@/context/AppStateContext";
 import type { EvidenceSource } from "@/contracts/backend";
 import { hasEdits } from "@/lib/settings";
+import { lifecycleLabel } from "@/lib/format";
 import { getTruthBannerState } from "@/lib/telemetry";
 import { OverviewScreen } from "@/screens/OverviewScreen";
 
@@ -174,6 +175,14 @@ function DesktopShell() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <div role="status" className="sr-only" data-testid="connection-announcement">
+        {snapshot
+          ? `Connection: ${lifecycleLabel(lifecycle)}${
+              snapshot.freshness.stale && lifecycle !== "unavailable" ? ". Showing old data." : ""
+            }`
+          : ""}
+      </div>
+
       {/* Truth / Evidence Mode Banner driven strictly by snapshot evidence_source */}
       <div
         role="region"
@@ -255,7 +264,7 @@ function DesktopShell() {
       <div className="flex flex-1 min-h-0">
         <aside
           aria-label="Primary navigation"
-          className="flex w-16 md:w-56 shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+          className="flex w-16 md:w-56 shrink-0 flex-col justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]"
         >
           <div>
             <div className="flex h-14 items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 md:px-4">
@@ -355,7 +364,7 @@ function DesktopShell() {
 
         {/* Right Workspace */}
         <div className="flex flex-1 min-w-0 flex-col">
-          <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5">
+          <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 sm:px-5">
             <div className="min-w-0">
               <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)] truncate">
                 {currentNav.label}
@@ -365,7 +374,7 @@ function DesktopShell() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2.5">
               {snapshot ? (
                 <>
                   <EvidenceSourceBadge source={snapshot.evidence_source} />
@@ -457,7 +466,7 @@ function DesktopShell() {
             </div>
           ) : null}
 
-          <main className="flex-1 overflow-y-auto p-5">
+          <main className="flex-1 overflow-y-auto p-3 sm:p-5">
             <ErrorBoundary
               key={activeScreen}
               title="This screen could not be shown"

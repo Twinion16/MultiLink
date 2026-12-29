@@ -316,7 +316,7 @@ When OpenCode reaches M3/M4/M6 and is ready to wire the real Rust backend into `
      - add `multilink-core = { path = "../../../crates/multilink-core", version = "0.1.0" }` inside `src-tauri/Cargo.toml` (or integrate `apps/desktop/src-tauri` into root `Cargo.toml` after updating `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1`), and
      - replace the stub handlers in `apps/desktop/src-tauri/src/lib.rs` with real calls to `multilink_core::discover_with_options`, `doctor_with_options`, `probe_adapters_with_options`, and named-pipe IPC requests to `multilinkd`.
 2. **Capabilities & security:**
-   - Keep `apps/desktop/src-tauri/capabilities/default.json` scoped strictly to `"core:default"` and `"core:event:default"` plus your explicit custom commands. Never enable unrestricted filesystem/shell plugins.
+   - Keep `apps/desktop/src-tauri/capabilities/default.json` limited to `core:event:allow-listen`, `core:event:allow-unlisten` and one `allow-ml-…` entry per command. A new command must be added in three places: `generate_handler!` in `lib.rs`, `COMMANDS` in `build.rs` and this file. If one is missing, Tauri refuses the call. Never enable unrestricted filesystem/shell plugins.
    - Keep the UI unprivileged. Privileged Wintun/route/DNS actions run only inside `multilinkd` after explicit user confirmation (`ml_plan_connect` → `ml_connect { request: { plan_id, confirmed: true } }`).
 3. **Truthfulness:**
    - Populate `evidence_source` accurately (`"local"` for WSL2/loopback tests, `"field"` for live VPS/multi-WAN tests, `"simulated"` for `multilink-sim` playback).

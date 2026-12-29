@@ -76,7 +76,7 @@ test.describe("MultiLink Desktop UI", () => {
     // Analytics screen
     await page.getByRole("button", { name: "Analytics" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Analytics" })).toBeVisible();
-    await expect(page.getByRole("img", { name: /Aggregate download and upload/ })).toBeVisible();
+    await expect(page.getByRole("slider", { name: /Aggregate download and upload/ })).toBeVisible();
     await page.getByRole("tab", { name: "5m", exact: true }).click();
     await expect(page.getByText("Window: 5m")).toBeVisible();
 
@@ -176,7 +176,7 @@ test.describe("MultiLink Desktop UI", () => {
     await page.getByRole("tab", { name: "5m", exact: true }).click();
     await expect(page.getByText("Window: 5m")).toBeVisible();
 
-    const aggSvg = page.getByRole("img", { name: "Aggregate download and upload bandwidth history" });
+    const aggSvg = page.getByRole("slider", { name: "Aggregate download and upload bandwidth history" });
     // Before and after the -30s null sample, download and upload split into multiple polylines.
     await expect(aggSvg.locator("polyline")).toHaveCount(4);
 

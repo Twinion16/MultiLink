@@ -110,6 +110,7 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
               <button
                 key={key}
                 type="button"
+                aria-pressed={filter === key}
                 onClick={() => setFilter(key)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
                   filter === key
@@ -122,8 +123,8 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative w-56">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="relative w-56 max-w-full">
               <Search
                 className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--text-muted)]"
                 aria-hidden="true"
@@ -205,7 +206,7 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
         <div className="space-y-3">
           {!isUnavailable ? (
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--text-secondary)] tabular-nums">
-              <span>
+              <span role="status">
                 Showing <strong className="text-[var(--text-primary)]">{filtered.length}</strong> of{" "}
                 {paths.length} discovered interfaces ({wanPaths.length} WAN pool ·{" "}
                 {paths.length - wanPaths.length} system/excluded)
@@ -247,7 +248,7 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
           ) : null}
         <div
           className="grid gap-4"
-          style={{ gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))" }}
+          style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 340px), 1fr))" }}
         >
           {filtered.map((path) => {
             const totalData =
@@ -279,9 +280,9 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <h3 className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                          <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">
                             {path.name}
-                          </h3>
+                          </h2>
                           <Badge tone="neutral">{adapterClassLabel(path.adapter_class)}</Badge>
                         </div>
                         <p className="truncate text-xs text-[var(--text-secondary)]" title={path.description}>

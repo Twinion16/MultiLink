@@ -195,7 +195,7 @@ export function DiagnosticsScreen() {
       </div>
 
       {/* Doctor & Interface Probes */}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel>
           <PanelHeader>
             <div className="flex items-center gap-2">
@@ -295,7 +295,7 @@ export function DiagnosticsScreen() {
                 <div className="text-xs font-medium text-[var(--text-primary)]">
                   Scheduler Path Health Telemetry
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {snapshot.paths
                     .filter((p) => p.bonding_state !== "excluded")
                     .map((p) => (
@@ -383,15 +383,16 @@ export function DiagnosticsScreen() {
       </Panel>
 
       {/* Logs & Integration Test Status */}
-      <div className="grid gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <Panel className="lg:col-span-7">
           <PanelHeader>
             <PanelTitle>Structured Logs (Redacted)</PanelTitle>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1" role="group" aria-label="Filter logs">
               {(["all", "warn", "error"] as const).map((sev) => (
                 <button
                   key={sev}
                   type="button"
+                  aria-pressed={logSeverity === sev}
                   onClick={() => setLogSeverity(sev)}
                   className={`rounded px-2 py-0.5 text-xs capitalize cursor-pointer ${
                     logSeverity === sev
@@ -455,7 +456,7 @@ export function DiagnosticsScreen() {
             </div>
 
             {featureFlags.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5" aria-label="Runtime capability flags">
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Runtime capability flags">
                 {featureFlags.map(([label, enabled]) => (
                   <Badge key={label} tone={enabled ? "ok" : "muted"}>
                     {label}: {enabled ? "On" : "Off"}
@@ -470,11 +471,13 @@ export function DiagnosticsScreen() {
                   key={row.id}
                   className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 space-y-1"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-[var(--text-primary)]">{row.label}</span>
-                    <Badge tone={row.tone}>{row.status}</Badge>
+                    <Badge tone={row.tone} className="whitespace-normal">
+                      {row.status}
+                    </Badge>
                   </div>
-                  <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                  <p className="text-[11px] text-[var(--text-secondary)] leading-snug [overflow-wrap:anywhere]">
                     {row.detail}
                   </p>
                 </div>
