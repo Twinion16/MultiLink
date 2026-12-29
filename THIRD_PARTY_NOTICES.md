@@ -83,10 +83,10 @@ included because test and benchmark builds compile them.
 | `rustc_version` | `0.4.1` | MIT OR Apache-2.0 |
 | `same-file` | `1.0.6` | Unlicense/MIT |
 | `semver` | `1.0.28` | MIT OR Apache-2.0 |
-| `serde` | `1.0.229` | MIT OR Apache-2.0 |
-| `serde_core` | `1.0.229` | MIT OR Apache-2.0 |
-| `serde_derive` | `1.0.229` | MIT OR Apache-2.0 |
-| `serde_json` | `1.0.154` | MIT OR Apache-2.0 |
+| `serde` | `1.0.230` | MIT OR Apache-2.0 |
+| `serde_core` | `1.0.230` | MIT OR Apache-2.0 |
+| `serde_derive` | `1.0.230` | MIT OR Apache-2.0 |
+| `serde_json` | `1.0.157` | MIT OR Apache-2.0 |
 | `sha2` | `0.11.3` | MIT OR Apache-2.0 |
 | `shlex` | `2.0.1` | MIT OR Apache-2.0 |
 | `snow` | `0.10.3` | Apache-2.0 OR MIT |

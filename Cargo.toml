@@ -44,5 +44,5 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
 ] }
-multilink-core = { path = "crates/multilink-core" }
-multilink-proto = { path = "crates/multilink-proto" }
+multilink-core = { path = "crates/multilink-core", version = "0.1.0" }
+multilink-proto = { path = "crates/multilink-proto", version = "0.1.0" }

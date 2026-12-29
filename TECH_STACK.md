@@ -99,7 +99,7 @@ MultiLink/
 
 **Current workspace (2026-12-26):** `Cargo.toml` (`resolver = "2"`) has four members: `crates/multilink-core` (native Win32 discovery, classification, PnP evidence, config/overrides, doctor, interface probes, models), `crates/multilink-cli` (`multilink` binary: `discover`, `doctor`, `probe`), **`crates/multilink-proto`** (M2 wire codec, Noise handshake wrapper, replay, transport, reorder, scheduler; no OS I/O) and **`crates/multilink-sim`** (M2 seeded virtual-clock simulator, CLI `list`/`run`/`run-all`). The remaining crates/directories above are the planned M3+ target (no real UDP/client/server/Wintun code exists yet).
 
-Current resolved dependencies: M1 uses `anyhow` 1.0.105, `clap` 4.6.10, `serde` 1.0.229, `serde_json` 1.0.154 and `windows-sys` 0.61.2. M2 adds `snow` 0.10.3, `sha2` 0.11.3, `getrandom` 0.4.4 (with `getrandom` 0.2.17 transitively via `snow`) and dev-only `criterion` 0.8.2; the property-test follow-up adds dev-only `proptest` 1.12.0 (`default-features = false`, feature `std`) for `multilink-proto` and `multilink-core`. Root `Cargo.toml` adds `[profile.dev.package."*"] opt-level = 2` so dependencies (notably crypto) are optimized in dev/test while workspace crates stay unoptimized. `Cargo.lock` resolves **94 packages (90 third-party)** for the Windows target graph (M2 baseline commit: 87/83); `zeroize`/`secrecy`/`cargo-fuzz` are not yet added. CI workflow, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` exist; local fmt/clippy/test/license-script checks pass (**160 tests**), while `cargo-deny` itself and GitHub Actions have still not been executed locally.
+Current resolved dependencies: M1 uses `anyhow` 1.0.105, `clap` 4.6.10, `serde` (currently 1.0.230; was 1.0.229 at M1), `serde_json` (currently 1.0.157; was 1.0.154 at M1; updated to clear RUSTSEC-2026-0649/0650/0659) and `windows-sys` 0.61.2. M2 adds `snow` 0.10.3, `sha2` 0.11.3, `getrandom` 0.4.4 (with `getrandom` 0.2.17 transitively via `snow`) and dev-only `criterion` 0.8.2; the property-test follow-up adds dev-only `proptest` 1.12.0 (`default-features = false`, feature `std`) for `multilink-proto` and `multilink-core`. Root `Cargo.toml` adds `[profile.dev.package."*"] opt-level = 2` so dependencies (notably crypto) are optimized in dev/test while workspace crates stay unoptimized. `Cargo.lock` resolves **94 packages (90 third-party)** for the Windows target graph (M2 baseline commit: 87/83); `zeroize`/`secrecy`/`cargo-fuzz` are not yet added. Workspace path dependencies now carry explicit `version = "0.1.0"` alongside `path` so cargo-deny's wildcard ban passes. CI workflow, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` exist; local fmt/clippy/test/license-script checks pass (**160 tests**), and the GitHub Actions workflow has now been executed on push (results recorded in `PROJECT_STATE.md`).
 
 ---
 
@@ -149,8 +149,8 @@ Wintun is loaded explicitly with `wintun_bindings::load_from_path`. Release buil
 | `nix` | 0.32.0 | MIT | `if_nametoindex`, capabilities-adjacent syscalls |
 | `prometheus` | 0.14.0 | Apache-2.0 | Metrics registry and text exposition |
 | `axum` | 0.8.9 | MIT | Local-only metrics/status HTTP endpoint |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 | Config and status serialization |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 | JSON status output |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | Config and status serialization (was 1.0.229 at M1) |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | JSON status output (was 1.0.154 at M1; RUSTSEC-2026-0649/0650/0659 fix) |
 | `toml` | 1.2.2 | MIT OR Apache-2.0 | Human-readable config |
 | `ipnet` | 2.12.2 | MIT OR Apache-2.0 | CIDR parsing and validation |
 | `tracing` / `tracing-subscriber` | 0.1.44 / 0.3.23 | MIT | Journald/JSON logs |
@@ -162,9 +162,9 @@ The `tun` crate is WTFPL, a permissive license compatible with MIT/Apache-2.0. I
 | Crate | Version | License | Role |
 |---|---:|---|---|
 | `clap` | 4.6.10 | MIT OR Apache-2.0 | Argument parsing and help (resolved 4.6.10 in M1 `Cargo.lock`) |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 | Config/status types |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | Config/status types |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | `--json` output |
 | `toml` | 1.2.2 | MIT OR Apache-2.0 | Config format |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 | `--json` output |
 | `tabled` | 0.22.0 | MIT | Human-readable tables (optional) |
 | `humantime` | 2.4.0 | MIT OR Apache-2.0 | Human-readable durations |
 | `schemars` | 1.2.3 | MIT | Generated config JSON Schema (optional) |
