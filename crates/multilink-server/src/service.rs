@@ -17,6 +17,7 @@ use crate::status::{
 const STATUS_INTERVAL_US: u64 = 1_000_000;
 /// Device packets per turn, so that neither direction can starve the other.
 const MAX_PACKETS_PER_TURN: usize = 256;
+const DEVICE_FAILED: &str = "the tunnel device failed";
 
 pub struct Service<D, W> {
     settings: Settings,
@@ -76,17 +77,17 @@ impl<D: PacketDevice, W: Write> Service<D, W> {
     /// device is unusable.
     pub fn turn(&mut self, now_us: u64) -> Result<()> {
         let poll = self.server.poll(now_us)?;
-        self.handle(poll, now_us);
+        self.handle(poll, now_us).context(DEVICE_FAILED)?;
         for _ in 0..MAX_PACKETS_PER_TURN {
             let packet = match self.device.read_packet() {
                 Ok(packet) => packet,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => return Err(error).context("the tunnel device failed"),
+                Err(error) => return Err(error).context(DEVICE_FAILED),
             };
             self.counters.to_clients_packets += 1;
             self.counters.to_clients_bytes += packet.len() as u64;
             let poll = self.server.route_packet(packet, now_us)?;
-            self.handle(poll, now_us);
+            self.handle(poll, now_us).context(DEVICE_FAILED)?;
         }
         if now_us >= self.next_status_us {
             self.next_status_us = now_us.saturating_add(STATUS_INTERVAL_US);
@@ -95,12 +96,19 @@ impl<D: PacketDevice, W: Write> Service<D, W> {
         Ok(())
     }
 
-    fn handle(&mut self, poll: ServerUdpPoll, now_us: u64) {
+    /// An error means the device is gone. Everything else in `poll` is still
+    /// handled. Any other write error loses only that packet.
+    fn handle(&mut self, poll: ServerUdpPoll, now_us: u64) -> io::Result<()> {
+        let mut device = Ok(());
         for delivery in poll.delivered {
             match self.device.write_packet(&delivery.payload) {
                 Ok(()) => {
                     self.counters.from_clients_packets += 1;
                     self.counters.from_clients_bytes += delivery.payload.len() as u64;
+                }
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                    device = Err(error);
+                    break;
                 }
                 Err(_) => self.counters.device_write_errors += 1,
             }
@@ -109,6 +117,7 @@ impl<D: PacketDevice, W: Write> Service<D, W> {
             self.journal.server_event(now_us, event);
         }
         self.counters.udp_send_errors += poll.send_errors.len() as u64;
+        device
     }
 
     fn report(&mut self, now_us: u64) {
@@ -159,7 +168,8 @@ impl<D: PacketDevice, W: Write> Service<D, W> {
     /// Say goodbye to all clients and write the final status.
     pub fn end_sessions(&mut self, reason: &str, now_us: u64) {
         let poll = self.server.shutdown(now_us);
-        self.handle(poll, now_us);
+        // The service ends anyway, so a device that is gone changes nothing.
+        let _ = self.handle(poll, now_us);
         self.report(now_us);
         let details = json!({ "reason": reason });
         self.journal

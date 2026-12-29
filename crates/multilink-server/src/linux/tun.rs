@@ -84,13 +84,13 @@ impl PacketDevice for Tun {
             match file.read(&mut self.buffer) {
                 Ok(len) => return Ok(self.buffer[..len].to_vec()),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(gone(error)),
             }
         }
     }
 
     fn write_packet(&mut self, packet: &[u8]) -> io::Result<()> {
-        open(&self.file)?.write(packet).map(|_| ())
+        open(&self.file)?.write(packet).map(|_| ()).map_err(gone)
     }
 
     fn mtu(&self) -> u16 {
@@ -106,7 +106,15 @@ impl PacketDevice for Tun {
 
 fn open(file: &Option<File>) -> io::Result<&File> {
     file.as_ref()
-        .ok_or_else(|| io::ErrorKind::NotConnected.into())
+        .ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+}
+
+/// The kernel reports EBADFD once somebody has deleted the interface.
+fn gone(error: io::Error) -> io::Error {
+    if error.raw_os_error() == Some(libc::EBADFD) {
+        return io::Error::new(io::ErrorKind::BrokenPipe, error);
+    }
+    error
 }
 
 fn named(name: &str) -> io::Result<ifreq> {

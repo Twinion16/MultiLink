@@ -215,8 +215,19 @@ fn the_tunnel_device_follows_the_shared_rules() {
             device.write_packet(&[0x45; 40]).unwrap_err(),
             device.wait_fd().unwrap_err(),
         ];
-        assert!(after.iter().all(|e| e.kind() == ErrorKind::NotConnected));
+        assert!(after.iter().all(|e| e.kind() == ErrorKind::BrokenPipe));
         assert!(!lab::run("ip link").contains("tunnel0"));
+
+        let mut device = Tun::create(&tunnel).unwrap();
+        lab::run("ip link set tunnel0 down");
+        let down = device.write_packet(&[0x45; 40]).unwrap_err();
+        assert_ne!(down.kind(), ErrorKind::BrokenPipe, "it can come back");
+        lab::run("ip link delete tunnel0");
+        let gone = [
+            device.read_packet().unwrap_err(),
+            device.write_packet(&[0x45; 40]).unwrap_err(),
+        ];
+        assert!(gone.iter().all(|e| e.kind() == ErrorKind::BrokenPipe));
     })
     .join()
     .unwrap();

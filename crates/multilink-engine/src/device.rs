@@ -9,6 +9,7 @@ use std::io;
 /// * Packets are read and written whole, never truncated.
 /// * `WouldBlock` is normal and never ends the tunnel.
 /// * `InvalidInput` loses only that packet. The caller counts it.
+/// * `BrokenPipe` means the device is gone. The caller ends the tunnel cleanly.
 /// * One wait covers the device, UDP, the next timer and the shutdown. How to
 ///   wait for a packet depends on the system (a file descriptor on Linux, an
 ///   event on Windows), so it is not part of this trait.
@@ -26,6 +27,6 @@ pub trait PacketDevice: Send {
     fn mtu(&self) -> u16;
 
     /// Stop packet I/O and release device resources. Safe to repeat.
-    /// Afterwards reading and writing fail.
+    /// Afterwards reading and writing return `BrokenPipe`.
     fn shutdown(&mut self) -> io::Result<()>;
 }

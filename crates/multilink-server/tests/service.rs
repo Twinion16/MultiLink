@@ -221,7 +221,11 @@ fn packets_pass_in_both_directions() {
 fn a_write_error_loses_one_packet_and_nothing_else() {
     let mut setup = Setup::new("write");
     setup.connect();
-    let kinds = [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidInput];
+    let kinds = [
+        io::ErrorKind::WouldBlock,
+        io::ErrorKind::InvalidInput,
+        io::ErrorKind::Other,
+    ];
     for (lost, kind) in (1..).zip(kinds) {
         setup.device.0.lock().unwrap().write_error = Some(kind);
         let now = setup.clock.now_us();
@@ -241,10 +245,42 @@ fn a_write_error_loses_one_packet_and_nothing_else() {
 }
 
 #[test]
+fn writing_to_a_device_that_is_gone_stops_the_service_cleanly() {
+    let mut setup = Setup::new("gone");
+    setup.connect();
+    setup.device.0.lock().unwrap().write_error = Some(io::ErrorKind::BrokenPipe);
+    let now = setup.clock.now_us();
+    let packet = packet(CLIENT, INTERNET, 100);
+    setup.client.send_data(packet, now).unwrap();
+    let limit = Instant::now() + Duration::from_secs(5);
+    let error = loop {
+        assert!(Instant::now() < limit, "the service did not stop");
+        if let Err(error) = setup.service.turn(setup.clock.now_us()) {
+            break error;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(error.to_string().contains("tunnel device"), "{error}");
+    let status = setup.service.status(setup.clock.now_us()).unwrap();
+    assert_eq!(status.traffic.device_write_errors, 0, "not a lost packet");
+
+    // The device still fails while the service says goodbye.
+    let now = setup.clock.now_us();
+    setup.service.shutdown("error", now).unwrap();
+    assert_eq!(setup.device.0.lock().unwrap().shutdowns, 1);
+    while setup.client.connection_state() == ConnectionState::Connected {
+        assert!(Instant::now() < limit, "the client did not notice");
+        setup.client.poll(setup.clock.now_us()).unwrap();
+    }
+    let lines = setup.log_lines();
+    assert!(lines.iter().any(|line| line["event"] == "server_stopped"));
+}
+
+#[test]
 fn a_read_error_ends_the_service() {
     let mut setup = Setup::new("read");
     setup.connect();
-    setup.device.0.lock().unwrap().read_error = Some(io::ErrorKind::NotConnected);
+    setup.device.0.lock().unwrap().read_error = Some(io::ErrorKind::BrokenPipe);
     let error = setup.service.turn(setup.clock.now_us()).unwrap_err();
     assert!(error.to_string().contains("tunnel device"), "{error}");
 }

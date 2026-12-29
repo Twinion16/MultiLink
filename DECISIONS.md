@@ -944,15 +944,12 @@ Status values:
 - One processor core handles all sessions. That is enough for the single-tenant v1.
 - The server starts over with new sessions if the system time jumps by more than 30 s, because logins compare clocks.
 - Deployment with systemd or in a container is part of M5.
-**Open:** The device rules differ in three points between the Linux server and the plan for Windows (M4). They need one decision.
+**Device rules (decided 2026-12-30):** `BrokenPipe` means the device is gone, on both systems. Reading and writing return it after `shutdown`, and on Linux also after somebody has deleted the interface. The server then stops cleanly: it says goodbye to its clients and does not count a lost packet. Two differences from the plan for Windows (M4) remain as Linux exceptions:
 
-| | Linux server now | Windows plan |
-|---|---|---|
-| `write_packet` returns `WouldBlock` | Drop the packet and count it | Try again later |
-| `write_packet` returns an unknown error | Drop the packet and count it | End the tunnel |
-| Use after `shutdown` | `NotConnected` | `BrokenPipe` |
-
-On Linux, writing fails with an unknown error while an administrator has switched the interface off. Ending the tunnel for that would stop the server for every client.
+| `write_packet` returns | Linux server | Windows plan | Reason for the exception |
+|---|---|---|---|
+| `WouldBlock` | Drop the packet and count it | Try again later | One loop serves all clients. Waiting for the device would delay all of them, and the protocols inside the tunnel resend what they need. |
+| An unknown error | Drop the packet and count it | End the tunnel | Writing fails while an administrator has switched the interface off. Ending the tunnel for that would stop the server for every client. |
 
 ---
 
@@ -992,7 +989,7 @@ On Linux, writing fails with an unknown error while an administrator has switche
 | 2026-12-30 | Maximum hold time and a larger replay window | Proposed | ADR-0048; amends ADR-0035; simulated evidence only |
 | 2026-12-30 | The receiver learns how long to wait for a slower path | Proposed | ADR-0049; amends ADR-0035 and ADR-0048; no wire change |
 | 2026-12-30 | A lasting queue lowers the speed estimate | Proposed | ADR-0050; amends ADR-0044 |
-| 2026-12-30 | Linux server without an asynchronous runtime | Proposed | ADR-0051; `nix` and `toml`; device rules need a decision |
+| 2026-12-30 | Linux server without an asynchronous runtime | Proposed | ADR-0051; `nix` and `toml`; device rules decided, with two Linux exceptions |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

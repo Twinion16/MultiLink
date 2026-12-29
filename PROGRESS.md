@@ -91,7 +91,7 @@ Known limits, not fixed:
 
 1. Decide ADR-0044 to ADR-0051. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
-3. One decision on the three open device rules in ADR-0051, so that Linux and Windows behave the same.
+3. Make one `PacketDevice` trait out of the two versions when M4 is connected to the engine. The device rules are decided in ADR-0051.
 4. Two-phone test, when the phones are available.
 
 ## Log
