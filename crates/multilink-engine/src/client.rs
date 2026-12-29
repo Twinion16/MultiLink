@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use multilink_proto::handshake::start_handshake;
 use multilink_proto::{
-    HandshakeInitiator, InitPayload, OuterFrame, PROTOCOL_VERSION_U16, PathSnapshot, ReorderStats,
-    SchedulerStats, SessionCloseReason, TransportStats, decode_outer_frame, encode_outer_frame,
-    random_bytes,
+    HandshakeInitiator, InitPayload, OuterFrame, PROTOCOL_VERSION_U16, PathSnapshot, RejectedReply,
+    ReorderStats, SchedulerStats, SessionCloseReason, TransportStats, decode_outer_frame,
+    encode_outer_frame, random_bytes,
 };
 
 use crate::config::{ClientConfig, ClientPathConfig};
@@ -87,16 +87,21 @@ pub struct ClientMetrics {
     pub handshake_failures: u64,
 }
 
+/// A login that waits for the server's reply.
+struct Login {
+    pending: Box<HandshakeInitiator>,
+    init: Vec<u8>,
+    attempts_sent: u32,
+    retry_delay_us: u64,
+    next_retry_at_us: u64,
+    reconnect_backoff_us: Option<u64>,
+    /// Why the last reply was ignored.
+    rejection: Option<String>,
+}
+
 enum ClientState {
     Idle,
-    Handshaking {
-        pending: Box<HandshakeInitiator>,
-        frame: OuterFrame,
-        attempts_sent: u32,
-        retry_delay_us: u64,
-        next_retry_at_us: u64,
-        reconnect_backoff_us: Option<u64>,
-    },
+    Handshaking(Login),
     Connected(Box<SessionCore>),
     Reconnecting {
         backoff_us: u64,
@@ -132,30 +137,24 @@ impl ClientEngine {
         if !matches!(self.state, ClientState::Idle) {
             return Ok(ClientOutput::default());
         }
-        let (pending, frame, datagram) = self.begin_handshake(now_us)?;
-        self.state = ClientState::Handshaking {
-            pending,
-            frame,
-            attempts_sent: 1,
-            retry_delay_us: self.config.handshake_retry_initial_us,
-            next_retry_at_us: now_us.saturating_add(self.config.handshake_retry_initial_us),
-            reconnect_backoff_us: None,
-        };
+        let login = self.begin_login(now_us, None)?;
         let mut output = ClientOutput::default();
         output.outbound.push(ClientOutbound {
             path_id: self.first_path(),
-            datagram,
+            datagram: login.init.clone(),
         });
+        self.state = ClientState::Handshaking(login);
         output
             .events
             .push(ClientEvent::HandshakeStarted { reconnect: false });
         Ok(output)
     }
 
-    fn begin_handshake(
+    fn begin_login(
         &self,
         now_us: u64,
-    ) -> Result<(Box<HandshakeInitiator>, OuterFrame, Vec<u8>), EngineError> {
+        reconnect_backoff_us: Option<u64>,
+    ) -> Result<Login, EngineError> {
         let nonce = random_bytes::<16>().map_err(|error| EngineError::Random(error.to_string()))?;
         let payload = InitPayload {
             timestamp_us: now_us,
@@ -165,9 +164,16 @@ impl ClientEngine {
             client_label: self.config.client_label.clone(),
         };
         let (hello, pending) = start_handshake(&self.config.initiator, &payload)?;
-        let frame = hello.frame;
-        let datagram = encode_outer_frame(&frame)?;
-        Ok((Box::new(pending), frame, datagram))
+        let retry_delay_us = self.config.handshake_retry_initial_us;
+        Ok(Login {
+            pending: Box::new(pending),
+            init: encode_outer_frame(&hello.frame)?,
+            attempts_sent: 1,
+            retry_delay_us,
+            next_retry_at_us: now_us.saturating_add(retry_delay_us),
+            reconnect_backoff_us,
+            rejection: None,
+        })
     }
 
     fn install_session(
@@ -257,48 +263,8 @@ impl ClientEngine {
             ClientState::Idle | ClientState::Reconnecting { .. } => {
                 self.state = state;
             }
-            ClientState::Handshaking {
-                pending,
-                frame,
-                attempts_sent,
-                retry_delay_us,
-                next_retry_at_us,
-                reconnect_backoff_us,
-            } => {
-                let handshake_response = match decode_outer_frame(datagram) {
-                    Ok(frame @ OuterFrame::HandshakeResp { .. }) => Some(frame),
-                    _ => None,
-                };
-                if let Some(response) = handshake_response {
-                    match pending.finish(&response, now_us) {
-                        Ok(established) => {
-                            let (core, install_output) =
-                                self.install_session(established, now_us)?;
-                            self.state = ClientState::Connected(Box::new(core));
-                            output = install_output;
-                        }
-                        Err(error) => {
-                            self.handshake_failures = self.handshake_failures.saturating_add(1);
-                            output.events.push(ClientEvent::HandshakeFailed {
-                                reason: error.to_string(),
-                            });
-                            self.schedule_reconnect_after_handshake_failure(
-                                now_us,
-                                reconnect_backoff_us,
-                                &mut output,
-                            );
-                        }
-                    }
-                } else {
-                    self.state = ClientState::Handshaking {
-                        pending,
-                        frame,
-                        attempts_sent,
-                        retry_delay_us,
-                        next_retry_at_us,
-                        reconnect_backoff_us,
-                    };
-                }
+            ClientState::Handshaking(login) => {
+                self.handle_login_reply(login, datagram, now_us, &mut output);
             }
             ClientState::Connected(mut core) => {
                 let result = core.handle_datagram(Arrival::Path(ingress_path), datagram, now_us);
@@ -324,12 +290,49 @@ impl ClientEngine {
         Ok(output)
     }
 
-    fn schedule_reconnect_after_handshake_failure(
+    fn handle_login_reply(
         &mut self,
+        mut login: Login,
+        datagram: &[u8],
+        now_us: u64,
+        output: &mut ClientOutput,
+    ) {
+        let Ok(response @ OuterFrame::HandshakeResp { .. }) = decode_outer_frame(datagram) else {
+            self.state = ClientState::Handshaking(login);
+            return;
+        };
+        let error = match login.pending.try_finish(&response, now_us) {
+            Ok(established) => match self.install_session(established, now_us) {
+                Ok((core, installed)) => {
+                    self.state = ClientState::Connected(Box::new(core));
+                    *output = installed;
+                    return;
+                }
+                Err(error) => error.to_string(),
+            },
+            Err(RejectedReply {
+                error,
+                pending: Some(pending),
+            }) => {
+                login.pending = pending;
+                login.rejection = Some(error.to_string());
+                self.state = ClientState::Handshaking(login);
+                return;
+            }
+            Err(rejected) => rejected.error.to_string(),
+        };
+        self.login_failed(error, now_us, login.reconnect_backoff_us, output);
+    }
+
+    fn login_failed(
+        &mut self,
+        reason: String,
         now_us: u64,
         reconnect_backoff_us: Option<u64>,
         output: &mut ClientOutput,
     ) {
+        self.handshake_failures = self.handshake_failures.saturating_add(1);
+        output.events.push(ClientEvent::HandshakeFailed { reason });
         if !self.config.reconnect_enabled {
             self.state = ClientState::Idle;
             return;
@@ -377,59 +380,35 @@ impl ClientEngine {
             ClientState::Idle => {
                 self.state = ClientState::Idle;
             }
-            ClientState::Handshaking {
-                pending,
-                frame,
-                attempts_sent,
-                retry_delay_us,
-                next_retry_at_us,
-                reconnect_backoff_us,
-            } => {
-                if now_us >= next_retry_at_us {
-                    if attempts_sent < self.config.handshake_max_attempts {
-                        let datagram = encode_outer_frame(&frame)?;
-                        let next_attempt = attempts_sent.saturating_add(1);
-                        let next_delay =
-                            retry_delay_us.saturating_mul(2).min(HANDSHAKE_RETRY_MAX_US);
-                        let next_retry = now_us.saturating_add(next_delay);
-                        // The first path may be the broken one.
-                        for path in self.open_paths() {
-                            output.outbound.push(ClientOutbound {
-                                path_id: path.path_id,
-                                datagram: datagram.clone(),
-                            });
-                        }
-                        output.events.push(ClientEvent::HandshakeRetry {
-                            attempt: next_attempt,
+            ClientState::Handshaking(mut login) => {
+                if now_us < login.next_retry_at_us {
+                    self.state = ClientState::Handshaking(login);
+                } else if login.attempts_sent < self.config.handshake_max_attempts {
+                    login.attempts_sent = login.attempts_sent.saturating_add(1);
+                    login.retry_delay_us = login
+                        .retry_delay_us
+                        .saturating_mul(2)
+                        .min(HANDSHAKE_RETRY_MAX_US);
+                    login.next_retry_at_us = now_us.saturating_add(login.retry_delay_us);
+                    // The first path may be the broken one.
+                    for path in self.open_paths() {
+                        output.outbound.push(ClientOutbound {
+                            path_id: path.path_id,
+                            datagram: login.init.clone(),
                         });
-                        self.state = ClientState::Handshaking {
-                            pending,
-                            frame,
-                            attempts_sent: next_attempt,
-                            retry_delay_us: next_delay,
-                            next_retry_at_us: next_retry,
-                            reconnect_backoff_us,
-                        };
-                    } else {
-                        self.handshake_failures = self.handshake_failures.saturating_add(1);
-                        output.events.push(ClientEvent::HandshakeFailed {
-                            reason: "handshake attempts exhausted".to_owned(),
-                        });
-                        self.schedule_reconnect_after_handshake_failure(
-                            now_us,
-                            reconnect_backoff_us,
-                            &mut output,
-                        );
                     }
+                    output.events.push(ClientEvent::HandshakeRetry {
+                        attempt: login.attempts_sent,
+                    });
+                    self.state = ClientState::Handshaking(login);
                 } else {
-                    self.state = ClientState::Handshaking {
-                        pending,
-                        frame,
-                        attempts_sent,
-                        retry_delay_us,
-                        next_retry_at_us,
-                        reconnect_backoff_us,
+                    let reason = match login.rejection {
+                        Some(rejection) => {
+                            format!("handshake attempts exhausted, reply rejected: {rejection}")
+                        }
+                        None => "handshake attempts exhausted".to_owned(),
                     };
+                    self.login_failed(reason, now_us, login.reconnect_backoff_us, &mut output);
                 }
             }
             ClientState::Connected(mut core) => {
@@ -453,25 +432,24 @@ impl ClientEngine {
                 next_attempt_at_us,
             } => {
                 if now_us >= next_attempt_at_us {
-                    let (pending, frame, datagram) = self.begin_handshake(now_us)?;
+                    let login = match self.begin_login(now_us, Some(backoff_us)) {
+                        Ok(login) => login,
+                        Err(error) => {
+                            let reason = error.to_string();
+                            self.login_failed(reason, now_us, Some(backoff_us), &mut output);
+                            return Ok(output);
+                        }
+                    };
                     self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
                     output.outbound.push(ClientOutbound {
                         path_id: self.first_path(),
-                        datagram,
+                        datagram: login.init.clone(),
                     });
                     output.events.push(ClientEvent::ReconnectAttempt);
                     output
                         .events
                         .push(ClientEvent::HandshakeStarted { reconnect: true });
-                    self.state = ClientState::Handshaking {
-                        pending,
-                        frame,
-                        attempts_sent: 1,
-                        retry_delay_us: self.config.handshake_retry_initial_us,
-                        next_retry_at_us: now_us
-                            .saturating_add(self.config.handshake_retry_initial_us),
-                        reconnect_backoff_us: Some(backoff_us),
-                    };
+                    self.state = ClientState::Handshaking(login);
                 } else {
                     self.state = ClientState::Reconnecting {
                         backoff_us,
@@ -550,7 +528,7 @@ impl ClientEngine {
     pub fn connection_state(&self) -> ConnectionState {
         match self.state {
             ClientState::Idle => ConnectionState::Idle,
-            ClientState::Handshaking { .. } => ConnectionState::Handshaking,
+            ClientState::Handshaking(_) => ConnectionState::Handshaking,
             ClientState::Connected(_) => ConnectionState::Connected,
             ClientState::Reconnecting { .. } => ConnectionState::Reconnecting,
         }
@@ -560,9 +538,7 @@ impl ClientEngine {
     pub fn next_timer_us(&self) -> Option<u64> {
         match &self.state {
             ClientState::Idle => None,
-            ClientState::Handshaking {
-                next_retry_at_us, ..
-            } => Some(*next_retry_at_us),
+            ClientState::Handshaking(login) => Some(login.next_retry_at_us),
             ClientState::Connected(core) => core.next_timer_us(),
             ClientState::Reconnecting {
                 next_attempt_at_us, ..
@@ -631,4 +607,67 @@ fn append_core_output(core_output: CoreOutput, output: &mut ClientOutput) {
     output
         .events
         .extend(core_output.events.into_iter().map(ClientEvent::Core));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{InnerAddressing, ServerConfig, ServerEngine};
+    use multilink_proto::{InitiatorConfig, Psk, ResponderConfig, generate_static_keypair};
+
+    const NOW: u64 = 1_000_000_000;
+
+    fn engines() -> (ClientEngine, ServerEngine) {
+        let client = generate_static_keypair().unwrap();
+        let server = generate_static_keypair().unwrap();
+        let psk = Psk::from_bytes([7; 32]);
+        let config = ClientConfig::new(
+            InitiatorConfig::new(&client, server.public, psk.clone()),
+            "client",
+            vec![ClientPathConfig::new(0, 1_000_000, 10_000)],
+        );
+        let responder = ResponderConfig::new(&server, vec![client.public], psk);
+        let server = ServerConfig::new(responder, InnerAddressing::Unchecked, "server");
+        (
+            ClientEngine::new(config).unwrap(),
+            ServerEngine::new(server).unwrap(),
+        )
+    }
+
+    #[test]
+    fn failing_to_build_a_login_is_retried() {
+        let (mut client, _) = engines();
+        client.state = ClientState::Reconnecting {
+            backoff_us: 1_000,
+            next_attempt_at_us: NOW,
+        };
+        let label = std::mem::replace(&mut client.config.client_label, "x".repeat(1_000));
+        let output = client.tick(NOW).unwrap();
+        assert!(matches!(
+            output.events[0],
+            ClientEvent::HandshakeFailed { .. }
+        ));
+        assert_eq!(client.connection_state(), ConnectionState::Reconnecting);
+
+        client.config.client_label = label;
+        client.tick(client.next_timer_us().unwrap()).unwrap();
+        assert_eq!(client.connection_state(), ConnectionState::Handshaking);
+    }
+
+    #[test]
+    fn failing_to_set_up_a_session_is_retried() {
+        let (mut client, mut server) = engines();
+        let init = client.start(NOW).unwrap().outbound.remove(0).datagram;
+        let source = std::net::SocketAddr::from(([10, 0, 0, 1], 1));
+        let reply = server.handle_datagram(source, &init, NOW).unwrap();
+        client.config.reorder.max_packets = 0;
+        let output = client
+            .handle_datagram(0, &reply.outbound[0].datagram, NOW)
+            .unwrap();
+        assert!(matches!(
+            output.events[0],
+            ClientEvent::HandshakeFailed { .. }
+        ));
+        assert_eq!(client.connection_state(), ConnectionState::Reconnecting);
+    }
 }

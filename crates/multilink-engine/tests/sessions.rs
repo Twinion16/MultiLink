@@ -6,7 +6,8 @@ use std::net::SocketAddr;
 
 use common::{Link, Net, SECOND, configs, path};
 use multilink_engine::{
-    ClientConfig, ClientEngine, ConnectionState, EngineError, ServerEngine, ServerEvent,
+    ClientConfig, ClientEngine, ClientEvent, ConnectionState, EngineError, ServerEngine,
+    ServerEvent,
 };
 use multilink_proto::{InitiatorConfig, Psk, generate_static_keypair};
 
@@ -211,4 +212,37 @@ fn oversized_packet_does_not_end_the_session() {
     let result = peer.engine.send_data(vec![0; 3_000], T0);
     assert!(matches!(result, Err(EngineError::PayloadTooLarge { .. })));
     assert_eq!(peer.engine.connection_state(), ConnectionState::Connected);
+}
+
+#[test]
+fn forged_login_reply_does_not_stop_the_login() {
+    let (client, server) = configs(vec![path(0, 10, 20)]);
+    let mut server = ServerEngine::new(server).unwrap();
+    let mut engine = ClientEngine::new(client).unwrap();
+    let init = engine.start(T0).unwrap().outbound.remove(0).datagram;
+    let reply = server.handle_datagram(addr(1), &init, T0).unwrap().outbound;
+    let reply = &reply[0].datagram;
+    let mut forged = reply.clone();
+    *forged.last_mut().unwrap() ^= 1;
+
+    let output = engine.handle_datagram(0, &forged, T0).unwrap();
+    assert!(output.events.is_empty(), "{:?}", output.events);
+    engine.handle_datagram(0, reply, T0).unwrap();
+    assert_eq!(engine.connection_state(), ConnectionState::Connected);
+}
+
+#[test]
+fn failed_login_names_the_rejected_reply() {
+    let (client, mut server) = configs(vec![path(0, 10, 20)]);
+    server.responder.psk = Psk::from_bytes([8; 32]);
+    let mut net = Net::new(client, server, vec![Link::new(0, 10)]);
+    let output = net.client.start(net.now).unwrap();
+    net.client_output(output);
+    net.run(10 * SECOND);
+    let reason = net.client_events.iter().find_map(|event| match event {
+        ClientEvent::HandshakeFailed { reason } => Some(reason.clone()),
+        _ => None,
+    });
+    let reason = reason.expect("the login fails");
+    assert!(reason.contains("reply rejected"), "{reason}");
 }

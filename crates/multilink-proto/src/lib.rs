@@ -24,7 +24,8 @@ pub use codec::{
 pub use error::{CodecError, HandshakeError, ReorderError, SchedulerError, TransportError};
 pub use handshake::{
     ClientHello, Established, HandshakeInitiator, HandshakeResponder, InitiatorConfig, KeyId,
-    PrivateKey, Psk, PublicKey, ResponderConfig, generate_static_keypair, key_id, random_bytes,
+    PrivateKey, Psk, PublicKey, RejectedReply, ResponderConfig, generate_static_keypair, key_id,
+    random_bytes,
 };
 pub use reorder::{
     DeliveredData, ReorderBuffer, ReorderConfig, ReorderStats, ReorderStep, SkipCause,
