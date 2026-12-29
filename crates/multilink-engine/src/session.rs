@@ -132,6 +132,7 @@ struct PathRuntime {
     feedback: PathFeedback,
     tx_path_seq: u64,
     last_ping_at_us: Option<u64>,
+    delayed_ping_at_us: Option<u64>,
     rx_datagrams: u64,
     rx_data_bytes: u64,
     rx_data_packets: u64,
@@ -152,6 +153,7 @@ impl Default for PathRuntime {
             feedback: PathFeedback::default(),
             tx_path_seq: 0,
             last_ping_at_us: None,
+            delayed_ping_at_us: None,
             rx_datagrams: 0,
             rx_data_bytes: 0,
             rx_data_packets: 0,
@@ -318,6 +320,7 @@ impl SessionCore {
             self.next_heartbeat_at_us = now_us.saturating_add(interval);
             self.heartbeat(now_us, &mut output)?;
         }
+        self.send_delayed_pings(now_us, &mut output)?;
         self.pump_scheduler(now_us, &mut output)?;
         self.sync_health_events(&mut output);
         Ok(output)
@@ -560,11 +563,10 @@ impl SessionCore {
             let Some(health) = self.scheduler.health(path_id) else {
                 continue;
             };
-            let has_pending = self
-                .paths
-                .get(&path_id)
-                .is_some_and(|runtime| runtime.feedback.pending_ping().is_some());
-            if has_pending {
+            let unanswered = self.paths.get(&path_id).is_some_and(|runtime| {
+                runtime.feedback.pending_ping().is_some() || runtime.delayed_ping_at_us.is_some()
+            });
+            if unanswered {
                 if let Some(runtime) = self.paths.get_mut(&path_id) {
                     runtime.feedback.on_heartbeat_miss();
                 }
@@ -581,9 +583,33 @@ impl SessionCore {
             } else {
                 false
             };
-            if !skip_dead_probe {
+            if health != HealthState::Suspect && health_after == HealthState::Suspect {
+                // Data stops on this path now. An immediate ping would join
+                // the queue that lost the previous ones, so let it drain.
+                let delay = self.settings.heartbeat_interval_us / 4;
+                if let Some(runtime) = self.paths.get_mut(&path_id) {
+                    runtime.delayed_ping_at_us = Some(now_us.saturating_add(delay));
+                }
+            } else if !skip_dead_probe {
                 self.send_ping(path_id, now_us, output)?;
             }
+        }
+        Ok(())
+    }
+
+    fn send_delayed_pings(
+        &mut self,
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        let due: Vec<u8> = self
+            .paths
+            .iter()
+            .filter(|(_, runtime)| runtime.delayed_ping_at_us.is_some_and(|at| now_us >= at))
+            .map(|(&id, _)| id)
+            .collect();
+        for path_id in due {
+            self.send_ping(path_id, now_us, output)?;
         }
         Ok(())
     }
@@ -622,6 +648,7 @@ impl SessionCore {
         let runtime = self.paths.entry(path_id).or_default();
         runtime.feedback.on_ping_sent(ping_id, now_us, path_id);
         runtime.last_ping_at_us = Some(now_us);
+        runtime.delayed_ping_at_us = None;
         output.outbound.push(outbound);
         Ok(())
     }
@@ -797,11 +824,12 @@ impl SessionCore {
     }
 
     pub(crate) fn next_timer_us(&self) -> Option<u64> {
-        let gap = self.reorder.gap_deadline_us();
-        Some(match gap {
-            Some(gap) => gap.min(self.next_heartbeat_at_us),
-            None => self.next_heartbeat_at_us,
-        })
+        self.paths
+            .values()
+            .filter_map(|runtime| runtime.delayed_ping_at_us)
+            .chain(self.reorder.gap_deadline_us())
+            .chain([self.next_heartbeat_at_us])
+            .min()
     }
 
     pub(crate) fn all_registered_paths_dead(&self) -> bool {
