@@ -26,12 +26,21 @@ fn refused_path_carries_no_data() {
 
 #[test]
 fn session_without_an_accepted_path_is_retried() {
-    let (mut client, server) = configs(vec![path(0, 10, 20)]);
-    client.paths[0].mtu = 1_500;
+    let (client, server) = configs(vec![path(0, 10, 20)]);
     let mut net = Net::new(client, server, vec![Link::new(0, 10)]);
-    net.connect();
+    let output = net.client.start(net.now).unwrap();
+    net.client_output(output);
+    while net.client.connection_state() != ConnectionState::Connected {
+        net.run(1_000);
+    }
+    // The answer to PATH_HELLO goes to an address that no longer exists.
+    net.links[0].port = 50_000;
+    net.links[0].up = false;
+    net.run(4 * SECOND);
+    net.links[0].up = true;
     net.run(5 * SECOND);
-    assert!(sessions_established(&net) >= 2);
+    assert_eq!(sessions_established(&net), 2);
+    assert_eq!(net.client.connection_state(), ConnectionState::Connected);
 }
 
 #[test]

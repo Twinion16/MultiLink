@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 
 use multilink_engine::{
     ClientConfig, ClientEngine, ClientEvent, ClientOutput, ClientPathConfig, ConnectionState,
-    ServerConfig, ServerEngine, ServerEvent, ServerOutput,
+    InnerAddressing, ServerConfig, ServerEngine, ServerEvent, ServerOutput,
 };
 use multilink_proto::{InitiatorConfig, Psk, ResponderConfig, generate_static_keypair};
 
@@ -25,6 +25,8 @@ pub struct Link {
     pub loss_ppm: u32,
     /// Datagrams offered to the link: client to server, server to client.
     pub offered: [u64; 2],
+    /// Largest datagram offered in each direction.
+    pub largest: [usize; 2],
     bps: u64,
     delay_us: u64,
     max_queue_us: u64,
@@ -38,6 +40,7 @@ impl Link {
             port: 0,
             loss_ppm: 0,
             offered: [0; 2],
+            largest: [0; 2],
             bps: mbps * 1_000_000,
             delay_us: delay_ms * 1_000,
             max_queue_us: 100_000,
@@ -99,6 +102,7 @@ pub fn configs(paths: Vec<ClientPathConfig>) -> (ClientConfig, ServerConfig) {
         ),
         ServerConfig::new(
             ResponderConfig::new(&server, vec![client.public], psk),
+            InnerAddressing::Unchecked,
             "server",
         ),
     )
@@ -136,6 +140,8 @@ impl Net {
         let port = self.links[index].port;
         let direction = usize::from(!to_server);
         self.links[index].offered[direction] += 1;
+        let largest = &mut self.links[index].largest[direction];
+        *largest = (*largest).max(datagram.len());
         if let Some(at) = self.links[index].arrival(direction, datagram.len(), self.now, random) {
             self.order += 1;
             self.in_flight.push(Reverse((

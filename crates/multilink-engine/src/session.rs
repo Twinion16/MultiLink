@@ -62,6 +62,8 @@ pub enum CoreEvent {
     RemoteError { code: ErrorCode, text: String },
     /// A peer closed a path.
     PathClose { path_id: u8 },
+    /// The largest allowed inner packet changed. The tunnel device must use it.
+    MtuChanged { mtu: u16 },
     /// Scheduler health transition.
     HealthChanged {
         path_id: u8,
@@ -168,9 +170,9 @@ struct PathRuntime {
     path_hellos_sent: u64,
     path_acks_received: u64,
     last_ack_status: Option<PathAckStatus>,
-    accepted_server_mtu: Option<u16>,
     observed_endpoint: Option<SocketAddr>,
-    peer_mtu: Option<u16>,
+    /// Largest inner packet both ends accept on this path.
+    mtu: Option<u16>,
     last_health: HealthState,
     /// DATA sequences that arrived on this path, including redundant copies.
     arrived: ReplayWindow,
@@ -221,9 +223,8 @@ impl Default for PathRuntime {
             path_hellos_sent: 0,
             path_acks_received: 0,
             last_ack_status: None,
-            accepted_server_mtu: None,
             observed_endpoint: None,
-            peer_mtu: None,
+            mtu: None,
             last_health: HealthState::Ready,
             arrived: ReplayWindow::new(),
             last_control_seq: None,
@@ -251,6 +252,9 @@ pub(crate) struct SessionCore {
     /// By when at least one path must have been registered.
     setup_deadline_us: u64,
     inflight: VecDeque<InflightEntry>,
+    /// MTU last reported by an event.
+    reported_mtu: u16,
+    oversized_drops: u64,
     #[cfg(test)]
     pub(crate) fail_tick: bool,
 }
@@ -265,6 +269,7 @@ impl SessionCore {
         let reorder = ReorderBuffer::new(settings.reorder)?;
         let transport = TransportSession::from_established(established);
         let setup_time = settings.heartbeat_interval_us.saturating_mul(3);
+        let reported_mtu = settings.accepted_mtu;
         Ok(Self {
             transport,
             scheduler,
@@ -275,6 +280,8 @@ impl SessionCore {
             next_heartbeat_at_us: now_us,
             setup_deadline_us: now_us.saturating_add(setup_time),
             inflight: VecDeque::new(),
+            reported_mtu,
+            oversized_drops: 0,
             #[cfg(test)]
             fail_tick: false,
         })
@@ -289,6 +296,34 @@ impl SessionCore {
             next_hello_at_us: Some(now_us),
             hello_delay_us: HELLO_RETRY_INITIAL_US,
         });
+    }
+
+    /// Largest inner packet that fits every path in use.
+    pub(crate) fn mtu(&self) -> u16 {
+        self.paths
+            .values()
+            .filter(|runtime| runtime.registered)
+            .filter_map(|runtime| runtime.mtu)
+            .fold(self.settings.accepted_mtu, u16::min)
+    }
+
+    pub(crate) fn oversized_drops(&self) -> u64 {
+        self.oversized_drops
+    }
+
+    /// Whether a packet fits a path. Queued packets may be older than the
+    /// current MTU.
+    fn fits(&self, path_id: u8, len: usize) -> bool {
+        self.paths
+            .get(&path_id)
+            .and_then(|runtime| runtime.mtu)
+            .is_none_or(|mtu| len <= usize::from(mtu))
+    }
+
+    /// Give back the scheduler's reservation for a packet that is not sent.
+    fn skip_oversized(&mut self, path_id: u8, len: usize) {
+        let _ = self.scheduler.release_in_flight(path_id, len as u64);
+        self.oversized_drops = self.oversized_drops.saturating_add(1);
     }
 
     pub(crate) fn session_id(&self) -> u64 {
@@ -317,6 +352,7 @@ impl SessionCore {
             .outbound
             .push(self.send_control(path_id, Body::PathClose, now_us)?);
         self.pump_scheduler(now_us, &mut output)?;
+        self.sync_events(&mut output);
         Ok(output)
     }
 
@@ -476,7 +512,7 @@ impl SessionCore {
             path_id: path.path_id,
             if_index: path.if_index,
             local_ip: path.local_ip,
-            mtu: path.mtu,
+            mtu: path.mtu.min(self.settings.accepted_mtu),
             label: path.label.clone(),
         });
         runtime.path_hellos_sent = runtime.path_hellos_sent.saturating_add(1);
@@ -490,6 +526,7 @@ impl SessionCore {
         &mut self,
         path_id: u8,
         status: PathAckStatus,
+        server_mtu: u16,
         now_us: u64,
         output: &mut CoreOutput,
     ) -> Result<(), EngineError> {
@@ -502,6 +539,7 @@ impl SessionCore {
         setup.next_hello_at_us = None;
         if status == PathAckStatus::Accepted {
             let path = &setup.config;
+            runtime.mtu = Some(path.mtu.min(server_mtu));
             let config = PathConfig::new(path_id, path.capacity_bps, path.base_rtt_us)
                 .with_backup(path.backup);
             if !runtime.registered {
@@ -547,7 +585,7 @@ impl SessionCore {
         self.send_due_hellos(now_us, &mut output)?;
         self.send_delayed_pings(now_us, &mut output)?;
         self.pump_scheduler(now_us, &mut output)?;
-        self.sync_health_events(&mut output);
+        self.sync_events(&mut output);
         Ok(output)
     }
 
@@ -556,11 +594,12 @@ impl SessionCore {
         payload: Vec<u8>,
         now_us: u64,
     ) -> Result<CoreOutput, EngineError> {
-        let max = usize::from(self.settings.accepted_mtu);
+        let max = usize::from(self.mtu());
         if payload.is_empty() {
             return Err(EngineError::Codec(CodecError::EmptyData));
         }
         if payload.len() > max {
+            self.oversized_drops = self.oversized_drops.saturating_add(1);
             return Err(EngineError::PayloadTooLarge {
                 len: payload.len(),
                 max,
@@ -576,7 +615,7 @@ impl SessionCore {
             }
         }
         self.pump_scheduler(now_us, &mut output)?;
-        self.sync_health_events(&mut output);
+        self.sync_events(&mut output);
         Ok(output)
     }
 
@@ -653,7 +692,6 @@ impl SessionCore {
                     let runtime = self.paths.entry(path_id).or_default();
                     runtime.path_acks_received = runtime.path_acks_received.saturating_add(1);
                     runtime.last_ack_status = Some(ack.status);
-                    runtime.accepted_server_mtu = Some(ack.server_mtu);
                     runtime.observed_endpoint = Some(SocketAddr::new(
                         ip_from_bytes(ack.observed_ip),
                         ack.observed_port,
@@ -665,7 +703,13 @@ impl SessionCore {
                         observed_ip: ack.observed_ip,
                         observed_port: ack.observed_port,
                     });
-                    self.apply_path_status(path_id, ack.status, now_us, &mut output)?;
+                    self.apply_path_status(
+                        path_id,
+                        ack.status,
+                        ack.server_mtu,
+                        now_us,
+                        &mut output,
+                    )?;
                 }
             }
             Body::Ping(ping) => {
@@ -740,7 +784,7 @@ impl SessionCore {
                 });
             }
         }
-        self.sync_health_events(&mut output);
+        self.sync_events(&mut output);
         Ok(output)
     }
 
@@ -775,7 +819,7 @@ impl SessionCore {
             let runtime = self.paths.entry(path_id).or_default();
             runtime.rx_datagrams = runtime.rx_datagrams.saturating_add(1);
             runtime.endpoint = Some(source);
-            runtime.peer_mtu = Some(hello.mtu);
+            runtime.mtu = Some(hello.mtu);
             runtime.last_ack_status = None;
             output.events.push(CoreEvent::PathRegistered {
                 path_id,
@@ -912,6 +956,10 @@ impl SessionCore {
         now_us: u64,
         output: &mut CoreOutput,
     ) -> Result<(), EngineError> {
+        if !self.fits(path_id, payload.len()) {
+            self.skip_oversized(path_id, payload.len());
+            return Ok(());
+        }
         let packet = InnerPacket::new(path_id, now_us, Body::Data(payload.to_vec()));
         let datagram = match self.transport.send(&packet) {
             Ok(datagram) => datagram,
@@ -964,6 +1012,12 @@ impl SessionCore {
         now_us: u64,
         output: &mut CoreOutput,
     ) -> Result<(), EngineError> {
+        let (path_ids, too_small): (Vec<u8>, Vec<u8>) = path_ids
+            .iter()
+            .partition(|&&path_id| self.fits(path_id, payload.len()));
+        for path_id in too_small {
+            self.skip_oversized(path_id, payload.len());
+        }
         let Some(&primary_path) = path_ids.first() else {
             return Ok(());
         };
@@ -971,7 +1025,7 @@ impl SessionCore {
         let datagram = match self.transport.send(&packet) {
             Ok(datagram) => datagram,
             Err(error) => {
-                for &path_id in path_ids {
+                for &path_id in &path_ids {
                     let _ = self
                         .scheduler
                         .release_in_flight(path_id, payload.len() as u64);
@@ -979,7 +1033,7 @@ impl SessionCore {
                 return Err(error.into());
             }
         };
-        for &path_id in path_ids {
+        for &path_id in &path_ids {
             let destination = if self.settings.role == SessionRole::Server {
                 self.paths
                     .get(&path_id)
@@ -1053,7 +1107,13 @@ impl SessionCore {
         Ok(())
     }
 
-    fn sync_health_events(&mut self, output: &mut CoreOutput) {
+    /// Report changes of the MTU and of path health.
+    fn sync_events(&mut self, output: &mut CoreOutput) {
+        let mtu = self.mtu();
+        if self.reported_mtu != mtu {
+            self.reported_mtu = mtu;
+            output.events.push(CoreEvent::MtuChanged { mtu });
+        }
         let ids: Vec<u8> = self.paths.keys().copied().collect();
         for path_id in ids {
             let Some(health) = self.scheduler.health(path_id) else {

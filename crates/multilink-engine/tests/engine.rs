@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use multilink_engine::{
     ClientConfig, ClientEngine, ClientEvent, ClientOutbound, ClientOutput, ConnectionState,
-    CoreEvent, ServerConfig, ServerEngine, ServerEvent, ServerOutput,
+    CoreEvent, InnerAddressing, ServerConfig, ServerEngine, ServerEvent, ServerOutput,
 };
 use multilink_proto::handshake::{StaticKeypair, accept_handshake};
 use multilink_proto::{
@@ -76,7 +76,7 @@ fn test_configs(path_count: u8) -> (ClientConfig, ServerConfig, KeyMaterial) {
     client.handshake_max_attempts = 3;
     client.reconnect_initial_backoff_us = 50_000;
     client.reconnect_max_backoff_us = 200_000;
-    let mut server_config = ServerConfig::new(responder, "test-server");
+    let mut server_config = ServerConfig::new(responder, InnerAddressing::Unchecked, "test-server");
     server_config.heartbeat_interval_us = 100_000;
     server_config.dead_probe_interval_us = 200_000;
     (client, server_config, keys)
@@ -543,7 +543,7 @@ fn malformed_unknown_session_and_rate_limit_are_rejected_safely() {
     let keys = key_material();
     let initiator = InitiatorConfig::new(&keys.client, keys.server.public, keys.psk.clone());
     let responder = ResponderConfig::new(&keys.server, vec![keys.client.public], keys.psk.clone());
-    let mut server_config = ServerConfig::new(responder, "rate-test");
+    let mut server_config = ServerConfig::new(responder, InnerAddressing::Unchecked, "rate-test");
     server_config.handshake_rate_per_ip_per_sec = 1;
     let mut rate_server = ServerEngine::new(server_config).expect("rate server");
 
@@ -650,8 +650,12 @@ fn session_limit_and_unknown_allowlist_fail_closed() {
     let mut stranger_client = ClientEngine::new(stranger_config).expect("stranger client");
     let start = stranger_client.start(0).unwrap();
     let responder = ResponderConfig::new(&keys.server, vec![keys.client.public], keys.psk.clone());
-    let mut allowlist_server =
-        ServerEngine::new(ServerConfig::new(responder, "allowlist-test")).expect("server");
+    let mut allowlist_server = ServerEngine::new(ServerConfig::new(
+        responder,
+        InnerAddressing::Unchecked,
+        "allowlist-test",
+    ))
+    .expect("server");
     let out = allowlist_server
         .handle_datagram(client_addr(0), &start.outbound[0].datagram, 0)
         .unwrap();
@@ -684,11 +688,11 @@ fn config_validation_rejects_invalid_settings() {
     missing_zero.paths = vec![test_path(0), test_path(0)];
     assert!(ClientEngine::new(missing_zero).is_err());
 
-    let mut bad_server = ServerConfig::new(responder.clone(), "server");
+    let mut bad_server = ServerConfig::new(responder.clone(), InnerAddressing::Unchecked, "server");
     bad_server.max_paths = MAX_PATHS + 1;
     assert!(ServerEngine::new(bad_server).is_err());
 
-    let mut bad_server = ServerConfig::new(responder, "server");
+    let mut bad_server = ServerConfig::new(responder, InnerAddressing::Unchecked, "server");
     bad_server.accepted_mtu = 500;
     assert!(ServerEngine::new(bad_server).is_err());
 

@@ -60,6 +60,10 @@ Status values:
 | 0041 | M3 portable session engine and real UDP loopback transport slice | Accepted |
 | 0042 | Resolved v1 protocol/requirement decisions (overhead, failover, reorder, redundant, deferrals) | Accepted |
 | 0043 | Independent Noise cipher-suite vector verification and residual interop gap | Accepted |
+| 0044 | Path speed estimate separate from delivery rate | Proposed |
+| 0045 | Validate a new path address before using it | Proposed |
+| 0046 | One session per client key | Proposed |
+| 0047 | Fixed inner addresses and one MTU for all paths | Proposed |
 
 ---
 
@@ -836,6 +840,26 @@ Status values:
 
 ---
 
+## ADR-0047 — Fixed inner addresses and one MTU for all paths
+
+**Status:** Proposed (2026-12-30)
+**Context:** The server delivered every decrypted payload to the tunnel, whatever its source address, so one client could use another client's or the server's address. Nothing told the server which client should receive a reply. Path MTUs were exchanged but not used: packets of 1,400 bytes were sent on a path that had announced 600. A server with an MTU below the client's refused every path.
+**Decision:**
+- The server configuration gives each allowlisted client key one inner IPv4 address. Addresses must be unique and usable. A client without an address is a configuration error.
+- The server delivers only complete IPv4 packets whose source is the sending client's address. Others are dropped and counted.
+- Replies are routed by destination address to the owner's current session. The route moves with the client's login and ends with its session.
+- `InnerAddressing::Unchecked` switches this off for tests with opaque payloads. It must not be used with a tunnel device.
+- The largest inner packet is the smallest MTU of all accepted paths, on both ends. `MtuChanged` tells the platform code to update the tunnel device. A large packet that was already queued when a smaller path joined is never sent on that path.
+- The client announces at most the server's MTU for each path.
+**Consequences:**
+- The wire format does not change. The client is not told its address, so both configurations must agree. A mismatch drops all of the client's packets and shows in `invalid_source_drops`.
+- One path with a small MTU reduces the packet size on all paths, which costs some efficiency.
+- Queued packets that no longer fit may be lost when a small path joins. Inner TCP recovers.
+- Traffic between two clients is not blocked here. The Linux forwarding rules must decide that (M4).
+**Alternatives:** Send the address during the handshake (deferred; changes the wire format), choose only paths that fit each packet (deferred; large packets would never use the small path, so one flow would see uneven bandwidth).
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -868,6 +892,7 @@ Status values:
 | 2026-12-29 | Path speed estimate separate from delivery rate | Proposed | ADR-0044; amends ADR-0034; simulated evidence only |
 | 2026-12-30 | Validate a new path address before using it | Proposed | ADR-0045; protocol change, not implemented |
 | 2026-12-30 | One session per client key | Proposed | ADR-0046; replayed or repeated logins cannot use up sessions |
+| 2026-12-30 | Fixed inner addresses and one MTU for all paths | Proposed | ADR-0047; no wire change; client and server configuration must agree |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

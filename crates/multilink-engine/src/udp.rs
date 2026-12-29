@@ -282,6 +282,17 @@ impl UdpServer {
         Ok(poll)
     }
 
+    /// Send an inner IPv4 packet to the client that owns its destination.
+    pub fn route_packet(&mut self, packet: Vec<u8>, now_us: u64) -> io::Result<ServerUdpPoll> {
+        let mut poll = ServerUdpPoll::default();
+        let out = self
+            .engine
+            .route_packet(packet, now_us)
+            .map_err(engine_io)?;
+        self.send_output(out, &mut poll)?;
+        Ok(poll)
+    }
+
     fn drain_incoming(&mut self, now_us: u64, poll: &mut ServerUdpPoll) -> io::Result<()> {
         let mut buffer = vec![0u8; RECV_BUF_LEN];
         for _ in 0..MAX_DATAGRAMS_PER_POLL {
