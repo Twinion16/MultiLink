@@ -33,7 +33,7 @@ This document specifies the intended v1 protocol. It is deliberately conservativ
 
 - Transport: UDP.
 - Default server port: **51820**.
-- One server UDP socket is sufficient for v1. The server identifies a path by `(source IP, source port, session_id, path_id)`.
+- One server UDP socket is sufficient for v1. The server identifies a path by `(session_id, path_id)`. The source address is learned from `PATH_HELLO` and may change (§6.1).
 - The client uses one UDP socket per path, bound to the path's local interface.
 - No TCP fallback. TCP-over-TCP is explicitly avoided.
 

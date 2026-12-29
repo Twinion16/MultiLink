@@ -26,10 +26,10 @@ A milestone is complete only when its exit criteria are met and the evidence is 
 | **M0** | — | Research, architecture, docs, environment verification | 2–3 d | **G0** | **Approved 2026-11-24** |
 | **M1** | - | Discovery CLI and environment characterization | 6–10 d | G1 complete; G2 complete | Implementation verified; two-phone field characterization pending |
 | **M2** | — | Protocol core and deterministic simulation | 12–18 d | — | Implementation and simulation verified; M2 review open (fuzz-smoke/zeroization/property gaps) |
-| **M3** | v0.1 | Local Linux server integration | 8–12 d | — | Not started |
+| **M3** | v0.1 | Local Linux server integration | 8–12 d | — | In progress: portable engine and UDP loopback merged; Linux server not started |
 | **M4** | v0.2-alpha | Wintun, routes, DNS, Windows service | 10–16 d | G3 | Not started |
 | **M5** | v0.2 | VPS and two-phone field validation | 6–10 d | G4 | Not started |
-| **M6** | v0.9 | Desktop application | 8–14 d | — | Not started |
+| **M6** | v0.9 | Desktop application | 8–14 d | — | In progress: UI merged; not connected to the engine |
 | **M7** | v1.0 | Hardening, installer, release | 8–12 d | **G5** | Not started |
 
 Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 15–20% contingency and post-release hardening.
