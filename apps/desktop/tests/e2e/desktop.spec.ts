@@ -1,0 +1,359 @@
+import { expect, test } from "@playwright/test";
+import { buildMockTauriInitScript } from "./support/mock-tauri";
+
+test.describe("MultiLink Desktop UI", () => {
+  test("displays prominent DEMO DATA banner and overview metrics", async ({ page }) => {
+    await page.goto("/");
+
+    const banner = page.getByRole("region", { name: "Backend data source status" });
+    await expect(banner).toContainText("DEMO DATA");
+
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+    await expect(page.getByTestId("combined-download-speed")).not.toHaveText("—");
+    await expect(page.getByTestId("combined-upload-speed")).not.toHaveText("—");
+    await expect(page.getByTestId("active-network-count")).toHaveText("3");
+  });
+
+  test("enforces connect dry-run confirmation dialog and honest disconnect state", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "Disconnect" }).click();
+    await expect(page.getByText("Tunnel disconnected:")).toBeVisible();
+    await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
+    await expect(page.getByTestId("combined-upload-speed")).toHaveText("—");
+    await expect(page.getByTestId("active-network-count")).toHaveText("0");
+
+    // Disconnected analytics never plot fabricated zero lines.
+    await page.getByRole("button", { name: "Analytics" }).click();
+    await expect(page.getByTestId("aggregate-chart-empty")).toBeVisible();
+    await page.getByRole("button", { name: "Overview" }).click();
+
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Confirm Multi-WAN Tunnel Connection");
+    await expect(dialog).toContainText("Planned Actions");
+
+    await dialog.getByRole("button", { name: "Confirm & Start" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("button", { name: "Disconnect" })).toBeVisible();
+    await expect(page.getByTestId("active-network-count")).toHaveText("3");
+  });
+
+  test("navigates across all 5 screens and verifies interactive controls", async ({ page }) => {
+    await page.goto("/");
+
+    // Connections screen
+    await page.getByRole("button", { name: "Connections" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Connections" })).toBeVisible();
+    await expect(page.getByTestId("connection-card-10")).toContainText("WiFi");
+    await expect(page.getByTestId("connection-card-22")).toContainText("USB Tether A");
+    await expect(page.getByTestId("connection-card-25")).toContainText("USB Tether B");
+    await expect(page.getByTestId("connection-card-12")).toContainText("Ethernet");
+
+    // Filter USB Tether
+    await page.getByRole("button", { name: "USB Tether" }).click();
+    await expect(page.getByTestId("connection-card-22")).toBeVisible();
+    await expect(page.getByTestId("connection-card-10")).toBeHidden();
+
+    // Switch scenario to duplicate subnet warning
+    await page.getByLabel("Demo scenario").selectOption("duplicate-subnet");
+    await expect(page.getByRole("alert")).toContainText("192.168.42.0/24");
+
+    // Restore 4-path scenario and show all
+    await page.getByLabel("Demo scenario").selectOption("multi-wan-4path");
+    await page.getByRole("button", { name: "All" }).click();
+
+    // Manual class override on WiFi card
+    const wifiCard = page.getByTestId("connection-card-10");
+    await wifiCard.getByRole("button", { name: "Class" }).click();
+    await wifiCard.getByLabel("Override class for WiFi").selectOption("ethernet");
+    await wifiCard.getByRole("button", { name: "Apply" }).click();
+    await expect(wifiCard).toContainText("Ethernet");
+
+    // Analytics screen
+    await page.getByRole("button", { name: "Analytics" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Analytics" })).toBeVisible();
+    await expect(page.getByRole("slider", { name: /Aggregate download and upload/ })).toBeVisible();
+    await page.getByRole("tab", { name: "5m", exact: true }).click();
+    await expect(page.getByText("Window: 5m")).toBeVisible();
+
+    // Settings screen
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Provision PSK via Service/ })).toBeDisabled();
+
+    const mtuInput = page.getByLabel("Inner MTU (576–1400 B)");
+    await mtuInput.fill("400");
+    await page.getByRole("button", { name: "Save Changes" }).click();
+    await expect(page.getByRole("alert")).toContainText("576 and 1400");
+
+    await mtuInput.fill("1360");
+    await page.getByRole("button", { name: "Save Changes" }).click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+    // Diagnostics screen
+    await page.getByRole("button", { name: "Diagnostics" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Diagnostics" })).toBeVisible();
+    await expect(page.getByText("Backend Health & Doctor Checks")).toBeVisible();
+    await expect(page.getByText("Backend Capability & Security Posture")).toBeVisible();
+    await expect(page.getByText("Partial (ADR-0040)")).toBeVisible();
+
+    await page.getByRole("button", { name: "Export Redacted Bundle" }).click();
+    const diagDialog = page.getByRole("dialog");
+    await expect(diagDialog).toContainText("Redacted Diagnostic Bundle Preview");
+    await expect(diagDialog).toContainText("psk_material");
+    await diagDialog.getByRole("button", { name: "Close dialog" }).click();
+  });
+
+  test("honestly disables live controls across Overview, Connections, and Settings when Tauri IPC backend is unavailable", async ({ page }) => {
+    await page.goto("/");
+
+    await page.getByLabel("Backend data adapter").selectOption("tauri-ipc");
+    const banner = page.getByRole("region", { name: "Backend data source status" });
+    await expect(banner).toContainText("BACKEND UNAVAILABLE");
+
+    await expect(page.getByRole("button", { name: "Connect Unavailable" })).toBeDisabled();
+    await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
+    await expect(page.getByTestId("active-network-count")).toHaveText("0");
+    await expect(page.getByRole("button", { name: "Recheck Backend" })).toBeVisible();
+
+    // Connections renders unavailable panel with discovery disabled.
+    await page.getByRole("button", { name: "Connections" }).click();
+    await expect(page.getByText("Interface discovery unavailable")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh Discovery" })).toBeDisabled();
+
+    // Settings refuses to synthesize demo defaults when ml_get_settings fails.
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("Backend settings unavailable")).toBeVisible();
+    await expect(page.getByText(/BACKEND_NOT_CONNECTED/)).toBeVisible();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Recheck Backend" })).toBeVisible();
+  });
+
+  test("drives evidence_source banner, Tauri event streams, null chart gaps, retry, and cleanup under mocked Tauri runtime", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {});
+    await page.goto("/");
+
+    // CM-004: Tauri IPC mode with evidence_source="local" never displays BACKEND UNAVAILABLE or DEMO DATA.
+    const banner = page.getByRole("region", { name: "Backend data source status" });
+    await expect(banner).toContainText("LOCAL (SHARED UPLINK)");
+    await expect(banner).not.toContainText("DEMO DATA");
+    await expect(banner).not.toContainText("BACKEND UNAVAILABLE");
+
+    // Verify safe u64 hex session_id preserved intact (> Number.MAX_SAFE_INTEGER).
+    await expect(page.getByText("fffffffffffffffe", { exact: true })).toBeVisible();
+
+    // CM-002: Emit live lifecycle transition & redacted log over Tauri IPC.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __emitTauriEvent: (event: string, payload: unknown) => void;
+      };
+      w.__emitTauriEvent("multilink://lifecycle", {
+        lifecycle: "degraded",
+        reason: "Simulated high jitter on USB Local",
+        timestamp_utc: "2026-12-29T14:21:00.000Z",
+      });
+      w.__emitTauriEvent("multilink://log", {
+        id: "evt-pushed-error-1",
+        timestamp_utc: "2026-12-29T14:21:02.000Z",
+        severity: "error",
+        component: "handshake",
+        message: "Live pushed error event for Diagnostics verification",
+        redacted: true,
+      });
+    });
+
+    await expect(page.locator("header")).toContainText("Degraded");
+    await expect(page.getByText("Live pushed error event for Diagnostics verification")).toBeVisible();
+
+    // CM-007 & CM-012: Analytics splits polylines across null gaps and preserves 5m window across screen refresh.
+    await page.getByRole("button", { name: "Analytics" }).click();
+    await page.getByRole("tab", { name: "5m", exact: true }).click();
+    await expect(page.getByText("Window: 5m")).toBeVisible();
+
+    const aggSvg = page.getByRole("slider", { name: "Aggregate download and upload bandwidth history" });
+    // Before and after the -30s null sample, download and upload split into multiple polylines.
+    await expect(aggSvg.locator("polyline")).toHaveCount(4);
+
+    // Retryable error flow on Connections Refresh Discovery + window state preserved.
+    await page.getByRole("button", { name: "Connections" }).click();
+    await page.getByRole("button", { name: "Refresh Discovery" }).click();
+    const alertBanner = page.getByRole("alert");
+    await expect(alertBanner).toContainText("[DISCOVERY_FAILED]");
+    await alertBanner.getByRole("button", { name: "Retry" }).click();
+    await expect(page.getByRole("alert")).toBeHidden();
+
+    // Window preference should still be 5m after returning to Analytics.
+    await page.getByRole("button", { name: "Analytics" }).click();
+    await expect(page.getByText("Window: 5m")).toBeVisible();
+
+    // Security posture reflects capabilities dynamically on Diagnostics.
+    await page.getByRole("button", { name: "Diagnostics" }).click();
+    await expect(page.getByText("v0.3.0-local")).toBeVisible();
+    await expect(page.getByText("Live pushed error event for Diagnostics verification")).toBeVisible();
+
+    // Disconnecting via lifecycle event transitions Overview metrics cleanly to "—".
+    await page.getByRole("button", { name: "Overview" }).click();
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __emitTauriEvent: (event: string, payload: unknown) => void;
+      };
+      w.__emitTauriEvent("multilink://lifecycle", {
+        lifecycle: "disconnected",
+        reason: "Disconnected cleanly",
+        timestamp_utc: "2026-12-29T14:22:00.000Z",
+      });
+    });
+    await expect(page.getByText("Tunnel disconnected:")).toBeVisible();
+    await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
+    await expect(page.getByTestId("combined-upload-speed")).toHaveText("—");
+    await expect(page.getByTestId("active-network-count")).toHaveText("0");
+
+    // Switching adapter unsubscribes all 3 Tauri event listeners cleanly with zero leaks.
+    await page.getByLabel("Backend data adapter").selectOption("demo");
+    await expect(banner).toContainText("DEMO DATA");
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __getTauriCleanupBalance: () => { balanced: boolean };
+              }
+            ).__getTauriCleanupBalance().balanced,
+        ),
+      )
+      .toBe(true);
+  });
+
+  test("locks mutating controls on Connections and Settings for read-only backend and shows failed settings honestly", async ({
+    page,
+  }) => {
+    // 1) Read-only backend (tunnel_control=false, settings loaded)
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: false,
+      failSettings: false,
+    });
+    await page.goto("/");
+
+    // Packaged Tauri defaults directly to Tauri IPC, never Demo.
+    await expect(page.getByLabel("Backend data adapter")).toHaveValue("tauri-ipc");
+    await expect(page.getByRole("button", { name: "Connect Unavailable" })).toBeDisabled();
+
+    // Connections disables path bonding switches/priorities under read-only capabilities.
+    await page.getByRole("button", { name: "Connections" }).click();
+    await expect(page.getByText("Read-only paths:")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Include WiFi Local in bonding" })).toBeDisabled();
+    await expect(page.getByLabel("Priority for WiFi Local")).toBeDisabled();
+
+    // Settings disables form fields & Save Changes when backend cannot write.
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("Read-only configuration:")).toBeVisible();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toBeDisabled();
+    await expect(page.getByLabel("Scheduling Policy")).toBeDisabled();
+    await expect(page.getByLabel("Priority rank for WiFi Local")).toBeDisabled();
+    await expect(page.getByLabel("Data cap GB for WiFi Local")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+    await expect(page.getByText("Saved", { exact: true })).toHaveCount(0);
+  });
+
+  test("shows failed ml_get_settings error and failed snapshot as unavailable inside mocked Tauri runtime", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: false,
+      failSettings: true,
+      failSnapshot: true,
+    });
+    await page.goto("/");
+
+    await expect(page.getByLabel("Backend data adapter")).toHaveValue("tauri-ipc");
+    const banner = page.getByRole("region", { name: "Backend data source status" });
+    await expect(banner).toContainText("BACKEND UNAVAILABLE");
+    await expect(banner).not.toContainText("DEMO DATA");
+
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("Backend settings unavailable")).toBeVisible();
+    await expect(page.getByText(/CONFIG_ERROR/)).toBeVisible();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toHaveCount(0);
+  });
+
+  test("supports dark/light theme switching, visible keyboard focus rings, and accessible narrow sidebar tooltips", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 720, height: 660 });
+    await page.goto("/");
+
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await page.getByRole("button", { name: /Switch to light theme/ }).click();
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
+
+    // Icon-only sidebar buttons (< 768px) retain explicit accessible names, omit native title fallback, and render Radix tooltips on keyboard Tab focus.
+    const overviewBtn = page.getByRole("button", { name: "Overview" });
+    const connectionsBtn = page.getByRole("button", { name: "Connections" });
+    await expect(connectionsBtn).not.toHaveAttribute("title", /.+/);
+    await overviewBtn.focus();
+    await page.keyboard.press("Tab");
+    await expect(connectionsBtn).toBeFocused();
+    await expect(page.getByRole("tooltip")).toContainText("Connections");
+
+    await page.keyboard.press("Enter");
+    await expect(connectionsBtn).toHaveAttribute("aria-current", "page");
+
+    // Tabbing into search Input must produce a visible non-none focus-visible outline.
+    const searchInput = page.getByPlaceholder("Search interface or IP...");
+    await searchInput.focus();
+    // Simulate real keyboard Tab progression to activate browser :focus-visible matching.
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(searchInput).toBeFocused();
+    const focusStyles = await searchInput.evaluate((el) => {
+      const cs = window.getComputedStyle(el);
+      return {
+        outlineStyle: cs.outlineStyle,
+        outlineWidth: cs.outlineWidth,
+      };
+    });
+    expect(focusStyles.outlineStyle).not.toBe("none");
+    expect(parseFloat(focusStyles.outlineWidth)).toBeGreaterThanOrEqual(2);
+  });
+
+  test("renders single-path, handshaking/connecting, and empty-adapter states cleanly across screens", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // 1) Single-path scenario highlights zero bonding gain and navigates cleanly.
+    await page.getByLabel("Demo scenario").selectOption("single-wan");
+    await expect(page.getByText("Single active network path (no multi-WAN bonding gain)")).toBeVisible();
+    await expect(page.getByTestId("active-network-count")).toHaveText("1");
+    await page.getByRole("button", { name: "Manage Paths" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Connections" })).toBeVisible();
+    await expect(page.getByText("Single WAN path active — add another uplink to bond bandwidth")).toBeVisible();
+
+    // 2) Connecting / handshaking scenario shows transitioning feedback & null speeds without fake Mbps.
+    await page.getByRole("button", { name: "Overview" }).click();
+    await page.getByLabel("Demo scenario").selectOption("connecting-handshake");
+    await expect(page.getByText("Establishing Noise IKpsk2 session...")).toBeVisible();
+    await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
+    await expect(page.getByRole("button", { name: "Cancel Connect" })).toBeVisible();
+
+    // 3) Empty-adapters scenario renders clean empty guidance across Overview, Analytics, and Settings.
+    await page.getByLabel("Demo scenario").selectOption("empty-adapters");
+    await expect(page.getByText("No eligible WAN interfaces available")).toBeVisible();
+
+    await page.getByRole("button", { name: "Analytics" }).click();
+    await expect(page.getByText(/No eligible WAN adapters discovered in this snapshot/)).toBeVisible();
+    await expect(page.getByText(/Reorder buffer counters remain unmeasured/)).toBeVisible();
+
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("No configurable WAN interfaces discovered in current snapshot.")).toBeVisible();
+    await page.getByRole("button", { name: "Inspect Interfaces" }).click();
+    await expect(page.getByText("No eligible WAN adapters discovered")).toBeVisible();
+  });
+});

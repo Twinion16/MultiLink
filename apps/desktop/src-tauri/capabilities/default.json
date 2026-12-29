@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window may listen for backend events and call the ml_* commands, nothing else",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-ml-get-capabilities",
+    "allow-ml-get-snapshot",
+    "allow-ml-discover-adapters",
+    "allow-ml-run-doctor",
+    "allow-ml-run-probes",
+    "allow-ml-plan-connect",
+    "allow-ml-connect",
+    "allow-ml-disconnect",
+    "allow-ml-get-settings",
+    "allow-ml-update-settings",
+    "allow-ml-set-path-preference",
+    "allow-ml-export-diagnostics-preview"
+  ]
+}

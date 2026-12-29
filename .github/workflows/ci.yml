@@ -44,3 +44,82 @@ jobs:
           tool: cargo-deny
       - name: Audit dependencies with cargo-deny
         run: cargo deny check
+
+  desktop-ui:
+    name: Desktop UI typecheck, unit, build, Playwright
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm run test
+      - name: Production build
+        run: npm run build
+      - name: Install Playwright browser
+        run: npx playwright install chromium
+      - name: Playwright end-to-end tests
+        run: npm run test:e2e
+      - name: Smoke test the built bundle under the Tauri CSP
+        run: npm run test:smoke
+
+  desktop-host:
+    name: Desktop Tauri host fmt, clippy, test, smoke
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Check formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - name: Build the desktop executable for the smoke test
+        run: npm run build:host -- -- --locked
+      - name: Run Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Run host tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Smoke test the built executable
+        run: npm run test:host
+
+  desktop-dependency-policy:
+    name: Desktop license and dependency policy
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+      - name: Check Tauri dependency licenses and notices
+        shell: pwsh
+        run: ./apps/desktop/scripts/check-licenses.ps1
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Audit Tauri dependencies with cargo-deny
+        working-directory: apps/desktop/src-tauri
+        run: cargo deny --locked check
