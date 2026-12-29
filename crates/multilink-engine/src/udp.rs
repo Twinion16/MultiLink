@@ -109,6 +109,14 @@ impl UdpClient {
         Self::from_sockets(engine, server_addr, sockets)
     }
 
+    /// The socket of every path, for waiting until a datagram arrives.
+    /// Only `poll` may read from them.
+    pub fn sockets(&self) -> impl Iterator<Item = (u8, &UdpSocket)> {
+        self.sockets
+            .iter()
+            .map(|(&path_id, socket)| (path_id, socket))
+    }
+
     /// Local bound address per path.
     pub fn local_addrs(&self) -> BTreeMap<u8, SocketAddr> {
         self.sockets
@@ -242,6 +250,11 @@ impl UdpClient {
     /// Current connection state.
     pub fn connection_state(&self) -> ConnectionState {
         self.engine.connection_state()
+    }
+
+    /// Largest inner packet that fits every path in use, while connected.
+    pub fn mtu(&self) -> Option<u16> {
+        self.engine.mtu()
     }
 
     /// Next client timer deadline in microseconds, if any.
