@@ -647,6 +647,23 @@ impl PathScheduler {
         Ok(path.health)
     }
 
+    /// Stop scheduling a path whose local socket failed. Heartbeats decide
+    /// about recovery, as after missed heartbeats.
+    pub fn mark_suspect(&mut self, path_id: u8, now_us: u64) -> Result<(), SchedulerError> {
+        let cfg = self.config.clone();
+        let path = self
+            .paths
+            .get_mut(&path_id)
+            .ok_or(SchedulerError::UnknownPath(path_id))?;
+        if path.health.is_schedulable() {
+            path.health = HealthState::Suspect;
+            path.heartbeat_misses = path.heartbeat_misses.max(2);
+            path.heartbeat_successes = 0;
+            after_health_change(&cfg, path, now_us);
+        }
+        Ok(())
+    }
+
     /// Record a successful heartbeat for a path. Two consecutive successes
     /// recover a Suspect or Dead path to Ready (subject to the degradation
     /// overlay).

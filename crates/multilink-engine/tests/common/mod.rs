@@ -79,6 +79,8 @@ pub struct Net {
     pub now: u64,
     pub server_rx: Vec<(u64, usize)>,
     pub client_rx: Vec<(u64, usize)>,
+    /// Time from sending to delivery of every upload packet.
+    pub upload_delay: Vec<u64>,
     pub client_events: Vec<ClientEvent>,
     pub server_events: Vec<ServerEvent>,
     in_flight: BinaryHeap<InFlight>,
@@ -120,6 +122,7 @@ impl Net {
             now: START_US,
             server_rx: Vec::new(),
             client_rx: Vec::new(),
+            upload_delay: Vec::new(),
             client_events: Vec::new(),
             server_events: Vec::new(),
             in_flight: BinaryHeap::new(),
@@ -168,6 +171,10 @@ impl Net {
     pub fn server_output(&mut self, output: ServerOutput) {
         for data in output.delivered {
             self.server_rx.push((self.now, data.payload.len()));
+            if let Some(sent) = data.payload.first_chunk() {
+                self.upload_delay
+                    .push(self.now.saturating_sub(u64::from_be_bytes(*sent)));
+            }
         }
         self.server_events.extend(output.events);
         for outbound in output.outbound {
@@ -176,6 +183,13 @@ impl Net {
                 self.transmit(false, index, outbound.datagram);
             }
         }
+    }
+
+    /// A packet that carries its sending time.
+    fn stamped(&self, len: usize) -> Vec<u8> {
+        let mut packet = vec![0; len.max(8)];
+        packet[..8].copy_from_slice(&self.now.to_be_bytes());
+        packet
     }
 
     fn step(&mut self) {
@@ -236,7 +250,7 @@ impl Net {
                 next += gap;
                 if upload {
                     // Data offered while disconnected is lost, as on a real tunnel.
-                    if let Ok(output) = self.client.send_data(vec![0; len], self.now) {
+                    if let Ok(output) = self.client.send_data(self.stamped(len), self.now) {
                         self.client_output(output);
                     }
                 } else {

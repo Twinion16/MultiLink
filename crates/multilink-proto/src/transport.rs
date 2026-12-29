@@ -533,11 +533,12 @@ mod tests {
     fn too_old_sequence_is_rejected_without_decrypting() {
         let (mut client, mut server) = established_pair();
         let old = client.send(&data_packet(0, 0)).unwrap();
-        for _ in 1..=1024 {
+        let width = crate::REPLAY_WINDOW_BITS as u64;
+        for _ in 1..=width {
             let _ = client.send(&data_packet(0, 0)).unwrap();
         }
         let newest = client.send(&data_packet(0, 9)).unwrap();
-        assert_eq!(server.receive(&newest).unwrap().seq, 1025);
+        assert_eq!(server.receive(&newest).unwrap().seq, width + 1);
         assert_eq!(
             server.receive(&old).unwrap_err(),
             TransportError::ReplayTooOld(0)
