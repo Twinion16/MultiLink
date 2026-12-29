@@ -1,6 +1,6 @@
 ---
 name: linux-tunnel-server
-description: Linux TUN/NAT aggregation server design, WSL2 Kali constraints and M3 server tasks. Use when implementing or testing the server, TUN/NAT/nftables scripts, Linux networking, or local integration harnesses.
+description: Linux TUN/NAT aggregation server design, WSL2 constraints and server code. Use when implementing or testing the server, TUN/NAT/nftables scripts, Linux networking, or local integration harnesses.
 ---
 
 # Linux Tunnel Server (MultiLink)
@@ -9,8 +9,8 @@ Use for M3 server work, Linux networking scripts, WSL2/Kali testing and future V
 
 ## Environment constraints (verified)
 
-- Windows host: WSL2 2.7.10.0, kernel 6.18.33.2-2. Distros `docker-desktop` and `kali-linux` are **stopped**; Kali has **no Rust toolchain** installed. TUN/TAP capability was verified previously (`/dev/net/tun` works, transient `mltest0` created/deleted).
-- Do **not** start WSL2/Docker, install packages (Rust, gcc, nftables, etc.), or change WSL config until an exact plan is prepared and approved (see `AGENTS.md` §6). Continue platform-independent backend work while awaiting approval.
+- The WSL2 distro `multilink-dev` (Debian 13, on drive E:) has the build and network tools and Rust 1.100.0. `/tmp` is emptied whenever WSL stops. Leave `docker-desktop` alone.
+- Installing more packages, changing the WSL configuration or creating another distro needs an approved plan (see `AGENTS.md` §6).
 - This is a 2-core/4-thread, 7.8 GB laptop; do not run WSL2, Docker and MSVC builds together.
 - WSL2 shares the Windows host uplink; WSL2/local results are **local/shared-uplink**, never independent-path or internet aggregation evidence. `localhost` UDP forwarding into WSL2 is not guaranteed; use the VM IP or mirrored networking when needed (verify first).
 - No VPS, public UDP exposure, firewall changes or paid services before G4 approval. No admin changes on Windows.
@@ -31,6 +31,13 @@ Use for M3 server work, Linux networking scripts, WSL2/Kali testing and future V
 - M3-T3 script must print exact commands, require explicit confirmation, and have rollback; never run `nft flush ruleset` on a machine you do not own or blindly wipe unrelated rules. Use owned table/chain names (e.g. `inet multilink`) and only modify/delete what MultiLink owns.
 - Enable IPv4 forwarding, masquerade `10.77.0.0/24` out the WAN interface, clamp MSS/MTU appropriately; document interface discovery and parameters. Do not alter host DNS/firewall beyond owned rules without consent. IPv6 at v1 is proposed blocked/leak-tested (open decision; capture at M4/G3).
 - Logs must never contain keys, PSKs, plaintext payloads or secrets. Metrics/status JSON should expose sessions, paths, throughput, loss, RTT, health with clear simulation/local distinction.
+
+## Current code (2026-12-30)
+
+- `crates/multilink-server`: `config` and `keys` (TOML, separate key files), `service` (one turn of the loop, portable, tested with a fake device), `linux` (TUN, `ppoll`, signals), `journal` (JSON log), `status` (JSON file). Decisions: ADR-0051.
+- `scripts/linux/server-network.sh`: `show`, `apply`, `remove`.
+- End-to-end tests in `crates/multilink-server/tests/netns` need root: `cargo test --release -p multilink-server --test netns -- --ignored`.
+- Results and known limits: `docs/M3_LOCAL_TEST_REPORT.md`.
 
 ## M3 vertical slices (see `IMPLEMENTATION_PLAN.md`)
 

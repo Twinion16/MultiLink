@@ -26,6 +26,29 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+  linux-check:
+    name: Linux clippy, test, tunnel in network namespaces
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      # multilink-core and multilink-cli read the Windows network settings.
+      - name: Run tests
+        run: cargo test --workspace --exclude multilink-core --exclude multilink-cli
+      - name: Build the tunnel tests
+        run: cargo test --release --no-run -p multilink-server --test netns
+      # Needs root. Everything happens inside temporary network namespaces.
+      - name: Run the tunnel tests
+        run: |
+          sudo modprobe -a tun sch_netem nf_tables
+          sudo -E env "PATH=$PATH" cargo test --release -p multilink-server --test netns -- --ignored --nocapture
+
   dependency-policy:
     name: License and dependency policy
     runs-on: windows-latest
@@ -38,6 +61,9 @@ jobs:
       - name: Check dependency licenses and third-party notices
         shell: pwsh
         run: ./scripts/check-licenses.ps1
+      - name: Check licenses of the Linux build
+        shell: pwsh
+        run: ./scripts/check-licenses.ps1 -Target x86_64-unknown-linux-gnu
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:

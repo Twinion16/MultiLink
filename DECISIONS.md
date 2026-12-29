@@ -885,6 +885,74 @@ Status values:
 
 ---
 
+## ADR-0049 — The receiver learns how long to wait for a slower path
+
+**Status:** Proposed (2026-12-30). Amends ADR-0035 and ADR-0048.
+**Context:** The receiver gave up a missing packet after 5 ms. With one TCP connection over two links that were 10 ms apart, about 20% of the packets came too late, and the connection stayed at about 0.5 Mbps. At high speed this had not shown, because the timer restarted for every gap. Under loss, those restarts added up to 200 ms.
+**Decision:**
+- The receiver measures how late packets arrive, compared with the first packet that had a higher sequence number. It waits for the largest recent lag plus a quarter, at least the configured 5 ms and at most 200 ms.
+- The time counts from the arrival of the oldest waiting packet, so waits no longer add up.
+- An observed lag counts until one to two periods have passed. A period is at least 5 s and at least 1,000 packets.
+- For 200 packets after a path was added, the receiver waits at least 100 ms, because the lag is not known yet. A loss at the start slows a TCP connection for a long time.
+- A timeout of 0 still means never to wait.
+
+| Upload, two 50 Mbps paths (simulated) | Before, median / p95 delay | Now |
+|---|---|---|
+| 80 Mbps, one path lags 150 ms | 160 / 160 ms | 160 / 160 ms |
+| 80 Mbps, 5% loss, lag 30 ms | 207 / 210 ms | 47 / 50 ms |
+| 80 Mbps, 1% loss, lag 30 ms | 40 / 45 ms | 40 / 47 ms |
+| 40 Mbps, 5% loss, no lag | 17 / 41 ms | 12 / 15 ms |
+
+**Consequences:**
+- The wire format does not change. Each end decides for itself.
+- A lost packet holds up the packets behind it for about the lag between the paths.
+- When the lag grows by more than a quarter, the first packets come too late before the wait follows.
+**Alternatives:** Calculate the wait from the round-trip times of the paths (rejected; they do not show the delay in one direction), a longer fixed wait (rejected; it costs delay on equal paths).
+**Revisit:** With field measurements in M5.
+
+---
+
+## ADR-0050 — A lasting queue lowers the speed estimate
+
+**Status:** Proposed (2026-12-30). Amends ADR-0044.
+**Context:** ADR-0044 lowered the estimate only if a path delivered less than 95% of what it was given. A TCP connection slows down to what a full link delivers, so this condition was never met: a 20 Mbps link kept an estimate of 40 Mbps with a queue of 45 ms, and a download over 50+20 Mbps links stayed at 27 Mbps. The same rule reduced an estimate from 20 to 2.6 Mbps when the delay of a link rose during light traffic, because the packets on their way looked like an overload.
+**Decision:** With a queue or heavy loss, lower the estimate to 95% of the delivery rate if one of these holds:
+- The path delivered less than 80% of what it was given.
+- The path delivered at least 40% of its estimate, and the queue was also there at the previous heartbeat. Heavy loss counts at once.
+**Consequences:**
+- Local test, one TCP connection over 50+20 Mbps links: 48 to 58 Mbps down and 51 to 60 Mbps up (`docs/M3_LOCAL_TEST_REPORT.md`).
+- A path rated at more than 2.5 times its real speed is corrected only by the first condition, for example when a connection starts.
+- If the delay of a link rises for more than one heartbeat while it is well used, its estimate falls and grows back slowly.
+**Alternatives:** BBR-style control (deferred, as in ADR-0044).
+
+---
+
+## ADR-0051 — Linux server without an asynchronous runtime
+
+**Status:** Proposed (2026-12-30)
+**Context:** `TECH_STACK.md` planned `tokio`, `tun`, `tracing`, `axum` and `prometheus` for the server. The engine needs one loop over one UDP socket, one tunnel device, one timer and the stop signals.
+**Decision:**
+- `multilink-server` is a single loop with one `ppoll`. New dependencies are `nix` (MIT; Linux only) and `toml` (MIT OR Apache-2.0).
+- The TUN device is created with `ioctl` calls. This is the only module that allows unsafe code.
+- The trait `PacketDevice` is in `multilink-engine`, so that the server and the Windows client can share it. M4 (PR #18) has its own version, which also contains the waiting and a shutdown handle. On Linux the server loop does both. The two should become one trait when M4 is connected to the engine.
+- Secrets are in separate files that only their owner may read. The configuration names them.
+- The log is one JSON object per line. Events that strangers can cause are only counted and summarised every 10 s.
+- The status is a JSON file, replaced once per second. There is no Prometheus endpoint yet.
+- `scripts/linux/server-network.sh` sets up forwarding and NAT. It prints the changes, asks first and can undo them. The server never changes firewall or forwarding settings.
+- Clients can ping the server but reach nothing else on it, and cannot reach each other.
+**Consequences:**
+- One processor core handles all sessions. That is enough for the single-tenant v1.
+- The server starts over with new sessions if the system time jumps by more than 30 s, because logins compare clocks.
+- Deployment with systemd or in a container is part of M5.
+**Device rules (decided 2026-12-30):** `BrokenPipe` means the device is gone, on both systems. Reading and writing return it after `shutdown`, and on Linux also after somebody has deleted the interface. The server then stops cleanly: it says goodbye to its clients and does not count a lost packet. Two differences from the plan for Windows (M4) remain as Linux exceptions:
+
+| `write_packet` returns | Linux server | Windows plan | Reason for the exception |
+|---|---|---|---|
+| `WouldBlock` | Drop the packet and count it | Try again later | One loop serves all clients. Waiting for the device would delay all of them, and the protocols inside the tunnel resend what they need. |
+| An unknown error | Drop the packet and count it | End the tunnel | Writing fails while an administrator has switched the interface off. Ending the tunnel for that would stop the server for every client. |
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -919,6 +987,9 @@ Status values:
 | 2026-12-30 | One session per client key | Proposed | ADR-0046; replayed or repeated logins cannot use up sessions |
 | 2026-12-30 | Fixed inner addresses and one MTU for all paths | Proposed | ADR-0047; no wire change; client and server configuration must agree |
 | 2026-12-30 | Maximum hold time and a larger replay window | Proposed | ADR-0048; amends ADR-0035; simulated evidence only |
+| 2026-12-30 | The receiver learns how long to wait for a slower path | Proposed | ADR-0049; amends ADR-0035 and ADR-0048; no wire change |
+| 2026-12-30 | A lasting queue lowers the speed estimate | Proposed | ADR-0050; amends ADR-0044 |
+| 2026-12-30 | Linux server without an asynchronous runtime | Proposed | ADR-0051; `nix` and `toml`; device rules decided, with two Linux exceptions |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

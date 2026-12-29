@@ -453,11 +453,12 @@ fn reorder_buffer_delivers_in_order_and_skips_timed_out_gap() {
     harness.client_action(client_out);
     assert_eq!(harness.server_delivered, vec![payload_a.clone()]);
 
-    harness.now_us = 10_000;
-    let out = harness.server.tick(10_000).unwrap();
+    // The path is new, so the receiver is patient.
+    harness.now_us = 100_000;
+    let out = harness.server.tick(100_000).unwrap();
     harness.server_action(out);
     assert_eq!(harness.server_delivered, vec![payload_a, payload_c]);
-    let server_metrics = harness.server.metrics(10_000);
+    let server_metrics = harness.server.metrics(100_000);
     assert!(server_metrics.sessions[0].reorder.gaps_skipped >= 1);
 }
 

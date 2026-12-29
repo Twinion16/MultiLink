@@ -185,6 +185,13 @@ cargo run -q -p multilink-sim -- run-all
 
 **Still pending:** fuzz targets/smoke run, full `snow` state zeroization/secret storage, Linux/WSL2 compile/test, real UDP/TUN/server/Wintun integration, NFR-003/NFR-004/reorder-timer decisions. See ADR-0040.
 
+### 0.1.4a M3 Linux server (2026-12-30)
+
+- `cargo test --workspace` on Windows also covers `multilink-server` with a fake tunnel device and real loopback UDP.
+- On Linux: `cargo test --workspace --exclude multilink-core --exclude multilink-cli`. Those two crates use Windows interfaces.
+- Tunnel tests (root, only temporary network namespaces): `cargo test --release -p multilink-server --test netns -- --ignored --nocapture`.
+- GitHub runs all of these. Results and limits: [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md) (**local**).
+
 ### 0.1.4 M3 first slice — portable engine and real UDP loopback (2026-12-29, branch `agent/opencode-core`)
 
 **Scope:** new workspace crate `multilink-engine` (portable client/server session state machines, no OS I/O in core; nonblocking `std::net::UdpSocket` wrappers). **Real UDP loopback tests** bind only ephemeral `127.0.0.1` sockets and use virtual microsecond timestamps with no wall-clock sleeps. Results are **local loopback**, not WSL2/TUN/shared-uplink or internet measurements.

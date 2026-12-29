@@ -97,7 +97,9 @@ MultiLink/
 
 `multilink-proto` has no Windows or Linux dependency. It is the main target for property tests, fuzzing and simulation. Platform crates depend on it, never the reverse.
 
-**Current workspace (2026-12-29):** `Cargo.toml` (`resolver = "2"`) has five members: `crates/multilink-core` (native Win32 discovery, classification, PnP evidence, config/overrides, doctor, interface probes, models), `crates/multilink-cli` (`multilink` binary: `discover`, `doctor`, `probe`), **`crates/multilink-proto`** (M2 wire codec, Noise handshake wrapper, replay, transport, reorder, scheduler; no OS I/O), **`crates/multilink-sim`** (M2 seeded virtual-clock simulator, CLI `list`/`run`/`run-all`) and **`crates/multilink-engine`** (M3 portable client/server session engine + nonblocking real UDP loopback wrappers/tests). The remaining crates/directories above are planned M3+/M4 (no Linux TUN/NAT server, interface-bound platform sockets, Wintun integration or client/server binaries yet).
+**Update 2026-12-30:** `crates/multilink-server` is the sixth member (Linux server; `nix` 0.32 on Linux and `toml` 1.2). It does not use the planned `tokio`, `tun`, `tracing`, `axum` and `prometheus`; see ADR-0051.
+
+**Workspace on 2026-12-29:** `Cargo.toml` (`resolver = "2"`) has five members: `crates/multilink-core` (native Win32 discovery, classification, PnP evidence, config/overrides, doctor, interface probes, models), `crates/multilink-cli` (`multilink` binary: `discover`, `doctor`, `probe`), **`crates/multilink-proto`** (M2 wire codec, Noise handshake wrapper, replay, transport, reorder, scheduler; no OS I/O), **`crates/multilink-sim`** (M2 seeded virtual-clock simulator, CLI `list`/`run`/`run-all`) and **`crates/multilink-engine`** (M3 portable client/server session engine + nonblocking real UDP loopback wrappers/tests). The remaining crates/directories above are planned M3+/M4 (no Linux TUN/NAT server, interface-bound platform sockets, Wintun integration or client/server binaries yet).
 
 Current resolved dependencies: M1 uses `anyhow` 1.0.105, `clap` 4.6.10, `serde` (currently 1.0.230; was 1.0.229 at M1), `serde_json` (currently 1.0.157; was 1.0.154 at M1; updated to clear RUSTSEC-2026-0649/0650/0659) and `windows-sys` 0.61.2. M2 adds `snow` 0.10.3, `sha2` 0.11.3, `getrandom` 0.4.4 (with `getrandom` 0.2.17 transitively via `snow`), `zeroize` 1.9.2 (`default-features = false`; partial secret wiping, ADR-0040) and dev-only `criterion` 0.8.2; the property-test follow-up adds dev-only `proptest` 1.12.0 (`default-features = false`, feature `std`) for `multilink-proto` and `multilink-core`. M3 adds workspace package `multilink-engine` (depends on `multilink-proto` + `getrandom`; real UDP wrappers use std only; no new third-party crate). Root `Cargo.toml` adds `[profile.dev.package."*"] opt-level = 2` so dependencies (notably crypto) are optimized in dev/test while workspace crates stay unoptimized. `Cargo.lock` resolves **96 packages (91 third-party)** for the Windows target graph (M2 baseline commit: 87/83; property follow-up 94/90; zeroization 95/91; +1 workspace crate); `secrecy`/`tokio`/`socket2`/`cargo-fuzz` are not yet added. Workspace path dependencies carry explicit `version = "0.1.0"` alongside `path` so cargo-deny's wildcard ban passes. CI workflow, `deny.toml`, `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1` exist; local fmt/clippy/test/license-script checks pass (**178 tests**), and the GitHub Actions workflow has executed on push (results recorded in `PROJECT_STATE.md`).
 
@@ -294,7 +296,7 @@ No component runs as administrator for ordinary use except the service. The CLI 
 | Logs | journald + JSON option | No payloads or secrets |
 | Config | TOML, validated | Same file locally and on VPS |
 
-The server does **not** require a custom kernel, MPTCP, OpenWrt, or a kernel module. It uses standard TUN and netfilter facilities. The daemon does not silently rewrite firewall rules; `scripts/server-setup.sh` prints the exact nftables commands and asks for confirmation.
+The server does **not** require a custom kernel, MPTCP, OpenWrt, or a kernel module. It uses standard TUN and netfilter facilities. The daemon does not silently rewrite firewall rules; `scripts/linux/server-network.sh` prints the exact nftables commands and asks for confirmation.
 
 ### 7.1 systemd hardening (planned)
 
@@ -314,7 +316,7 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 ```
 
-The exact capability set is verified in M3. If TUN creation requires more, the unit is adjusted and documented rather than running the whole daemon as unrestricted root.
+Checked in M3: `CAP_NET_ADMIN` alone is enough for port 51820. The unit itself is not written yet. If TUN creation requires more, the unit is adjusted and documented rather than running the whole daemon as unrestricted root.
 
 ---
 

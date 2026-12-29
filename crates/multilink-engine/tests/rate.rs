@@ -142,3 +142,44 @@ fn next_timer_covers_packets_waiting_for_the_link() {
         "waits {timer}"
     );
 }
+
+/// TCP adjusts to a full link, so the link delivers all it is given and only
+/// the standing queue shows that its estimate is too high.
+#[test]
+fn an_overrated_link_does_not_slow_down_a_connection_with_a_window() {
+    let (client, server) = configs(vec![path(0, 50, 20), path(1, 40, 40)]);
+    let mut net = Net::new(client, server, vec![Link::new(50, 10), Link::new(20, 20)]);
+    net.connect();
+    let (mut sent, mut window) = (0, 10.0_f64);
+    let mut transfer = |net: &mut Net, duration_us: u64| {
+        let (end, before) = (net.now + duration_us, net.server_rx.len());
+        while net.now < end {
+            while sent < net.server_rx.len() + window as usize {
+                let output = net.client.send_data(vec![1; 1_400], net.now).unwrap();
+                net.client_output(output);
+                sent += 1;
+            }
+            window = (window + 0.04).min(180.0);
+            net.run(1_000);
+        }
+        (net.server_rx.len() - before) as f64 * 1_400.0 * 8.0 / duration_us as f64
+    };
+    transfer(&mut net, 5 * SECOND);
+    let delivered = transfer(&mut net, 5 * SECOND);
+    assert!(delivered >= 58.0, "delivered {delivered:.1} of 66 Mbps");
+}
+
+/// The delay of a mobile link often rises without a queue of ours.
+#[test]
+fn delay_changes_during_light_traffic_do_not_reduce_later_speed() {
+    let (client, server) = configs(vec![path(0, 20, 20)]);
+    let mut net = Net::new(client, server, vec![Link::new(0, 10)]);
+    net.connect();
+    net.upload(3 * SECOND, 2_000, 1_000);
+    net.links[0].delay_us += 30_000;
+    net.upload(5 * SECOND, 2_000, 1_000);
+    net.links[0].delay_us -= 30_000;
+    net.upload(2 * SECOND, 16_000, 1_400);
+    let delivered = net.upload(3 * SECOND, 16_000, 1_400);
+    assert!(delivered >= 15.0, "delivered {delivered:.2} of 16 Mbps");
+}

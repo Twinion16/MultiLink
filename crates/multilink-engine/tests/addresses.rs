@@ -219,3 +219,17 @@ fn unusable_address_plans_are_rejected() {
         assert!(rejected(unusable, &[(a, FIRST), (b, SECOND_CLIENT)]));
     }
 }
+
+#[test]
+fn a_packet_that_is_too_large_is_dropped_without_an_error() {
+    let (first, _, server) = two_clients();
+    let mut server = ServerEngine::new(server).unwrap();
+    Peer::connect(&first, 1, &mut server, T0);
+    let mut large = packet(INTERNET, FIRST);
+    large.resize(3_000, 0);
+    large[2..4].copy_from_slice(&3_000u16.to_be_bytes());
+    let output = server.route_packet(large, T0).unwrap();
+    assert!(output.outbound.is_empty());
+    assert_eq!(server.session_count(), 1);
+    assert_eq!(server.metrics(T0).sessions[0].oversized_drops, 1);
+}

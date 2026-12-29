@@ -26,7 +26,7 @@ A milestone is complete only when its exit criteria are met and the evidence is 
 | **M0** | — | Research, architecture, docs, environment verification | 2–3 d | **G0** | **Approved 2026-11-24** |
 | **M1** | - | Discovery CLI and environment characterization | 6–10 d | G1 complete; G2 complete | Implementation verified; two-phone field characterization pending |
 | **M2** | — | Protocol core and deterministic simulation | 12–18 d | — | Implementation and simulation verified; M2 review open (fuzz-smoke/zeroization/property gaps) |
-| **M3** | v0.1 | Local Linux server integration | 8–12 d | — | In progress: portable engine and UDP loopback merged; Linux server not started |
+| **M3** | v0.1 | Local Linux server integration | 8–12 d | — | Exit criteria met locally; in review |
 | **M4** | v0.2-alpha | Wintun, routes, DNS, Windows service | 10–16 d | G3 | Not started |
 | **M5** | v0.2 | VPS and two-phone field validation | 6–10 d | G4 | Not started |
 | **M6** | v0.9 | Desktop application | 8–14 d | — | In progress: UI merged; not connected to the engine |
@@ -188,7 +188,9 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 **Duration:** 8–12 engineer-days.
 **Dependencies:** M2.
 
-**M3 status (2026-12-29):** **in progress — first portable slice locally verified.** New `multilink-engine` crate implements portable client/server session/state machines (handshake orchestration, path registration, PING/PONG feedback, scheduler/reorder, reconnect, limits/rate-limiting, redundant same-seq copies) plus nonblocking real UDP wrappers; **16 tests** including real `127.0.0.1` UDP loopback handshake/multi-path/data/heartbeat/disconnect; independent Noise cipher-suite vector adds 1 test (workspace total **178 tests** / 96 resolved packages, 91 third-party). **Local loopback only:** still missing Linux TUN/nftables `multilink-server`, WSL2 test pass, platform interface-bound sockets, Windows Wintun (G3), Tokio/config/JSON logs, independent-path/field tests. Environment plans (WSL2 Kali toolchain, nightly/cargo-fuzz) prepared in `docs/APPROVAL_PLANS.md` and awaiting approval. See `PROJECT_STATE.md` §9.5, `TEST_STRATEGY.md` §0.1.4/§0.1.5 and ADR-0041/0042/0043.
+**M3 status (2026-12-30):** **exit criteria met locally**; see [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md). The Linux server, network script and tunnel tests are in `crates/multilink-server` and `scripts/linux`. Pending: review, and decisions on ADR-0049 to ADR-0051. The Windows side belongs to M4.
+
+**Earlier status (2026-12-29):** **in progress — first portable slice locally verified.** New `multilink-engine` crate implements portable client/server session/state machines (handshake orchestration, path registration, PING/PONG feedback, scheduler/reorder, reconnect, limits/rate-limiting, redundant same-seq copies) plus nonblocking real UDP wrappers; **16 tests** including real `127.0.0.1` UDP loopback handshake/multi-path/data/heartbeat/disconnect; independent Noise cipher-suite vector adds 1 test (workspace total **178 tests** / 96 resolved packages, 91 third-party). **Local loopback only:** still missing Linux TUN/nftables `multilink-server`, WSL2 test pass, platform interface-bound sockets, Windows Wintun (G3), Tokio/config/JSON logs, independent-path/field tests. Environment plans (WSL2 Kali toolchain, nightly/cargo-fuzz) prepared in `docs/APPROVAL_PLANS.md` and awaiting approval. See `PROJECT_STATE.md` §9.5, `TEST_STRATEGY.md` §0.1.4/§0.1.5 and ADR-0041/0042/0043.
 
 ### 6.1 Deliverables
 
@@ -200,14 +202,14 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 
 ### 6.2 Exit criteria
 
-- [ ] Server creates TUN and forwards/NATs traffic.
-- [ ] Client authenticates and registers multiple paths.
-- [ ] A single TCP flow is reconstructed in order through the tunnel.
-- [ ] Killing one path causes failover within the target; the session survives.
-- [ ] Server restart allows client reconnection within the target.
-- [ ] Throughput, latency, loss and overhead are measured and labeled as local/shared-uplink.
-- [ ] No Windows system changes are made.
-- [ ] Logs contain no keys, PSKs or payloads.
+- [x] Server creates TUN and forwards/NATs traffic.
+- [x] Client authenticates and registers multiple paths.
+- [x] A single TCP flow is reconstructed in order through the tunnel.
+- [x] Killing one path causes failover within the target; the session survives.
+- [x] Server restart allows client reconnection within the target.
+- [x] Throughput, latency, loss and overhead are measured and labeled as local/shared-uplink.
+- [x] No Windows system changes are made.
+- [x] Logs contain no keys, PSKs or payloads.
 
 ### 6.3 Evidence
 

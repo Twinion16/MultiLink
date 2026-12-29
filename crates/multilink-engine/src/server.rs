@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use multilink_proto::handshake::accept_handshake;
 use multilink_proto::{
     OuterFrame, PathSnapshot, PublicKey, ReorderStats, ResponsePayload, SchedulerStats,
-    TransportStats, decode_outer_frame, encode_outer_frame, random_bytes,
+    SessionCloseReason, TransportStats, decode_outer_frame, encode_outer_frame, random_bytes,
 };
 
 use crate::addressing::ipv4_endpoints;
@@ -84,6 +84,8 @@ pub struct ServerOutput {
 #[derive(Debug, Clone)]
 pub struct SessionMetrics {
     pub session_id: u64,
+    /// The client's address inside the tunnel, if addresses are assigned.
+    pub inner_address: Option<Ipv4Addr>,
     /// Largest inner packet that fits every path in use.
     pub mtu: u16,
     /// Packets dropped because the client does not own their source address.
@@ -485,7 +487,8 @@ impl ServerEngine {
     }
 
     /// Send an inner IPv4 packet to the client that owns its destination.
-    /// Packets that no connected client owns are dropped and counted.
+    /// Packets that no connected client owns, or that are larger than the
+    /// client's MTU, are dropped and counted.
     pub fn route_packet(
         &mut self,
         packet: Vec<u8>,
@@ -498,7 +501,15 @@ impl ServerEngine {
             self.no_route_drops = self.no_route_drops.saturating_add(1);
             return Ok(ServerOutput::default());
         };
-        self.send_data(session_id, packet, now_us)
+        match self.send_data(session_id, packet, now_us) {
+            Err(EngineError::PayloadTooLarge { .. }) => Ok(ServerOutput::default()),
+            Err(error) => {
+                let mut output = ServerOutput::default();
+                self.fail_session(session_id, &error, &mut output);
+                Ok(output)
+            }
+            sent => sent,
+        }
     }
 
     /// Advance timers, heartbeats, reorder buffers and scheduler queues for all sessions.
@@ -518,11 +529,7 @@ impl ServerEngine {
                     continue;
                 }
             };
-            let timeout_us = if session.confirmed {
-                self.config.idle_timeout_us
-            } else {
-                self.config.idle_timeout_us.min(UNCONFIRMED_TIMEOUT_US)
-            };
+            let timeout_us = session_timeout_us(&self.config, session.confirmed);
             let session_closed = append_core_output(session_id, session, core_output, &mut output);
             if session_closed {
                 closed.push(session_id);
@@ -545,12 +552,48 @@ impl ServerEngine {
         Ok(output)
     }
 
+    /// When `tick` has work to do next. `None` without sessions.
+    pub fn next_timer_us(&self) -> Option<u64> {
+        self.sessions
+            .values()
+            .flat_map(|session| {
+                let expiry = session
+                    .last_activity_us
+                    .saturating_add(session_timeout_us(&self.config, session.confirmed));
+                [session.core.next_timer_us(), Some(expiry)]
+            })
+            .flatten()
+            .min()
+    }
+
+    /// Say goodbye to every client and end all sessions.
+    pub fn shutdown(&mut self, now_us: u64) -> ServerOutput {
+        let mut output = ServerOutput::default();
+        for (session_id, mut session) in std::mem::take(&mut self.sessions) {
+            let outbound = session.core.close_session(
+                SessionCloseReason::ServerShutdown,
+                "server shutdown",
+                now_us,
+            );
+            let core_output = CoreOutput {
+                outbound,
+                ..CoreOutput::default()
+            };
+            append_core_output(session_id, &mut session, core_output, &mut output);
+            output
+                .events
+                .push(ServerEvent::SessionClosed { session_id });
+        }
+        output
+    }
+
     /// Snapshot current server/session diagnostics.
     pub fn metrics(&mut self, now_us: u64) -> ServerMetrics {
         let mut sessions = Vec::with_capacity(self.sessions.len());
         for (&session_id, session) in &mut self.sessions {
             sessions.push(SessionMetrics {
                 session_id,
+                inner_address: session.inner_address,
                 mtu: session.core.mtu(),
                 oversized_drops: session.core.oversized_drops(),
                 invalid_source_drops: session.invalid_source_drops,
@@ -571,6 +614,14 @@ impl ServerEngine {
             unknown_session_drops: self.unknown_session_drops,
             no_route_drops: self.no_route_drops,
         }
+    }
+}
+
+fn session_timeout_us(config: &ServerConfig, confirmed: bool) -> u64 {
+    if confirmed {
+        config.idle_timeout_us
+    } else {
+        config.idle_timeout_us.min(UNCONFIRMED_TIMEOUT_US)
     }
 }
 
