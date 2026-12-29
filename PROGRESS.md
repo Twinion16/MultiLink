@@ -11,8 +11,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | M0 Research and architecture | Done |
 | M1 Discovery tool | Code done; two-phone test pending |
 | M2 Protocol core and simulator | Code done; fuzz tests pending |
-| M3 Real networking | In progress: engine and UDP loopback merged; Linux server not started |
-| M4 Wintun, routes, DNS, service | Not started; needs approval gate G3 |
+| M3 Real networking | Linux server done and tested locally; in review |
+| M4 Wintun, routes, DNS, service | In progress in PR #18; needs approval gate G3 |
 | M5 Server and phone field tests | Not started; needs approval gate G4 |
 | M6 Desktop app | In progress: UI merged; not connected to the engine |
 | M7 Installer and release | Not started; needs approval gate G5 |
@@ -37,6 +37,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #12 | BE-6 UDP and tuning | Merged |
 | #15 | BE-7 client recovery | Merged |
 | #16 | UI-5 saved theme | Merged |
+| #17 | Project status | Merged |
+| #18 | M4 Windows, first part | Draft |
+| #19 | M3 Linux server | In review |
 
 ## Backend bugs
 
@@ -59,10 +62,11 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | B14 | High | A forged login reply ends the client's login | BE-7 (PR #15) | Merged (local test) |
 | B15 | Low | An internal error during a login leaves the client idle | BE-7 (PR #15) | Merged (local test) |
 | B16 | Medium | The next timer ignores packets that wait for link capacity | BE-7 (PR #15) | Merged (simulated) |
+| B17 | Critical | One TCP connection over links with different delays gets about 0.5 Mbps | M3 (PR #19) | In review (local test) |
+| B18 | High | A link's speed estimate stays too high under TCP, and collapses when the delay rises during light traffic | M3 (PR #19) | In review (local test) |
 
 Known limits, not fixed:
 
-- With 5% loss the typical delay is still about 200 ms (simulated).
 - With 20% loss on both links the sender slows down to about 3 of 20 Mbps (simulated).
 - The caller must pass wall-clock time to both engines, because logins compare it (limit 120 s).
 
@@ -85,15 +89,17 @@ Known limits, not fixed:
 
 ## Next
 
-1. Decide ADR-0044 to ADR-0048. ADR-0045 must be decided before any public server.
+1. Decide ADR-0044 to ADR-0051. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
-3. Linux server, after approval of Plan A in [docs/APPROVAL_PLANS.md](docs/APPROVAL_PLANS.md).
+3. One decision on the three open device rules in ADR-0051, so that Linux and Windows behave the same.
 4. Two-phone test, when the phones are available.
 
 ## Log
 
 ### 2026-12-30
 
+- M3 finished in PR #19 (local): the Linux server carries one TCP connection over two emulated links of 50 and 20 Mbps at 48 to 60 Mbps, more than the faster link alone can. It survives a cut link and a restart. The tests found B17 and B18. Details: [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md).
+- Linux tests now also run on GitHub, including the tunnel tests.
 - Everything merged into `main`. The owners decided that the repository stays public until release.
 - Full read-through of the combined code before merging. It found B14 to B16 and U11, fixed in PR #15 and PR #16. The reviewer also wrote the fixes, so a second person should still look at them.
 - Trial merge repeated with PR #15 and PR #16: no conflicts. 237 Rust, 66 unit, 53 browser and 2 bundle tests pass, and the simulator passes 92 of 92 checks.

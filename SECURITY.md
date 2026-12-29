@@ -241,7 +241,8 @@ Rules:
 ### 8.2 Linux server
 
 - Run as a dedicated user, not root, with `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE` if possible.
-- TUN creation requires `CAP_NET_ADMIN`; test the minimum capability set in M3.
+- `multilink-server` needs only `CAP_NET_ADMIN` (tunnel device and receive buffer). Checked on 2026-12-30 with an unprivileged user. `CAP_NET_BIND_SERVICE` is needed only for ports below 1024.
+- Key files must be readable by their owner only; the server refuses others.
 - NAT rules are applied by a setup script with explicit confirmation, not silently by the daemon.
 - systemd hardening: `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `RestrictAddressFamilies`, `MemoryDenyWriteExecute`, capability bounding set.
 - SSH: key-only, no root login, firewall-restricted, updated.
