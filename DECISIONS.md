@@ -57,6 +57,8 @@ Status values:
 | 0038 | Property-based tests with `proptest` and bounded deterministic defaults | Accepted |
 | 0039 | CI dependency-policy repair: patched `serde`/`serde_json` and versioned workspace path deps | Accepted |
 | 0040 | Partial secret zeroization with `zeroize` and `snow` 0.10.3 boundary | Accepted |
+| 0041 | M3 portable session engine and real UDP loopback transport slice | Accepted |
+| 0042 | Resolved v1 protocol/requirement decisions (overhead, failover, reorder, redundant, deferrals) | Accepted |
 
 ---
 
@@ -716,6 +718,50 @@ Status values:
 
 ---
 
+## ADR-0041 — M3 portable session engine and real UDP loopback transport slice
+
+**Status:** Accepted (M3 first slice, 2026-12-29)
+**Context:** M2 ended with protocol primitives and a simulator only. M3 needs real networking through testable vertical slices, with portable session/path logic separated from Windows and Linux platform code. WSL2/Linux toolchain setup requires approval before Linux testing; platform sockets/TUN/Wintun are not yet available.
+**Decision:**
+- Add workspace crate **`multilink-engine`** (version 0.1.0; depends only on `multilink-proto` + `getrandom`; no OS/network I/O in `ClientEngine`/`ServerEngine`/`SessionCore`). It implements handshake orchestration, session installation, scheduler/reorder integration, `PATH_HELLO`/`PATH_ACK` registration (including observed endpoint, path/MTU rejection), heartbeat `PING`/`PONG` and ADR-0034 feedback, health transitions, reconnect backoff, session/path limits and rate limiting, encrypted data in both directions, graceful `SESSION_CLOSE`, and structured event/metrics snapshots.
+- Keep platform code behind transports. `UdpClient`/`UdpServer` in `multilink-engine` wrap nonblocking `std::net::UdpSocket` (works on Windows/Linux) with one client socket per configured path and one server socket; `from_sockets`/`from_socket` accept caller-provided sockets so future Windows interface-bound or Linux sockets can be supplied by platform code. Loopback helpers are test-only conveniences.
+- Redundant scheduling sends one encrypted datagram (single session sequence) on each selected path; receivers accept the first authenticated copy and the replay window drops duplicates. Server session endpoint validation accepts authenticated traffic from any registered path endpoint of that session; client accepts authenticated data regardless of ingress socket label. Each redundant copy is delivered at most once.
+- Verification: **real UDP loopback integration tests** (`crates/multilink-engine/tests/udp_loopback.rs`) drive `UdpClient`/`UdpServer` over kernel loopback with virtual timestamps (no wall-clock sleeps): handshake, two independently bound client sockets observed by server, encrypted data both ways, heartbeat exchange, disconnect/session removal. In-memory engine tests cover multi-path scheduling, redundant copies, path/MTU limits, malformed/unknown datagrams, rate/session limits, allowlist failure, ordered delivery/gap timeout, dead-path reconnect to a restarted server, and config validation. These results are **local loopback**, not WSL2/TUN/independent-path/internet evidence.
+- Deferred to later slices: Linux TUN/nftables server (`multilink-server`), Windows interface-bound sockets and Wintun (G3), Tokio/async runtime (current wrappers are nonblocking std sockets), persistent config/secret loading, JSON status/structured logs (M3-T6), PMTU probing, and real per-path capacity estimation (server scheduler uses configurable default assumptions until PONG feedback).
+- Current inventory after adding the workspace crate: **96 resolved packages / 91 third-party** (`multilink-engine` is a workspace package, not third-party); **177 workspace tests** (16 in `multilink-engine`: 3 unit + 11 engine + 2 UDP loopback). License allowlist/`deny.toml`/third-party notices unchanged.
+**Consequences:**
+- Cross-platform session/path/security logic is now executable end-to-end over real UDP sockets without privileges; same code can run on Linux WSL2 once toolchain is approved.
+- Engine event/metrics types are Rust structs only (no serde JSON yet); server/client binaries and TUN integration remain to be built.
+- Real UDP loopback tests are local/shared-host only and do not prove WAN aggregation, failover timing on real networks, or TUN/NAT forwarding.
+**Alternatives:** Wait for WSL2 toolchain before writing engine (rejected; portable core can be implemented/tested now), start with Tokio/async (deferred; std nonblocking keeps this slice small and dependency-light; future async wrapper can drive the same engine), put engine state into `multilink-proto` (rejected; protocol primitives stay I/O-free and minimal), implement platform sockets first (blocked by approval and untestable cross-platform).
+**Revisit:** After WSL2/Linux approval, add `multilink-server` TUN integration and client binary; evaluate async runtime and socket2/interface binding; add JSON metrics/logging and UI contract mapping.
+
+---
+
+## ADR-0042 — Resolved v1 protocol and requirement decisions
+
+**Status:** Accepted (2026-12-29)
+**Context:** `docs/PROTOCOL.md` §15, `REQUIREMENTS.md` open questions and `DECISIONS.md` open list contained material protocol/requirement ambiguities. M3 implementation needs one clear v1 interpretation; simulator caveats from ADR-0035/0036 remain evidence.
+**Decision:**
+- **NFR-003 overhead denominator:** report two distinct ratios on the same packet accounting: **MultiLink protocol overhead** `50 / (inner_payload + 50)` and **wire overhead** `(50 + outer IPv4 20 + UDP 8) / (inner_payload + 78)` (IPv6 outer adds 48 bytes). NFR-003's ≤5% target applies to **protocol overhead**: at inner MTU 1400 it is **34,482 ppm (3.45%)** and at effective inner MTU 1202 it is **39,936 ppm (3.99%)**, both pass. Wire overhead is **52,774 ppm (5.28%)** at 1400 and **60,937 ppm (6.09%)** at 1202; it is always reported alongside with a warning when >5%, never hidden or substituted. Meeting a wire-inclusive ≤5% target would require a protocol/MTU redesign; disclose this limitation.
+- **NFR-004 failover reference:** operational failover target is measured from **outage start** (path stops delivering / heartbeat exchange breaks) to **Suspect/removal from scheduler** and immediate rerouting to remaining paths, target ≤2 s; SIM-003 measures exactly **2,000,000 us** outage-to-Suspect. **Last-successful-PONG-to-Suspect** is phase-dependent and reported separately as a diagnostic (SIM-003: **2,979,222 us**), with the warning retained. Both metrics appear in M3/M5 reports.
+- **Reorder timer:** keep the single sequential gap deadline for v1 (default 5 ms, max 64 ms, configurable; 4096 packets/32 MB cap; tracked control cap 4096). SIM-007's p95 ~2.12 s hold under mixed health is an accepted v1 limitation; no ≤10 ms p95 reorder latency claim is made. Concurrent/adaptive per-gap deadlines/flow affinity remain post-v1 tuning after real M3/M5 measurements.
+- **Redundant policy:** one plaintext encrypted once with a single session sequence and sent identically on up to `redundant_copies` paths (default 2); first authenticated copy is delivered, later copies are dropped by the replay window. Inner header `path_id` is the primary selected path; receivers accept authenticated copies from any registered endpoint of the session. M3 engine implements this; simulator/scenario alignment should be checked if behavior differs.
+- **Header authentication/stateless cookie:** deferred to v1.1 (clear-header tamper remains a DoS vector, not forgery); revisit if M3/M5 security review finds it material.
+- **Rekeying/key phases:** deferred to v1.1; v1 re-establishes sessions before sequence exhaustion or on policy.
+- **Flow affinity/QoS:** deferred to post-v1; v1 uses per-packet WDRR scheduling with bounded reorder (latency policy may prefer low-RTT paths).
+- **IPv6:** v1 carries IPv4 inner packets only with an explicit IPv6 leak-blocking policy; IPv6 inner carriage is deferred. Outer IPv6 transport may carry tunneled IPv4 (effective inner MTU 1182 on outer 1280). Verify leak policy with capture at M4/G3; never claim leak-free without capture.
+- **Multi-user/PSK:** v1 server is single-tenant with a client static-key allowlist and one deployment PSK per server config; per-client PSK/multi-tenant server is deferred. Session/path caps are configurable security limits.
+- **Path IDs:** client-chosen `path_id` 0–7 in v1 wire format; server validates `max_paths`/duplicates. Product-level device/path set remains dynamic with no new arbitrary fixed device cap; extending beyond 8 paths requires a wire/protocol ADR.
+- **Control sequencing and replay window:** keep global session sequence for control+data with controls bypassing data reorder and replay window 1024 bits for v1; revisit if M3/M5 high-BDP data shows insufficiency.
+**Consequences:**
+- `REQUIREMENTS.md`, `docs/PROTOCOL.md` and living docs record these as decisions; remaining open decisions are product/legal/operational (copyright holder, kill switch, VPS budget, Windows 10, UI framework, code signing, security contact) plus full `snow` zeroization/secret storage and M3/M5 tuning.
+- Simulator caveats stay visible as historical evidence; no threshold or warning is deleted.
+**Alternatives:** Treat NFR-003 as wire-inclusive (would fail at 1400/1202 without redesign), measure NFR-004 only from last PONG (would fail literal 2 s), hide SIM-007 hold latency (rejected), keep all questions open (rejected; blocks implementation decisions).
+**Revisit:** After M3 local/WSL2 measurements and M5 field data; update ADR if requirements owners choose a different denominator/reference.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -742,6 +788,8 @@ Status values:
 | 2026-12-26 | Property-based tests with dev-only `proptest` | Accepted | ADR-0038; 17 property tests; 160 workspace tests; 94 resolved/90 third-party |
 | 2026-12-29 | Patch `serde`/`serde_json` and version workspace path deps | Accepted | ADR-0039; clears RUSTSEC-2026-0649/0650/0659; CI run `52515115405` green |
 | 2026-12-29 | Partial secret zeroization with `zeroize`; document `snow` boundary | Accepted | ADR-0040; 161 workspace tests; 95 resolved/91 third-party; snow internal state not wiped |
+| 2026-12-29 | M3 portable session engine + real UDP loopback transport | Accepted | ADR-0041; `multilink-engine` 16 tests; real loopback UDP only; 177 workspace tests; 96 resolved/91 third-party |
+| 2026-12-29 | Resolve v1 overhead/failover/reorder/redundant/scope decisions | Accepted | ADR-0042; protocol & requirement wording clarified; caveats retained |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |
@@ -753,18 +801,18 @@ Status values:
 ## Open decisions
 
 1. Copyright holder final legal name/entity confirmation (LICENSE files currently use provisional "MultiLink contributors" per ADR-0030).
-2. IPv6 at v1: block or carry.
+2. ~~IPv6 at v1: block or carry.~~ Resolved by ADR-0042: IPv4 inner only with explicit IPv6 leak block at v1 (capture verification at M4/G3).
 3. Kill switch at v1.
-4. Multi-user server at v1.
+4. ~~Multi-user server at v1.~~ Resolved by ADR-0042: single-tenant v1 with client allowlist + deployment PSK.
 5. VPS budget/provider.
 6. Windows 10 support.
 7. Desktop UI framework (Tauri + Svelte vs alternative).
 8. Code signing budget.
 9. Security contact/PGP.
-10. Whether to add header authentication (AAD) or a stateless cookie in v1.1.
-11. Whether to add rekeying/key phases in v1.1.
-12. Whether to add flow affinity/QoS in v1 or v1.1.
+10. ~~Whether to add header authentication (AAD) or a stateless cookie in v1.1.~~ Deferred to v1.1 per ADR-0042.
+11. ~~Whether to add rekeying/key phases in v1.1.~~ Deferred to v1.1 per ADR-0042 (sessions re-established in v1).
+12. ~~Whether to add flow affinity/QoS in v1 or v1.1.~~ Deferred post-v1 per ADR-0042.
 13. Full key-state zeroization beyond ADR-0040: our `PrivateKey`/`Psk`/config types now zeroize via `zeroize`, but `snow 0.10.3` internal handshake/transport state has no Drop/zeroize API; decide whether to pursue upstream/fork support or a wrapper design, and choose secret storage (DPAPI/Linux permissions) and memory-locking policy in M3/M4.
-14. NFR-003 overhead definition: does the ≤5% byte-overhead target count outer IPv4+UDP headers? Protocol-only overhead at 1400-byte inner payload is 34,482 ppm, but wire overhead including outer IPv4+UDP+MultiLink is 52,774 ppm (60,937 ppm at effective MTU 1202) — see ADR-0036.
-15. NFR-004 failover measurement start: should "within 2 s" be measured from outage start (SIM-003: exactly 2,000,000 us to Suspect) or from the last successful PONG (2,979,222 us)? See ADR-0036.
-16. Reorder timer policy: keep the single sequential gap deadline or move to concurrent/adaptive per-gap deadlines after M3/M5 measurements (ADR-0035).
+14. ~~NFR-003 overhead definition~~ Resolved by ADR-0042: target applies to MultiLink 50-byte protocol overhead (passes at 1400/1202); wire overhead including outer IPv4+UDP is always reported alongside with >5% warning.
+15. ~~NFR-004 failover measurement start~~ Resolved by ADR-0042: operational target outage-start-to-Suspect ≤2 s; last-successful-PONG-to-Suspect reported separately as diagnostic warning.
+16. ~~Reorder timer policy~~ Retained single sequential gap deadline for v1 (ADR-0042); concurrent/adaptive/flow-affinity tuning deferred until M3/M5 measurements.

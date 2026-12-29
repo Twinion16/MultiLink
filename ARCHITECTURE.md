@@ -1,7 +1,7 @@
 # ARCHITECTURE — MultiLink
 
 **Status:** Milestone 0 approved (G0); living document
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-29
 **Companion documents:** [docs/PROTOCOL.md](docs/PROTOCOL.md), [DECISIONS.md](DECISIONS.md), [THREAT_MODEL.md](THREAT_MODEL.md)
 
 ---
@@ -131,9 +131,9 @@ MultiLink/
    └─ field/                  # recorded field test plans/results
 ```
 
-**Implementation status (2026-12-26):** the actual workspace has `multilink-core` (M1 Windows discovery/probes/config/doctor), `multilink-cli`, `multilink-proto` (M2: codec, `snow` `IKpsk2` handshake wrapper, replay, transport, reorder, scheduler) and `multilink-sim` (M2 deterministic virtual-clock simulator). `multilink-discovery`, `multilink-client`, `multilink-server`, `multilinkd`, the desktop app, Wintun integration and real UDP/TUN remain planned (M3+); see [PROJECT_STATE.md](PROJECT_STATE.md) and [TECH_STACK.md](TECH_STACK.md).
+**Implementation status (2026-12-29):** the actual workspace has `multilink-core` (M1 Windows discovery/probes/config/doctor), `multilink-cli`, `multilink-proto` (M2: codec, `snow` `IKpsk2` handshake wrapper, replay, transport, reorder, scheduler), `multilink-sim` (M2 deterministic virtual-clock simulator) and **`multilink-engine`** (M3 first slice: portable client/server session state machines — handshake orchestration, session/path management, `PATH_HELLO`/`PATH_ACK`, PING/PONG feedback, scheduler/reorder integration, reconnect, limits/rate-limiting, redundant same-seq copies — plus nonblocking `std::net::UdpSocket` wrappers tested over real loopback UDP). `multilink-discovery`, `multilink-client`, `multilink-server` (Linux TUN/NAT), `multilinkd`, the desktop app, Wintun integration and interface-bound/platform socket code remain planned (M3+/M4); see [PROJECT_STATE.md](PROJECT_STATE.md), [TECH_STACK.md](TECH_STACK.md) and ADR-0041/0042.
 
-`multilink-proto` has no Windows or Linux API dependency and performs no OS I/O; it currently uses `std` and has only been compiled/tested on Windows. This keeps critical logic testable on any platform and portable; see ADR-0033–0037 for M2 rules and gaps.
+`multilink-proto` has no Windows or Linux API dependency and performs no OS I/O; it currently uses `std` and has only been compiled/tested on Windows. `multilink-engine` keeps its session/state-machine core I/O-free and isolates real UDP I/O in `UdpClient`/`UdpServer` (`from_sockets`/`from_socket` allow future platform-bound sockets). This keeps critical logic testable on any platform and portable; see ADR-0033–0042 for M2/M3 rules and gaps.
 
 ## 4. Process model
 

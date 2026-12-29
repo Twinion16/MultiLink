@@ -1,0 +1,879 @@
+//! Established-session core shared by client and server engines.
+//!
+//! Handles encrypted transport send/receive, scheduler/reorder integration,
+//! `PATH_HELLO`/`PATH_ACK`, heartbeats, PONG feedback and health transitions.
+//! It performs no socket I/O; outbound datagrams are returned to the caller.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::net::{IpAddr, SocketAddr};
+
+use multilink_proto::{
+    Body, CodecError, ErrorCode, HealthState, InnerPacket, MAX_PATHS, PathAck, PathAckStatus,
+    PathConfig, PathHello, PathScheduler, PathSnapshot, Ping, Pong, ReorderBuffer, ReorderConfig,
+    ReorderStats, ReorderStep, ScheduleOutcome, SchedulerConfig, SchedulerError, SchedulerStats,
+    SessionCloseReason, TransportSession, TransportStats,
+};
+
+use crate::config::ClientPathConfig;
+use crate::error::EngineError;
+use crate::feedback::PathFeedback;
+
+/// Which side of the session this engine instance represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRole {
+    /// Client / initiator.
+    Client,
+    /// Server / responder.
+    Server,
+}
+
+/// Observable session event emitted by the core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreEvent {
+    /// A client `PATH_HELLO` was accepted and registered.
+    PathRegistered { path_id: u8, mtu: u16 },
+    /// A server `PATH_ACK` was received.
+    PathAck {
+        path_id: u8,
+        status: PathAckStatus,
+        server_mtu: u16,
+        observed_ip: [u8; 16],
+        observed_port: u16,
+    },
+    /// A heartbeat `PING` was received.
+    PingReceived { path_id: u8, ping_id: u64 },
+    /// A matching `PONG` updated path metrics.
+    PongReceived {
+        path_id: u8,
+        ping_id: u64,
+        rtt_us: u64,
+    },
+    /// A peer requested session close.
+    SessionClose {
+        reason: SessionCloseReason,
+        text: String,
+    },
+    /// A peer sent an `ERROR` control message.
+    RemoteError { code: ErrorCode, text: String },
+    /// A peer closed a path.
+    PathClose { path_id: u8 },
+    /// Scheduler health transition.
+    HealthChanged {
+        path_id: u8,
+        from: HealthState,
+        to: HealthState,
+    },
+}
+
+/// Outbound datagram produced by the core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CoreOutbound {
+    pub path_id: u8,
+    pub destination: Option<SocketAddr>,
+    pub datagram: Vec<u8>,
+}
+
+/// Output of one core operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CoreOutput {
+    pub outbound: Vec<CoreOutbound>,
+    pub delivered: Vec<Vec<u8>>,
+    pub events: Vec<CoreEvent>,
+}
+
+/// Settings shared by client and server session cores.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionSettings {
+    pub role: SessionRole,
+    pub accepted_mtu: u16,
+    pub max_paths: usize,
+    pub heartbeat_interval_us: u64,
+    pub dead_probe_interval_us: u64,
+    pub default_path_capacity_bps: u64,
+    pub default_path_rtt_us: u64,
+    pub scheduler: SchedulerConfig,
+    pub reorder: ReorderConfig,
+}
+
+impl SessionSettings {
+    pub(crate) fn for_client(config: &crate::config::ClientConfig, accepted_mtu: u16) -> Self {
+        Self {
+            role: SessionRole::Client,
+            accepted_mtu,
+            max_paths: MAX_PATHS,
+            heartbeat_interval_us: config.heartbeat_interval_us,
+            dead_probe_interval_us: config.dead_probe_interval_us,
+            default_path_capacity_bps: 1,
+            default_path_rtt_us: 1,
+            scheduler: config.scheduler.clone(),
+            reorder: config.reorder,
+        }
+    }
+
+    pub(crate) fn for_server(config: &crate::config::ServerConfig) -> Self {
+        Self {
+            role: SessionRole::Server,
+            accepted_mtu: config.accepted_mtu,
+            max_paths: config.max_paths,
+            heartbeat_interval_us: config.heartbeat_interval_us,
+            dead_probe_interval_us: config.dead_probe_interval_us,
+            default_path_capacity_bps: config.default_path_capacity_bps,
+            default_path_rtt_us: config.default_path_rtt_us,
+            scheduler: config.scheduler.clone(),
+            reorder: config.reorder,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PathRuntime {
+    registered: bool,
+    endpoint: Option<SocketAddr>,
+    feedback: PathFeedback,
+    tx_path_seq: u64,
+    last_ping_at_us: Option<u64>,
+    rx_datagrams: u64,
+    rx_data_bytes: u64,
+    rx_data_packets: u64,
+    path_hellos_sent: u64,
+    path_acks_received: u64,
+    last_ack_status: Option<PathAckStatus>,
+    accepted_server_mtu: Option<u16>,
+    observed_endpoint: Option<SocketAddr>,
+    peer_mtu: Option<u16>,
+    last_health: HealthState,
+}
+
+impl Default for PathRuntime {
+    fn default() -> Self {
+        Self {
+            registered: false,
+            endpoint: None,
+            feedback: PathFeedback::default(),
+            tx_path_seq: 0,
+            last_ping_at_us: None,
+            rx_datagrams: 0,
+            rx_data_bytes: 0,
+            rx_data_packets: 0,
+            path_hellos_sent: 0,
+            path_acks_received: 0,
+            last_ack_status: None,
+            accepted_server_mtu: None,
+            observed_endpoint: None,
+            peer_mtu: None,
+            last_health: HealthState::Ready,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct InflightEntry {
+    path_id: u8,
+    bytes: u64,
+    release_at_us: u64,
+}
+
+/// Established session data plane and control state.
+pub(crate) struct SessionCore {
+    transport: TransportSession,
+    scheduler: PathScheduler,
+    reorder: ReorderBuffer,
+    paths: BTreeMap<u8, PathRuntime>,
+    settings: SessionSettings,
+    next_ping_id: u64,
+    next_heartbeat_at_us: u64,
+    inflight: VecDeque<InflightEntry>,
+}
+
+impl SessionCore {
+    pub(crate) fn new(
+        established: multilink_proto::Established,
+        settings: SessionSettings,
+        initial_paths: &[PathConfig],
+        now_us: u64,
+    ) -> Result<Self, EngineError> {
+        let scheduler = PathScheduler::new(settings.scheduler.clone())?;
+        let reorder = ReorderBuffer::new(settings.reorder)?;
+        let transport = TransportSession::from_established(established);
+        let mut core = Self {
+            transport,
+            scheduler,
+            reorder,
+            paths: BTreeMap::new(),
+            settings,
+            next_ping_id: 1,
+            next_heartbeat_at_us: now_us,
+            inflight: VecDeque::new(),
+        };
+        for path in initial_paths {
+            core.add_path(*path, now_us)?;
+        }
+        Ok(core)
+    }
+
+    pub(crate) fn session_id(&self) -> u64 {
+        self.transport.session_id()
+    }
+
+    pub(crate) fn add_path(&mut self, config: PathConfig, now_us: u64) -> Result<(), EngineError> {
+        let path_id = config.path_id;
+        if self.paths.get(&path_id).is_some_and(|rt| rt.registered) {
+            return Ok(());
+        }
+        self.scheduler.register_path(config, now_us)?;
+        let health = self.scheduler.health(path_id).unwrap_or(HealthState::Ready);
+        let runtime = self.paths.entry(path_id).or_default();
+        runtime.registered = true;
+        runtime.last_health = health;
+        Ok(())
+    }
+
+    pub(crate) fn register_hello_path(
+        &mut self,
+        path_id: u8,
+        now_us: u64,
+    ) -> Result<(), EngineError> {
+        let config = PathConfig::new(
+            path_id,
+            self.settings.default_path_capacity_bps,
+            self.settings.default_path_rtt_us,
+        );
+        self.add_path(config, now_us)
+    }
+
+    pub(crate) fn has_registered_path(&self, path_id: u8) -> bool {
+        self.paths.get(&path_id).is_some_and(|rt| rt.registered)
+    }
+
+    /// Build and encrypt a control message on a path. Used by the client
+    /// engine to send `PATH_HELLO` after install.
+    pub(crate) fn send_control(
+        &mut self,
+        path_id: u8,
+        body: Body,
+        now_us: u64,
+    ) -> Result<CoreOutbound, EngineError> {
+        self.send_control_to(path_id, body, now_us, None)
+    }
+
+    fn send_control_to(
+        &mut self,
+        path_id: u8,
+        body: Body,
+        now_us: u64,
+        destination_override: Option<SocketAddr>,
+    ) -> Result<CoreOutbound, EngineError> {
+        let packet = InnerPacket::new(path_id, now_us, body);
+        let datagram = self.transport.send(&packet)?;
+        let runtime = self.paths.entry(path_id).or_default();
+        runtime.tx_path_seq = runtime.tx_path_seq.saturating_add(1);
+        let destination = destination_override.or(runtime.endpoint);
+        Ok(CoreOutbound {
+            path_id,
+            destination,
+            datagram,
+        })
+    }
+
+    pub(crate) fn send_path_hello(
+        &mut self,
+        path: &ClientPathConfig,
+        now_us: u64,
+    ) -> Result<CoreOutbound, EngineError> {
+        let body = Body::PathHello(PathHello {
+            path_id: path.path_id,
+            if_index: path.if_index,
+            local_ip: path.local_ip,
+            mtu: path.mtu,
+            label: path.label.clone(),
+        });
+        if let Some(runtime) = self.paths.get_mut(&path.path_id) {
+            runtime.path_hellos_sent = runtime.path_hellos_sent.saturating_add(1);
+        }
+        self.send_control(path.path_id, body, now_us)
+    }
+
+    pub(crate) fn send_session_close(
+        &mut self,
+        path_id: u8,
+        reason: SessionCloseReason,
+        text: &str,
+        now_us: u64,
+    ) -> Result<CoreOutbound, EngineError> {
+        let body = Body::SessionClose(multilink_proto::SessionClose {
+            reason,
+            text: text.to_owned(),
+        });
+        self.send_control(path_id, body, now_us)
+    }
+
+    pub(crate) fn tick(&mut self, now_us: u64) -> Result<CoreOutput, EngineError> {
+        let mut output = CoreOutput::default();
+        self.release_due_inflight(now_us)?;
+        self.scheduler.tick(now_us);
+        let steps = self.reorder.poll(now_us);
+        append_reorder_steps(steps, &mut output);
+        if now_us >= self.next_heartbeat_at_us {
+            let interval = self.settings.heartbeat_interval_us.max(1);
+            self.next_heartbeat_at_us = now_us.saturating_add(interval);
+            self.heartbeat(now_us, &mut output)?;
+        }
+        self.pump_scheduler(now_us, &mut output)?;
+        self.sync_health_events(&mut output);
+        Ok(output)
+    }
+
+    pub(crate) fn submit_data(
+        &mut self,
+        payload: Vec<u8>,
+        now_us: u64,
+    ) -> Result<CoreOutput, EngineError> {
+        let max = usize::from(self.settings.accepted_mtu);
+        if payload.is_empty() {
+            return Err(EngineError::Codec(CodecError::EmptyData));
+        }
+        if payload.len() > max {
+            return Err(EngineError::PayloadTooLarge {
+                len: payload.len(),
+                max,
+            });
+        }
+        let result = self.scheduler.submit(payload, now_us);
+        let mut output = CoreOutput::default();
+        if let ScheduleOutcome::Sent { packet, path_ids } = result.outcome {
+            if path_ids.len() > 1 {
+                self.emit_redundant(&path_ids, &packet, now_us, &mut output)?;
+            } else if let Some(&path_id) = path_ids.first() {
+                self.emit_data(path_id, &packet, now_us, &mut output)?;
+            }
+        }
+        self.pump_scheduler(now_us, &mut output)?;
+        self.sync_health_events(&mut output);
+        Ok(output)
+    }
+
+    pub(crate) fn handle_datagram(
+        &mut self,
+        peer_addr: Option<SocketAddr>,
+        datagram: &[u8],
+        now_us: u64,
+    ) -> Result<CoreOutput, EngineError> {
+        let mut output = CoreOutput::default();
+        let opened = match self.transport.receive(datagram) {
+            Ok(opened) => opened,
+            Err(_) => return Ok(output),
+        };
+        let path_id = opened.packet.path_id;
+        self.paths.entry(path_id).or_default();
+
+        let body = opened.packet.body;
+        let seq = opened.seq;
+        let role = self.settings.role;
+
+        // On the server, non-PATH_HELLO traffic must come from an endpoint
+        // registered by an authenticated PATH_HELLO in this session. Allowing
+        // any registered path endpoint lets redundant copies (identical
+        // ciphertext/seq sent on several paths) arrive on any of them; the
+        // replay window still accepts only the first copy.
+        if role == SessionRole::Server && !matches!(body, Body::PathHello(_)) {
+            let endpoint_matches = peer_addr.is_some_and(|peer| {
+                self.paths
+                    .values()
+                    .any(|runtime| runtime.registered && runtime.endpoint == Some(peer))
+            });
+            if !endpoint_matches {
+                if !matches!(body, Body::Data(_)) {
+                    let steps = self.reorder.note_control(seq, now_us);
+                    append_reorder_steps(steps, &mut output);
+                }
+                return Ok(output);
+            }
+        }
+
+        match body {
+            Body::Data(data) => {
+                let len = data.len() as u64;
+                {
+                    let runtime = self.paths.entry(path_id).or_default();
+                    runtime.rx_datagrams = runtime.rx_datagrams.saturating_add(1);
+                    runtime.rx_data_packets = runtime.rx_data_packets.saturating_add(1);
+                    runtime.rx_data_bytes = runtime.rx_data_bytes.saturating_add(len);
+                }
+                let steps = self.reorder.push_data(seq, data, now_us);
+                append_reorder_steps(steps, &mut output);
+            }
+            Body::PathHello(hello) => {
+                self.paths.entry(path_id).or_default().rx_datagrams += 1;
+                let steps = self.reorder.note_control(seq, now_us);
+                append_reorder_steps(steps, &mut output);
+                if role == SessionRole::Server {
+                    self.handle_path_hello(path_id, hello, peer_addr, now_us, &mut output)?;
+                }
+            }
+            Body::PathAck(ack) => {
+                self.paths.entry(path_id).or_default().rx_datagrams += 1;
+                let steps = self.reorder.note_control(seq, now_us);
+                append_reorder_steps(steps, &mut output);
+                if role == SessionRole::Client {
+                    let runtime = self.paths.entry(path_id).or_default();
+                    runtime.path_acks_received = runtime.path_acks_received.saturating_add(1);
+                    runtime.last_ack_status = Some(ack.status);
+                    runtime.accepted_server_mtu = Some(ack.server_mtu);
+                    runtime.observed_endpoint = Some(SocketAddr::new(
+                        ip_from_bytes(ack.observed_ip),
+                        ack.observed_port,
+                    ));
+                    output.events.push(CoreEvent::PathAck {
+                        path_id,
+                        status: ack.status,
+                        server_mtu: ack.server_mtu,
+                        observed_ip: ack.observed_ip,
+                        observed_port: ack.observed_port,
+                    });
+                }
+            }
+            Body::Ping(ping) => {
+                let pong = {
+                    let runtime = self.paths.entry(path_id).or_default();
+                    runtime.rx_datagrams = runtime.rx_datagrams.saturating_add(1);
+                    let rx_lost = ping.path_seq.saturating_sub(runtime.rx_datagrams);
+                    Pong {
+                        ping_id: ping.ping_id,
+                        echo_time_us: ping.send_time_us,
+                        recv_time_us: now_us,
+                        send_time_us: now_us,
+                        path_seq: ping.path_seq,
+                        rx_bytes: runtime.rx_data_bytes,
+                        rx_packets: runtime.rx_data_packets,
+                        rx_lost,
+                        queue_delay_us: ping.queue_delay_us,
+                    }
+                };
+                let steps = self.reorder.note_control(seq, now_us);
+                append_reorder_steps(steps, &mut output);
+                output.events.push(CoreEvent::PingReceived {
+                    path_id,
+                    ping_id: ping.ping_id,
+                });
+                let reply = self.send_control_to(path_id, Body::Pong(pong), now_us, None)?;
+                output.outbound.push(reply);
+            }
+            Body::Pong(pong) => {
+                self.paths.entry(path_id).or_default().rx_datagrams += 1;
+                let steps = self.reorder.note_control(seq, now_us);
+                append_reorder_steps(steps, &mut output);
+                let pong_result = self
+                    .paths
+                    .get_mut(&path_id)
+                    .and_then(|runtime| runtime.feedback.on_pong(&pong, now_us));
+                if let Some((rtt_us, update)) = pong_result {
+                    self.scheduler.apply_metrics(update, now_us)?;
+                    self.scheduler.record_heartbeat_success(path_id, now_us)?;
+                    output.events.push(CoreEvent::PongReceived {
+                        path_id,
+                        ping_id: pong.ping_id,
+                        rtt_us,
+                    });
+                }
+            }
+            Body::PathClose => {
+                self.paths.entry(path_id).or_default().rx_datagrams += 1;
+                let steps = self.reorder.note_control(seq, now_us);
+                append_reorder_steps(steps, &mut output);
+                output.events.push(CoreEvent::PathClose { path_id });
+            }
+            Body::SessionClose(close) => {
+                self.paths.entry(path_id).or_default().rx_datagrams += 1;
+                let steps = self.reorder.note_control(seq, now_us);
+                append_reorder_steps(steps, &mut output);
+                output.events.push(CoreEvent::SessionClose {
+                    reason: close.reason,
+                    text: close.text,
+                });
+            }
+            Body::Error(error) => {
+                self.paths.entry(path_id).or_default().rx_datagrams += 1;
+                let steps = self.reorder.note_control(seq, now_us);
+                append_reorder_steps(steps, &mut output);
+                output.events.push(CoreEvent::RemoteError {
+                    code: error.code,
+                    text: error.text,
+                });
+            }
+        }
+        self.sync_health_events(&mut output);
+        Ok(output)
+    }
+
+    fn handle_path_hello(
+        &mut self,
+        path_id: u8,
+        hello: PathHello,
+        peer_addr: Option<SocketAddr>,
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        let status = if usize::from(hello.path_id) >= self.settings.max_paths {
+            PathAckStatus::PathLimit
+        } else if hello.mtu > self.settings.accepted_mtu {
+            PathAckStatus::Mtu
+        } else {
+            PathAckStatus::Accepted
+        };
+
+        if status == PathAckStatus::Accepted {
+            self.register_hello_path(path_id, now_us)?;
+            let runtime = self.paths.entry(path_id).or_default();
+            runtime.endpoint = peer_addr;
+            runtime.peer_mtu = Some(hello.mtu);
+            runtime.last_ack_status = None;
+            output.events.push(CoreEvent::PathRegistered {
+                path_id,
+                mtu: hello.mtu,
+            });
+        }
+
+        let (observed_ip, observed_port) = peer_addr.map_or(([0u8; 16], 0), |addr| {
+            (ip_to_mapped_bytes(addr.ip()), addr.port())
+        });
+        let ack = PathAck {
+            path_id,
+            status,
+            observed_ip,
+            observed_port,
+            server_mtu: self.settings.accepted_mtu,
+            server_time_us: now_us,
+        };
+        let reply = self.send_control_to(path_id, Body::PathAck(ack), now_us, peer_addr)?;
+        output.outbound.push(reply);
+        Ok(())
+    }
+
+    fn heartbeat(&mut self, now_us: u64, output: &mut CoreOutput) -> Result<(), EngineError> {
+        let ids: Vec<u8> = self
+            .paths
+            .iter()
+            .filter(|(_, runtime)| runtime.registered)
+            .map(|(&id, _)| id)
+            .collect();
+        for path_id in ids {
+            let Some(health) = self.scheduler.health(path_id) else {
+                continue;
+            };
+            let has_pending = self
+                .paths
+                .get(&path_id)
+                .is_some_and(|runtime| runtime.feedback.pending_ping().is_some());
+            if has_pending {
+                if let Some(runtime) = self.paths.get_mut(&path_id) {
+                    runtime.feedback.on_heartbeat_miss();
+                }
+                self.scheduler.record_heartbeat_miss(path_id, now_us)?;
+            }
+            let health_after = self.scheduler.health(path_id).unwrap_or(health);
+            let skip_dead_probe = if health_after == HealthState::Dead {
+                self.paths
+                    .get(&path_id)
+                    .and_then(|runtime| runtime.last_ping_at_us)
+                    .is_some_and(|last| {
+                        now_us < last.saturating_add(self.settings.dead_probe_interval_us)
+                    })
+            } else {
+                false
+            };
+            if !skip_dead_probe {
+                self.send_ping(path_id, now_us, output)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn send_ping(
+        &mut self,
+        path_id: u8,
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        let queue_delay_us = self
+            .scheduler
+            .path_snapshot(path_id, now_us)
+            .map(|snapshot| snapshot.queue_delay_us.min(u64::from(u32::MAX)) as u32)
+            .unwrap_or(0);
+        let ping_id = self.next_ping_id;
+        self.next_ping_id = self.next_ping_id.saturating_add(1);
+        let (path_seq, rx_bytes, rx_packets) = {
+            let runtime = self.paths.entry(path_id).or_default();
+            (
+                runtime.tx_path_seq.saturating_add(1),
+                runtime.rx_data_bytes,
+                runtime.rx_data_packets,
+            )
+        };
+        let body = Body::Ping(Ping {
+            ping_id,
+            send_time_us: now_us,
+            path_seq,
+            rx_bytes,
+            rx_packets,
+            rx_lost: 0,
+            queue_delay_us,
+        });
+        let outbound = self.send_control_to(path_id, body, now_us, None)?;
+        let runtime = self.paths.entry(path_id).or_default();
+        runtime.feedback.on_ping_sent(ping_id, now_us, path_id);
+        runtime.last_ping_at_us = Some(now_us);
+        output.outbound.push(outbound);
+        Ok(())
+    }
+
+    fn emit_data(
+        &mut self,
+        path_id: u8,
+        payload: &[u8],
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        let packet = InnerPacket::new(path_id, now_us, Body::Data(payload.to_vec()));
+        let datagram = match self.transport.send(&packet) {
+            Ok(datagram) => datagram,
+            Err(error) => {
+                let _ = self
+                    .scheduler
+                    .release_in_flight(path_id, payload.len() as u64);
+                return Err(error.into());
+            }
+        };
+        let destination = if self.settings.role == SessionRole::Server {
+            self.paths
+                .get(&path_id)
+                .and_then(|runtime| runtime.endpoint)
+        } else {
+            None
+        };
+        if self.settings.role == SessionRole::Server && destination.is_none() {
+            let _ = self
+                .scheduler
+                .release_in_flight(path_id, payload.len() as u64);
+            return Ok(());
+        }
+        if let Some(runtime) = self.paths.get_mut(&path_id) {
+            runtime.tx_path_seq = runtime.tx_path_seq.saturating_add(1);
+        }
+        let release_delay = self
+            .scheduler
+            .path_snapshot(path_id, now_us)
+            .map(|snapshot| snapshot.srtt_us)
+            .unwrap_or(1)
+            .max(1);
+        self.inflight.push_back(InflightEntry {
+            path_id,
+            bytes: payload.len() as u64,
+            release_at_us: now_us.saturating_add(release_delay),
+        });
+        output.outbound.push(CoreOutbound {
+            path_id,
+            destination,
+            datagram,
+        });
+        Ok(())
+    }
+
+    fn emit_redundant(
+        &mut self,
+        path_ids: &[u8],
+        payload: &[u8],
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        let Some(&primary_path) = path_ids.first() else {
+            return Ok(());
+        };
+        let packet = InnerPacket::new(primary_path, now_us, Body::Data(payload.to_vec()));
+        let datagram = match self.transport.send(&packet) {
+            Ok(datagram) => datagram,
+            Err(error) => {
+                for &path_id in path_ids {
+                    let _ = self
+                        .scheduler
+                        .release_in_flight(path_id, payload.len() as u64);
+                }
+                return Err(error.into());
+            }
+        };
+        for &path_id in path_ids {
+            let destination = if self.settings.role == SessionRole::Server {
+                self.paths
+                    .get(&path_id)
+                    .and_then(|runtime| runtime.endpoint)
+            } else {
+                None
+            };
+            if self.settings.role == SessionRole::Server && destination.is_none() {
+                let _ = self
+                    .scheduler
+                    .release_in_flight(path_id, payload.len() as u64);
+                continue;
+            }
+            if let Some(runtime) = self.paths.get_mut(&path_id) {
+                runtime.tx_path_seq = runtime.tx_path_seq.saturating_add(1);
+            }
+            let release_delay = self
+                .scheduler
+                .path_snapshot(path_id, now_us)
+                .map(|snapshot| snapshot.srtt_us)
+                .unwrap_or(1)
+                .max(1);
+            self.inflight.push_back(InflightEntry {
+                path_id,
+                bytes: payload.len() as u64,
+                release_at_us: now_us.saturating_add(release_delay),
+            });
+            output.outbound.push(CoreOutbound {
+                path_id,
+                destination,
+                datagram: datagram.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn pump_scheduler(&mut self, now_us: u64, output: &mut CoreOutput) -> Result<(), EngineError> {
+        loop {
+            let results = self.scheduler.poll(now_us);
+            if results.is_empty() {
+                break;
+            }
+            for result in results {
+                if let ScheduleOutcome::Sent { packet, path_ids } = result.outcome {
+                    if path_ids.len() > 1 {
+                        self.emit_redundant(&path_ids, &packet, now_us, output)?;
+                    } else if let Some(&path_id) = path_ids.first() {
+                        self.emit_data(path_id, &packet, now_us, output)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn release_due_inflight(&mut self, now_us: u64) -> Result<(), EngineError> {
+        let mut remaining = VecDeque::new();
+        while let Some(entry) = self.inflight.pop_front() {
+            if entry.release_at_us <= now_us {
+                match self.scheduler.release_in_flight(entry.path_id, entry.bytes) {
+                    Ok(()) => {}
+                    Err(SchedulerError::UnknownPath(_)) | Err(SchedulerError::InvalidPathId(_)) => {
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                remaining.push_back(entry);
+            }
+        }
+        self.inflight = remaining;
+        Ok(())
+    }
+
+    fn sync_health_events(&mut self, output: &mut CoreOutput) {
+        let ids: Vec<u8> = self.paths.keys().copied().collect();
+        for path_id in ids {
+            let Some(health) = self.scheduler.health(path_id) else {
+                continue;
+            };
+            let Some(runtime) = self.paths.get_mut(&path_id) else {
+                continue;
+            };
+            if !runtime.registered || runtime.last_health == health {
+                continue;
+            }
+            let from = runtime.last_health;
+            runtime.last_health = health;
+            output.events.push(CoreEvent::HealthChanged {
+                path_id,
+                from,
+                to: health,
+            });
+        }
+    }
+
+    pub(crate) fn next_timer_us(&self) -> Option<u64> {
+        let gap = self.reorder.gap_deadline_us();
+        Some(match gap {
+            Some(gap) => gap.min(self.next_heartbeat_at_us),
+            None => self.next_heartbeat_at_us,
+        })
+    }
+
+    pub(crate) fn all_registered_paths_dead(&self) -> bool {
+        let mut any = false;
+        for (&path_id, runtime) in &self.paths {
+            if !runtime.registered {
+                continue;
+            }
+            any = true;
+            if self.scheduler.health(path_id) != Some(HealthState::Dead) {
+                return false;
+            }
+        }
+        any
+    }
+
+    pub(crate) fn snapshots(&mut self, now_us: u64) -> Vec<PathSnapshot> {
+        self.scheduler.snapshots(now_us)
+    }
+
+    pub(crate) fn transport_stats(&self) -> &TransportStats {
+        self.transport.stats()
+    }
+
+    pub(crate) fn scheduler_stats(&self) -> &SchedulerStats {
+        self.scheduler.stats()
+    }
+
+    pub(crate) fn reorder_stats(&self) -> &ReorderStats {
+        self.reorder.stats()
+    }
+
+    pub(crate) fn path_ack_count(&self, path_id: u8) -> u64 {
+        self.paths
+            .get(&path_id)
+            .map_or(0, |runtime| runtime.path_acks_received)
+    }
+
+    pub(crate) fn path_hello_count(&self, path_id: u8) -> u64 {
+        self.paths
+            .get(&path_id)
+            .map_or(0, |runtime| runtime.path_hellos_sent)
+    }
+}
+
+fn append_reorder_steps(steps: Vec<ReorderStep>, output: &mut CoreOutput) {
+    for step in steps {
+        if let ReorderStep::Delivered(delivered) = step {
+            output.delivered.push(delivered.data);
+        }
+    }
+}
+
+fn ip_to_mapped_bytes(ip: IpAddr) -> [u8; 16] {
+    match ip {
+        IpAddr::V4(v4) => {
+            let mut out = [0u8; 16];
+            out[10] = 0xff;
+            out[11] = 0xff;
+            out[12..16].copy_from_slice(&v4.octets());
+            out
+        }
+        IpAddr::V6(v6) => v6.octets(),
+    }
+}
+
+fn ip_from_bytes(bytes: [u8; 16]) -> IpAddr {
+    if bytes[..10] == [0u8; 10] && bytes[10] == 0xff && bytes[11] == 0xff {
+        IpAddr::V4(std::net::Ipv4Addr::new(
+            bytes[12], bytes[13], bytes[14], bytes[15],
+        ))
+    } else {
+        IpAddr::V6(std::net::Ipv6Addr::from(bytes))
+    }
+}

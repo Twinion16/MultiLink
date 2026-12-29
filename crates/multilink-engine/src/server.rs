@@ -1,0 +1,419 @@
+//! Portable server aggregation engine state machine.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::{IpAddr, SocketAddr};
+
+use multilink_proto::handshake::accept_handshake;
+use multilink_proto::{
+    OuterFrame, PathSnapshot, ReorderStats, ResponsePayload, SchedulerStats, TransportStats,
+    decode_outer_frame, encode_outer_frame, random_bytes,
+};
+
+use crate::config::ServerConfig;
+use crate::error::EngineError;
+use crate::session::{CoreEvent, CoreOutput, SessionCore, SessionSettings};
+
+const RATE_WINDOW_US: u64 = 1_000_000;
+const MAX_TRACKED_RATE_IPS: usize = 4096;
+
+/// Outbound datagram addressed to a peer endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerOutbound {
+    pub destination: SocketAddr,
+    pub path_id: Option<u8>,
+    pub datagram: Vec<u8>,
+}
+
+/// In-order inner packet delivered from one session to the OS tunnel device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerDelivery {
+    pub session_id: u64,
+    pub payload: Vec<u8>,
+}
+
+/// Server event emitted by engine operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerEvent {
+    SessionEstablished { session_id: u64 },
+    SessionClosed { session_id: u64 },
+    SessionExpired { session_id: u64 },
+    HandshakeRejected { reason: String },
+    RateLimited { source: IpAddr },
+    SessionLimitReached,
+    MalformedDatagram,
+    UnknownSession { session_id: u64 },
+    Core { session_id: u64, event: CoreEvent },
+}
+
+/// Output of one server engine operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerOutput {
+    pub outbound: Vec<ServerOutbound>,
+    pub delivered: Vec<ServerDelivery>,
+    pub events: Vec<ServerEvent>,
+}
+
+/// Per-session diagnostics snapshot.
+#[derive(Debug, Clone)]
+pub struct SessionMetrics {
+    pub session_id: u64,
+    pub paths: Vec<PathSnapshot>,
+    pub scheduler: SchedulerStats,
+    pub reorder: ReorderStats,
+    pub transport: TransportStats,
+    pub last_activity_us: u64,
+}
+
+/// Server diagnostics snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct ServerMetrics {
+    pub sessions: Vec<SessionMetrics>,
+    pub malformed_datagrams: u64,
+    pub handshake_accepts: u64,
+    pub handshake_rejections: u64,
+    pub rate_limited: u64,
+    pub session_limit_hits: u64,
+    pub unknown_session_drops: u64,
+}
+
+struct ServerSession {
+    core: SessionCore,
+    last_activity_us: u64,
+}
+
+#[derive(Default)]
+struct HandshakeRateLimiter {
+    global: VecDeque<u64>,
+    per_ip: HashMap<IpAddr, VecDeque<u64>>,
+}
+
+impl HandshakeRateLimiter {
+    fn prune(queue: &mut VecDeque<u64>, cutoff_us: Option<u64>) {
+        let Some(cutoff_us) = cutoff_us else {
+            return;
+        };
+        while queue
+            .front()
+            .is_some_and(|timestamp| *timestamp <= cutoff_us)
+        {
+            queue.pop_front();
+        }
+    }
+
+    fn allow(&mut self, ip: IpAddr, now_us: u64, per_ip_limit: u32, global_limit: u32) -> bool {
+        let cutoff_us = now_us.checked_sub(RATE_WINDOW_US);
+        Self::prune(&mut self.global, cutoff_us);
+        if self.per_ip.len() >= MAX_TRACKED_RATE_IPS && !self.per_ip.contains_key(&ip) {
+            self.per_ip.retain(|_, queue| {
+                Self::prune(queue, cutoff_us);
+                !queue.is_empty()
+            });
+            if self.per_ip.len() >= MAX_TRACKED_RATE_IPS {
+                return false;
+            }
+        }
+        let (per_ip_ok, global_ok) = {
+            let queue = self.per_ip.entry(ip).or_default();
+            Self::prune(queue, cutoff_us);
+            (
+                (queue.len() as u64) < u64::from(per_ip_limit),
+                (self.global.len() as u64) < u64::from(global_limit),
+            )
+        };
+        let allowed = per_ip_ok && global_ok;
+        if allowed {
+            self.per_ip.entry(ip).or_default().push_back(now_us);
+            self.global.push_back(now_us);
+        } else if self.per_ip.get(&ip).is_some_and(VecDeque::is_empty) {
+            self.per_ip.remove(&ip);
+        }
+        allowed
+    }
+}
+
+/// Portable MultiLink aggregation server engine.
+pub struct ServerEngine {
+    config: ServerConfig,
+    sessions: BTreeMap<u64, ServerSession>,
+    rate_limiter: HandshakeRateLimiter,
+    malformed_datagrams: u64,
+    handshake_accepts: u64,
+    handshake_rejections: u64,
+    rate_limited: u64,
+    session_limit_hits: u64,
+    unknown_session_drops: u64,
+}
+
+impl ServerEngine {
+    /// Construct a server engine after validating configuration.
+    pub fn new(config: ServerConfig) -> Result<Self, EngineError> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            sessions: BTreeMap::new(),
+            rate_limiter: HandshakeRateLimiter::default(),
+            malformed_datagrams: 0,
+            handshake_accepts: 0,
+            handshake_rejections: 0,
+            rate_limited: 0,
+            session_limit_hits: 0,
+            unknown_session_drops: 0,
+        })
+    }
+
+    /// Active session IDs in ascending order.
+    pub fn session_ids(&self) -> Vec<u64> {
+        self.sessions.keys().copied().collect()
+    }
+
+    /// Number of active sessions.
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Handle one UDP datagram received from `source`.
+    pub fn handle_datagram(
+        &mut self,
+        source: SocketAddr,
+        datagram: &[u8],
+        now_us: u64,
+    ) -> Result<ServerOutput, EngineError> {
+        let mut output = ServerOutput::default();
+        let frame = match decode_outer_frame(datagram) {
+            Ok(frame) => frame,
+            Err(_) => {
+                self.malformed_datagrams = self.malformed_datagrams.saturating_add(1);
+                output.events.push(ServerEvent::MalformedDatagram);
+                return Ok(output);
+            }
+        };
+        match frame {
+            OuterFrame::HandshakeInit { .. } => {
+                self.handle_handshake(source, &frame, now_us, &mut output)?;
+            }
+            OuterFrame::HandshakeResp { .. } => {
+                self.handshake_rejections = self.handshake_rejections.saturating_add(1);
+                output.events.push(ServerEvent::HandshakeRejected {
+                    reason: "unexpected HANDSHAKE_RESP".to_owned(),
+                });
+            }
+            OuterFrame::Encrypted(encrypted) => {
+                let session_id = encrypted.session_id;
+                let Some(session) = self.sessions.get_mut(&session_id) else {
+                    self.unknown_session_drops = self.unknown_session_drops.saturating_add(1);
+                    output
+                        .events
+                        .push(ServerEvent::UnknownSession { session_id });
+                    return Ok(output);
+                };
+                let core_output = session
+                    .core
+                    .handle_datagram(Some(source), datagram, now_us)?;
+                session.last_activity_us = now_us;
+                let closed = append_core_output(session_id, core_output, &mut output);
+                if closed {
+                    self.sessions.remove(&session_id);
+                    output
+                        .events
+                        .push(ServerEvent::SessionClosed { session_id });
+                }
+            }
+        }
+        Ok(output)
+    }
+
+    fn handle_handshake(
+        &mut self,
+        source: SocketAddr,
+        frame: &OuterFrame,
+        now_us: u64,
+        output: &mut ServerOutput,
+    ) -> Result<(), EngineError> {
+        if !self.rate_limiter.allow(
+            source.ip(),
+            now_us,
+            self.config.handshake_rate_per_ip_per_sec,
+            self.config.handshake_rate_global_per_sec,
+        ) {
+            self.rate_limited = self.rate_limited.saturating_add(1);
+            output.events.push(ServerEvent::RateLimited {
+                source: source.ip(),
+            });
+            return Ok(());
+        }
+        if self.sessions.len() >= self.config.max_sessions {
+            self.session_limit_hits = self.session_limit_hits.saturating_add(1);
+            output.events.push(ServerEvent::SessionLimitReached);
+            return Ok(());
+        }
+        let responder = match accept_handshake(&self.config.responder, frame, now_us) {
+            Ok(responder) => responder,
+            Err(error) => {
+                self.handshake_rejections = self.handshake_rejections.saturating_add(1);
+                output.events.push(ServerEvent::HandshakeRejected {
+                    reason: error.to_string(),
+                });
+                return Ok(());
+            }
+        };
+        let session_id = self.generate_session_id()?;
+        let payload = ResponsePayload {
+            session_id,
+            server_time_us: now_us,
+            accepted_mtu: self.config.accepted_mtu,
+            server_capabilities: self.config.capabilities,
+            server_label: self.config.server_label.clone(),
+        };
+        let (server_hello, established) = match responder.respond(payload) {
+            Ok(result) => result,
+            Err(error) => {
+                self.handshake_rejections = self.handshake_rejections.saturating_add(1);
+                output.events.push(ServerEvent::HandshakeRejected {
+                    reason: error.to_string(),
+                });
+                return Ok(());
+            }
+        };
+        let settings = SessionSettings::for_server(&self.config);
+        let core = SessionCore::new(established, settings, &[], now_us)?;
+        self.sessions.insert(
+            session_id,
+            ServerSession {
+                core,
+                last_activity_us: now_us,
+            },
+        );
+        self.handshake_accepts = self.handshake_accepts.saturating_add(1);
+        let datagram = encode_outer_frame(&server_hello.frame)?;
+        output.outbound.push(ServerOutbound {
+            destination: source,
+            path_id: None,
+            datagram,
+        });
+        output
+            .events
+            .push(ServerEvent::SessionEstablished { session_id });
+        Ok(())
+    }
+
+    fn generate_session_id(&self) -> Result<u64, EngineError> {
+        for _ in 0..16 {
+            let bytes =
+                random_bytes::<8>().map_err(|error| EngineError::Random(error.to_string()))?;
+            let session_id = u64::from_be_bytes(bytes);
+            if session_id != 0 && !self.sessions.contains_key(&session_id) {
+                return Ok(session_id);
+            }
+        }
+        Err(EngineError::Random(
+            "unable to generate a unique non-zero session id".to_owned(),
+        ))
+    }
+
+    /// Submit return-path inner IP data for one session.
+    pub fn send_data(
+        &mut self,
+        session_id: u64,
+        payload: Vec<u8>,
+        now_us: u64,
+    ) -> Result<ServerOutput, EngineError> {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return Err(EngineError::UnknownSession(session_id));
+        };
+        let core_output = session.core.submit_data(payload, now_us)?;
+        session.last_activity_us = now_us;
+        let mut output = ServerOutput::default();
+        let closed = append_core_output(session_id, core_output, &mut output);
+        if closed {
+            self.sessions.remove(&session_id);
+            output
+                .events
+                .push(ServerEvent::SessionClosed { session_id });
+        }
+        Ok(output)
+    }
+
+    /// Advance timers, heartbeats, reorder buffers and scheduler queues for all sessions.
+    pub fn tick(&mut self, now_us: u64) -> Result<ServerOutput, EngineError> {
+        let ids: Vec<u64> = self.sessions.keys().copied().collect();
+        let mut output = ServerOutput::default();
+        let mut closed = Vec::new();
+        let mut expired = Vec::new();
+        for session_id in ids {
+            let Some(session) = self.sessions.get_mut(&session_id) else {
+                continue;
+            };
+            let core_output = session.core.tick(now_us)?;
+            let session_closed = append_core_output(session_id, core_output, &mut output);
+            if session_closed {
+                closed.push(session_id);
+            } else if now_us.saturating_sub(session.last_activity_us) >= self.config.idle_timeout_us
+            {
+                expired.push(session_id);
+            }
+        }
+        for session_id in closed {
+            self.sessions.remove(&session_id);
+            output
+                .events
+                .push(ServerEvent::SessionClosed { session_id });
+        }
+        for session_id in expired {
+            self.sessions.remove(&session_id);
+            output
+                .events
+                .push(ServerEvent::SessionExpired { session_id });
+        }
+        Ok(output)
+    }
+
+    /// Snapshot current server/session diagnostics.
+    pub fn metrics(&mut self, now_us: u64) -> ServerMetrics {
+        let mut sessions = Vec::with_capacity(self.sessions.len());
+        for (&session_id, session) in &mut self.sessions {
+            sessions.push(SessionMetrics {
+                session_id,
+                paths: session.core.snapshots(now_us),
+                scheduler: session.core.scheduler_stats().clone(),
+                reorder: session.core.reorder_stats().clone(),
+                transport: session.core.transport_stats().clone(),
+                last_activity_us: session.last_activity_us,
+            });
+        }
+        ServerMetrics {
+            sessions,
+            malformed_datagrams: self.malformed_datagrams,
+            handshake_accepts: self.handshake_accepts,
+            handshake_rejections: self.handshake_rejections,
+            rate_limited: self.rate_limited,
+            session_limit_hits: self.session_limit_hits,
+            unknown_session_drops: self.unknown_session_drops,
+        }
+    }
+}
+
+fn append_core_output(session_id: u64, core_output: CoreOutput, output: &mut ServerOutput) -> bool {
+    let mut closed = false;
+    for outbound in core_output.outbound {
+        if let Some(destination) = outbound.destination {
+            output.outbound.push(ServerOutbound {
+                destination,
+                path_id: Some(outbound.path_id),
+                datagram: outbound.datagram,
+            });
+        }
+    }
+    for payload in core_output.delivered {
+        output.delivered.push(ServerDelivery {
+            session_id,
+            payload,
+        });
+    }
+    for event in core_output.events {
+        if matches!(event, CoreEvent::SessionClose { .. }) {
+            closed = true;
+        }
+        output.events.push(ServerEvent::Core { session_id, event });
+    }
+    closed
+}

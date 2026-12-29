@@ -128,8 +128,8 @@ Out of scope for v1:
 |---|---|---|---|
 | NFR-001 | Single-flow aggregate throughput in simulation, equal low-loss paths | ≥90% of sum of path capacities | Automated simulation |
 | NFR-002 | Single-flow aggregate throughput in simulation, asymmetric paths | ≥80% of sum, no path starvation | Automated simulation |
-| NFR-003 | Tunnel overhead at 1400-byte inner MTU | ≤5% bytes | Packet-size accounting test |
-| NFR-004 | Failover time after last successful heartbeat | ≤2 s | Simulation + field test |
+| NFR-003 | Tunnel overhead at 1400-byte inner MTU | MultiLink protocol overhead ≤5% bytes (50-byte DATA overhead: 34,482 ppm at 1400, 39,936 ppm at 1202); wire overhead including outer IPv4+UDP (52,774 ppm at 1400; 60,937 ppm at 1202) reported separately with >5% warning | Packet-size accounting test (ADR-0042) |
+| NFR-004 | Failover time from outage start (path stops delivering) to Suspect/removal from scheduling | ≤2 s operational target; last-successful-PONG-to-Suspect reported separately as diagnostic (phase-dependent; SIM-003: 2,000,000 us outage-to-Suspect vs 2,979,222 us last-PONG-to-Suspect) | Simulation + field test (ADR-0042) |
 | NFR-005 | Reconnect after full session loss | ≤5 s with backoff | Integration test |
 | NFR-006 | CPU at 200 Mbps aggregate on the reference laptop | ≤1 core | Benchmark |
 | NFR-007 | Client memory steady state | ≤200 MB | Benchmark |
@@ -196,7 +196,7 @@ These are acceptance targets, not measured results. Real internet performance is
 | M0 | All required docs exist and agree; environment verified; 10 research questions answered; architecture, threat model, milestones and risks reviewed by user; no implementation started. |
 | M1 | `discover --json` enumerates every adapter with required fields; USB tether classification verified with both phones **or explicitly recorded as pending/unverified**; PnP bus/service evidence and manual override (FR-004) implemented and tested, with two-phone field behavior recorded or pending; per-interface probes work without admin; tests pass; no routes/DNS/firewall/adapter changes. *(Status 2026-12-22: implementation + PnP/override + CI/license tooling + 46 tests + Wi-Fi probes/override verified; M1 formal closure remains pending two-phone field characterization and review/acceptance.)* |
 | M2 | Protocol codec, handshake, replay window, reorder buffer and scheduler pass deterministic tests; simulation covers 2–4 paths with delay/loss/bandwidth changes; benchmarks recorded. *(Status 2026-12-29: 80 protocol unit tests, 15 protocol property tests, 2 config property tests, 18 simulator tests = 161 workspace tests; 12/12 **simulated** scenarios and 92/92 checks for default seed and seeds 1–12; 12 Criterion benchmarks recorded; property tests implemented in ADR-0038; partial secret zeroization via `zeroize` ADR-0040 with `snow` internal-state limitation documented. Hosted GitHub Actions CI (Windows fmt/clippy/test + license script/`cargo-deny`) passes on `def2ad7` (ADR-0039). Fuzz smoke is not implemented and full key-state zeroization is pending, so formal M2 closure remains open — see `PROJECT_STATE.md` §9.4–§9.4.3/§10.5.)* |
-| M3 | Local Linux server in WSL2; two paths; ordered reconstruction; failover ≤2 s; reconnect ≤5 s; throughput target met in simulation; overhead measured. |
+| M3 | Local Linux server in WSL2; two paths; ordered reconstruction; failover ≤2 s; reconnect ≤5 s; throughput target met in simulation; overhead measured. *(Status 2026-12-29: **in progress** — portable `multilink-engine` session/path engine + real `127.0.0.1` UDP loopback tests pass locally (16 tests; workspace 177); no Linux TUN/NAT server, WSL2 run, interface-bound sockets or field measurements yet. WSL2/Kali and nightly/cargo-fuzz environment plans await approval in `docs/APPROVAL_PLANS.md`.)* |
 | M4 | Wintun adapter up; ping/HTTP/DNS through tunnel; routes and DNS applied and removed; crash recovery verified; IPv6 behavior documented; user approval recorded for each privileged test. |
 | M5 | Public VPS; two phones on independent networks; real aggregate throughput and failover measured and reported with caveats; server deployable from docs. |
 | M6 | Desktop app connect/disconnect, live stats, config, logs, diagnostics; no fake data; usability walkthrough completed. |
@@ -204,14 +204,14 @@ These are acceptance targets, not measured results. Real internet performance is
 
 ## 7. Open requirements questions
 
-1. Is IPv6 required at v1 launch, or is IPv4-only with explicit leak blocking acceptable?
+1. Is IPv6 required at v1 launch, or is IPv4-only with explicit leak blocking acceptable? *(Resolved ADR-0042: IPv4 inner only with explicit IPv6 leak block at v1; capture verification at M4/G3.)*
 2. Should the first UI be CLI-only for M1–M5, with the desktop app strictly M6?
 3. Is a kill switch required at v1, or can it be a documented post-v1 feature?
-4. Should the server support multiple users at v1, or one client per server?
+4. Should the server support multiple users at v1, or one client per server? *(Resolved ADR-0042: single-tenant v1 with client key allowlist + deployment PSK.)*
 5. What is the acceptable monthly VPS cost/bandwidth budget for M5?
 6. Are the two Android phones able to share Wi-Fi over USB tethering on their OEM firmware?
 7. What Windows 10 support level is required, if any?
 8. Is code signing budget available for release binaries?
-9. Does NFR-003's ≤5% byte-overhead target count outer IPv4+UDP headers? (At inner MTU 1400 protocol overhead is 34,482 ppm but wire overhead is 52,774 ppm; at effective MTU 1202 they are 39,936 ppm and 60,937 ppm — see ADR-0036.)
-10. Does NFR-004's 2 s failover target measure from outage start (SIM-003: exactly 2,000,000 us to Suspect) or from the last successful PONG (2,979,222 us)?
-11. When should key zeroization (`zeroize`/`secrecy`) and key-lifetime tests be added — M3 client/server engine or M4 service hardening? (ADR-0037)
+9. ~~Does NFR-003's ≤5% byte-overhead target count outer IPv4+UDP headers?~~ *(Resolved ADR-0042: target applies to MultiLink 50-byte protocol overhead; wire overhead reported alongside with warning.)*
+10. ~~Does NFR-004's 2 s failover target measure from outage start or from the last successful PONG?~~ *(Resolved ADR-0042: operational target from outage start to Suspect; last-PONG diagnostic reported separately.)*
+11. When should key zeroization (`zeroize`/`secrecy`) and key-lifetime tests be added — M3 client/server engine or M4 service hardening? *(Partial zeroization landed ADR-0040; full `snow` internal-state zeroization/secret storage still open for M3/M4.)*

@@ -1,12 +1,12 @@
 # MultiLink Wire Protocol v1 (Draft)
 
-**Status:** Draft v1; direction approved at G0. M2 protocol core (`multilink-proto`) implemented and deterministically simulated (`multilink-sim`); no real UDP transport, client engine or server yet.
+**Status:** Draft v1; direction approved at G0. M2 protocol core (`multilink-proto`) implemented and deterministically simulated (`multilink-sim`); M3 portable session engine (`multilink-engine`) and real UDP loopback transport implemented/tested locally; no Linux TUN/NAT aggregation server, platform interface-bound transport or Wintun yet.
 **Last updated:** 2026-12-29
 **Audience:** Implementers of `multilink-proto`, client and server.
 
 This document specifies the intended v1 protocol. It is deliberately conservative: it uses the Noise Protocol Framework and standard AEAD primitives, avoids custom cryptography, and keeps the data plane unreliable (no tunnel-level retransmission).
 
-**Implementation status (M2, 2026-12-26; property/zeroization follow-ups 2026-12-29):** `crates/multilink-proto` implements the wire codec, the `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (80 deterministic unit tests + 15 property tests). `crates/multilink-core` adds 2 config property tests; `crates/multilink-sim` wires the protocol crate into a seeded virtual-clock simulator (12 scenarios, 18 tests). No real UDP sockets, TUN device, client engine, aggregation server or Wintun adapter exist yet. Subsections marked "M2 implementation note" record behavior fixed by the implementation and remaining gaps: no fuzz suite yet, only partial secret zeroization (our own secret types wipe via `zeroize`; `snow 0.10.3` internal handshake/transport state is not wiped), and simulator-only feedback/accounting caveats.
+**Implementation status (M2 2026-12-26; property/zeroization/M3 engine follow-ups 2026-12-29):** `crates/multilink-proto` implements the wire codec, the `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (80 deterministic unit tests + 15 property tests). `crates/multilink-core` adds 2 config property tests; `crates/multilink-sim` wires the protocol crate into a seeded virtual-clock simulator (12 scenarios, 18 tests). `crates/multilink-engine` adds portable client/server session state machines and nonblocking real UDP loopback wrappers/tests (16 tests); no Linux TUN/NAT aggregation server, platform interface-bound sockets, Wintun adapter or client/server binaries exist yet. Subsections marked "M2 implementation note" record behavior fixed by the implementation and remaining gaps: no fuzz suite yet, only partial secret zeroization (our own secret types wipe via `zeroize`; `snow 0.10.3` internal handshake/transport state is not wiped), and simulator-only feedback/accounting caveats. ADR-0042 resolves the v1 protocol scope/requirement questions; ADR-0041 records the M3 engine/UDP slice.
 
 ---
 
@@ -494,7 +494,7 @@ The wire protocol does not mandate a scheduler, but both sides SHOULD implement 
 
 ## 14. Test vectors and interoperability
 
-**M2 implementation status (2026-12-29, including property-test and partial-zeroization follow-ups):** deterministic unit tests in `crates/multilink-proto` cover codec round trips and malformed inputs, Noise handshake success/failure/timestamp boundaries, replay boundaries, out-of-order transport decrypt and tamper rejection, reorder gaps/timeouts/overflow/control interleaving, scheduler distribution/health/pacing/redundant behavior, and partial secret zeroization (80 tests). Fixed deterministic handshake tests use a test-only fixed ephemeral key helper. `crates/multilink-proto/tests/property.rs` adds 15 property tests (fixed seed `0x4D756C74694C696E`, 64 cases, bounded inputs: arbitrary/mutated handshake and transport datagrams, codec/handshake round trips, canonical re-encoding, replay, reorder and scheduler properties), and `crates/multilink-core/tests/config_property.rs` adds 2 config properties; workspace total is **161 tests**. `crates/multilink-sim` exercises the real `multilink-proto` handshake, transport, replay, reorder and scheduler in a seeded virtual-clock simulator (12 scenarios, 18 tests); `cargo bench -p multilink-proto` records codec/crypto/reorder/scheduler baselines (see `TEST_STRATEGY.md` §0.1–§0.1.3). **Still pending:** fuzz targets and smoke runs, independent-implementation interop, full zeroization of `snow` internal state, and execution of the M2 tests on Linux/WSL2 (only Windows was run for M2).
+**M2 implementation status (2026-12-29, including property-test and partial-zeroization follow-ups):** deterministic unit tests in `crates/multilink-proto` cover codec round trips and malformed inputs, Noise handshake success/failure/timestamp boundaries, replay boundaries, out-of-order transport decrypt and tamper rejection, reorder gaps/timeouts/overflow/control interleaving, scheduler distribution/health/pacing/redundant behavior, and partial secret zeroization (80 tests). Fixed deterministic handshake tests use a test-only fixed ephemeral key helper. `crates/multilink-proto/tests/property.rs` adds 15 property tests (fixed seed `0x4D756C74694C696E`, 64 cases, bounded inputs: arbitrary/mutated handshake and transport datagrams, codec/handshake round trips, canonical re-encoding, replay, reorder and scheduler properties), and `crates/multilink-core/tests/config_property.rs` adds 2 config properties; workspace total is **177 tests** (including 16 in `multilink-engine`: portable client/server session engine + real `127.0.0.1` UDP loopback tests). `crates/multilink-sim` exercises the real `multilink-proto` handshake, transport, replay, reorder and scheduler in a seeded virtual-clock simulator (12 scenarios, 18 tests); `cargo bench -p multilink-proto` records codec/crypto/reorder/scheduler baselines (see `TEST_STRATEGY.md` §0.1–§0.1.3). **Still pending:** fuzz targets and smoke runs, independent-implementation interop, full zeroization of `snow` internal state, Linux TUN/NAT aggregation server, platform interface-bound transport/Wintun, and execution of the M2/M3 tests on Linux/WSL2 (only Windows was run).
 
 Intended checks:
 
@@ -506,15 +506,16 @@ Intended checks:
 - MTU: size calculations for IPv4/IPv6 outer headers; PMTU fallback.
 - Interop: client and server built from the same crate; a future independent implementation should be able to interoperate.
 
-## 15. Open protocol questions
+## 15. Open protocol questions (resolved interpretations per ADR-0042)
 
-1. Should control packets use a separate sequence space/key to avoid coupling with data reordering?
-2. Is a 1024-packet replay window sufficient for high-BDP paths?
-3. Should redundant mode use a separate "copy ID" instead of duplicate `seq`?
-4. Is a 5 ms default reorder timeout too aggressive for 5G paths (50–150 ms RTT)?
-5. Should the handshake include a stateless cookie from day one?
-6. Should the server assign path IDs instead of the client to avoid collisions?
-7. Should the protocol carry IPv6 in v1 or defer it?
-8. Should the server support multiple clients with per-client PSKs in v1?
-9. Full key-state zeroization: our `PrivateKey`/`Psk`/config types now implement `zeroize` and wipe on drop (ADR-0040), but `snow 0.10.3` internal `HandshakeState`/`TransportState` state is opaque with no Drop/zeroize API and remains in memory; when to pursue an upstream/fork/wrapper fix and secret storage (DPAPI/Linux permissions) remains a M3/M4 decision.
-10. Does NFR-003's ≤5% byte-overhead target count outer IPv4+UDP headers? At inner MTU 1400 the MultiLink protocol overhead is 34,482 ppm (3.45%) but the outer IPv4+UDP+MultiLink wire overhead is 52,774 ppm (5.28%); at effective inner MTU 1202 they are 39,936 ppm and 60,937 ppm (ADR-0036).
+1. **Control sequence space:** keep global session sequence for control+data in v1; controls bypass data reorder and recorded control seq slots are skipped. Separate control space/key deferred.
+2. **Replay window 1024 bits:** retained for v1; revisit after M3/M5 high-BDP measurements.
+3. **Redundant mode:** one encrypted datagram with a single session `seq` is sent on N paths; first authenticated copy is delivered and duplicate copies are dropped by the replay window. No separate copy ID in v1; inner `path_id` is the primary selected path and receivers accept authenticated copies from any registered session endpoint.
+4. **Reorder timeout:** v1 default 5 ms/max 64 ms with a single sequential gap deadline; SIM-007 hold-latency caveat retained (no ≤10 ms p95 claim); concurrent/adaptive tuning deferred until M3/M5 measurements.
+5. **Stateless cookie:** deferred to v1.1; current timestamp + Noise IKpsk2 + rate limits are v1 controls.
+6. **Path ID assignment:** client chooses `path_id` 0–7 in v1; server validates configure cap/duplicates. Product path set remains dynamic (no new fixed device cap); >8 paths requires protocol extension.
+7. **IPv6:** v1 carries IPv4 inner packets only with explicit IPv6 leak-blocking policy; IPv6 inner carriage deferred; outer IPv6 may carry tunneled IPv4 with effective MTU 1182 at outer 1280.
+8. **Multi-user / per-client PSK:** single-tenant v1 server with client static-key allowlist + one deployment PSK; multi-tenant/per-client PSK deferred.
+9. **Full key-state zeroization:** our `PrivateKey`/`Psk`/config types wipe on drop (ADR-0040), but `snow 0.10.3` internal `HandshakeState`/`TransportState` state is opaque with no Drop/zeroize API and remains in memory; upstream/fork/wrapper approach and secret storage (DPAPI/Linux permissions) remain open M3/M4 work.
+10. **NFR-003 overhead denominator:** resolved ADR-0042 — ≤5% target applies to MultiLink 50-byte protocol overhead (34,482 ppm at 1400; 39,936 ppm at 1202); wire overhead including outer IPv4+UDP is 52,774/60,937 ppm and always reported alongside with >5% warning.
+11. **NFR-004 failover reference:** resolved ADR-0042 — operational target measures outage start to Suspect/removal from scheduling (SIM-003: 2,000,000 us); last-successful-PONG-to-Suspect (2,979,222 us) is a separate diagnostic warning.

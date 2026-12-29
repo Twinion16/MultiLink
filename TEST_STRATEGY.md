@@ -4,7 +4,7 @@
 **Last updated:** 2026-12-29
 **Purpose:** Define how every claimed behavior is verified, what counts as evidence, and what is explicitly not tested.
 
-A read-only Milestone 1 implementation was locally verified on 2026-12-22 (46 tests passing; see §0), and the Milestone 2 protocol core plus deterministic simulator were locally verified on 2026-12-26 (97 additional tests; 143 workspace tests total; see §0.1). Follow-ups added 17 property-based tests (160 workspace tests; see §0.1.1/ADR-0038) and partial secret zeroization with 1 new handshake test (**161 workspace tests total**; see §0.1.3/ADR-0040). Planned tests for later milestones are listed below and are **not executed** unless recorded in §0, §0.1–§0.1.3 or a linked field report. Results are recorded with date, environment, commands and raw/redacted output.
+A read-only Milestone 1 implementation was locally verified on 2026-12-22 (46 tests passing; see §0), and the Milestone 2 protocol core plus deterministic simulator were locally verified on 2026-12-26 (97 additional tests; 143 workspace tests total; see §0.1). Follow-ups added 17 property-based tests (160 workspace tests; §0.1.1/ADR-0038), partial secret zeroization with 1 new handshake test (161 tests; §0.1.3/ADR-0040), and the M3 first slice (`multilink-engine` portable session engine + real UDP loopback transport, 16 tests; **177 workspace tests total**; §0.1.4/ADR-0041). Planned tests for later milestones are listed below and are **not executed** unless recorded in §0, §0.1–§0.1.4 or a linked field report. Results are recorded with date, environment, commands and raw/redacted output.
 
 ---
 
@@ -184,6 +184,33 @@ cargo run -q -p multilink-sim -- run-all
 - **Other results:** `scripts/check-licenses.ps1` **95/91**; simulator `run-all` **12/12 scenarios, 92/92 checks (simulated)**; property suites unchanged (15 proto + 2 config).
 
 **Still pending:** fuzz targets/smoke run, full `snow` state zeroization/secret storage, Linux/WSL2 compile/test, real UDP/TUN/server/Wintun integration, NFR-003/NFR-004/reorder-timer decisions. See ADR-0040.
+
+### 0.1.4 M3 first slice — portable engine and real UDP loopback (2026-12-29, branch `agent/opencode-core`)
+
+**Scope:** new workspace crate `multilink-engine` (portable client/server session state machines, no OS I/O in core; nonblocking `std::net::UdpSocket` wrappers). **Real UDP loopback tests** bind only ephemeral `127.0.0.1` sockets and use virtual microsecond timestamps with no wall-clock sleeps. Results are **local loopback**, not WSL2/TUN/shared-uplink or internet measurements.
+
+Commands (all exit `0`; `$LASTEXITCODE` checked explicitly):
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pwsh -NoProfile -File scripts/check-licenses.ps1
+cargo run -q -p multilink-sim -- run-all
+```
+
+| Suite | Location | Result |
+|---|---|---|
+| Engine feedback unit tests | `crates/multilink-engine/src/feedback.rs` | 3 passed |
+| Engine state-machine integration tests | `crates/multilink-engine/tests/engine.rs` | 11 passed |
+| Real UDP loopback integration tests | `crates/multilink-engine/tests/udp_loopback.rs` | 2 passed |
+| **Engine subtotal** | | **16 passed, 0 failed** |
+| **Workspace total** (46 M1 + 2 config property + 80 proto unit + 15 proto property + 18 sim + 16 engine) | | **177 passed, 0 failed** |
+
+- **Engine tests cover:** handshake + dual-path registration and observed endpoints; encrypted data both directions using both paths; redundant policy same ciphertext/seq copies with first-copy delivery and replay duplicate dropping; path-limit rejection via `PATH_ACK`; heartbeat PING/PONG RTT/success updates; reorder in-order delivery + gap timeout skip; malformed/unknown-session/rate-limit handling; session cap + allowlist rejection; dead-path reconnect to a restarted server; graceful `SESSION_CLOSE`; config validation.
+- **UDP loopback tests cover:** real kernel loopback handshake, two independently bound client sockets (`127.0.0.1:0`), encrypted data both directions, heartbeat exchange, graceful disconnect/session removal, and socket/path validation errors.
+- **Verification:** `scripts/check-licenses.ps1` **96 resolved packages / 91 third-party** (new workspace package only); simulator **12/12 scenarios, 92/92 checks (simulated)**; property tests unchanged.
+- **Caveats:** loopback only; no TUN/nftables aggregation, no Wintun/routes/DNS, no interface-bound sockets, no Tokio/async wrapper, no JSON status/structured logs yet; server scheduler uses default capacity/RTT assumptions until PONG feedback. WSL2/Linux toolchain and fuzz tooling plans are prepared in `docs/APPROVAL_PLANS.md` but not executed. See ADR-0041/0042.
 
 ---
 
@@ -522,7 +549,7 @@ Usability tests are manual and recorded with notes/screenshots. Screenshots must
 
 ### 14.1 CI jobs
 
-**Current state (2026-12-29, including property tests, hosted CI and partial zeroization):** `.github/workflows/ci.yml` runs a Windows fmt/clippy/test job and a dependency-policy job with `scripts/check-licenses.ps1` plus `cargo deny check`; `deny.toml` and `THIRD_PARTY_NOTICES.md` exist and the local license script passes (**95 resolved packages, 91 third-party**, target-specific inventory; M2 baseline commit was 87/83). M2 added `multilink-proto` and `multilink-sim` to `cargo test --workspace` (**161 tests total locally:** 46 M1 + 2 config property + 80 protocol unit + 15 protocol property + 18 simulation), and benchmarks (not run in CI). Hosted CI run `52515115405` on `def2ad7` passed both jobs (§0.1.2, ADR-0039); the partial-zeroization follow-up on `agent/opencode-core` is locally verified only until pushed. **Still not locally executed/installed:** `cargo-deny` binary (verified in CI only); `nextest`, `audit`, coverage, Linux CI and fuzzing jobs are not configured. The matrix below remains the target.
+**Current state (2026-12-29, including property tests, hosted CI, partial zeroization and M3 engine/UDP loopback slice):** `.github/workflows/ci.yml` runs a Windows fmt/clippy/test job and a dependency-policy job with `scripts/check-licenses.ps1` plus `cargo deny check`; `deny.toml` and `THIRD_PARTY_NOTICES.md` exist and the local license script passes (**96 resolved packages, 91 third-party**, target-specific inventory; M2 baseline commit was 87/83). `cargo test --workspace` now runs **177 tests total locally:** 46 M1 + 2 config property + 80 protocol unit + 15 protocol property + 18 simulation + 16 engine (including 2 real UDP loopback tests), and benchmarks (not run in CI). Hosted CI run `52515115405` on `def2ad7` passed both jobs (§0.1.2, ADR-0039); the zeroization and M3 engine commits after that are local-only branch work until pushed/PR-tested. **Still not locally executed/installed:** `cargo-deny` binary (verified in CI only); `nextest`, `audit`, coverage, Linux/WSL2 CI and fuzzing jobs are not configured; WSL2 toolchain and cargo-fuzz plans pending approval (`docs/APPROVAL_PLANS.md`). The matrix below remains the target.
 
 | Job | Runner | Command/scope |
 |---|---|---|
@@ -649,6 +676,7 @@ Before v1.0:
 - M2 protocol/simulator evidence is **simulated only** (virtual clock and seeded path models); no real UDP, TUN, client/server engine, Wintun or internet path was exercised, and simulator throughput/overhead numbers are not field measurements.
 - M2 property tests are implemented (17 tests, bounded defaults; §0.1.1) but are sampled, not exhaustive; fuzz targets and smoke runs are not implemented yet, so M2 fuzz-smoke exit criterion is unmet.
 - Secret handling is only **partially** zeroized (ADR-0040): our `PrivateKey`/`Psk`/config types wipe via `zeroize` on drop, but `snow 0.10.3` internal handshake/transport state is not zeroized and there is no mlock/crash-dump protection or DPAPI/Linux secret storage; no security audit has occurred. Do not describe the crypto/key handling as production-hardened or fully zeroized.
+- M3 first-slice evidence is **local loopback only** (kernel `127.0.0.1` UDP sockets in tests; virtual timestamps): no WSL2/TUN/nftables aggregation, no Wintun/route/DNS/firewall, no interface-bound sockets, no independent internet paths, and no field throughput/failover claim. Platform environment plans (WSL2 Kali toolchain, nightly/cargo-fuzz) are unexecuted pending approval (`docs/APPROVAL_PLANS.md`).
 - Known simulator caveats are retained as warnings rather than hidden: SIM-003 last-PONG-to-Suspect (2,979,222 us) exceeds a literal 2 s reading of NFR-004 (outage-to-Suspect is 2,000,000 us); SIM-006 protocol overhead is 39,936 ppm but wire overhead including outer IPv4+UDP is 60,937 ppm (>5%, and 52,774 ppm at default 1400 payload) pending NFR-003 denominator clarification; SIM-002/SIM-010 throughput ratios exceed 100% because path serialization counts inner payload bytes while overhead is reported separately; SIM-007 reorder hold reaches p95 ~2.12 s and the 4096-packet cap due to per-gap deadline compounding under mixed health (bounded, but holds are high).
 - Microbenchmark baselines on the 2-core/4-thread i7-6600U laptop vary under CPU contention and measure library primitives only; they do not establish 200 Mbps line-rate performance or memory targets (PERF-005/006/008 remain unmeasured).
 

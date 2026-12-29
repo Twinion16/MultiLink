@@ -1,11 +1,11 @@
 # IMPLEMENTATION PLAN — MultiLink
 
-**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code, deterministic simulation, property tests and partial secret zeroization implemented and locally verified, M2 review/fuzz-smoke/full-zeroization/Linux gaps open
+**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code, deterministic simulation, property tests and partial secret zeroization implemented and locally verified, M2 review/fuzz-smoke/full-zeroization/Linux gaps open; M3 first portable engine + real UDP loopback slice implemented and locally verified, environment approval plans pending
 **Last updated:** 2026-12-29
 **Scope:** M1–M7 work breakdown, estimates, dependencies, approval gates.
 **Assumption:** one full-time engineer, five working days per week, familiar with Rust and Windows networking but new to this codebase.
 
-A read-only M1 implementation exists and is locally verified; M1 formal closure awaits the two-phone field characterization and review. M2 protocol core (`multilink-proto`), deterministic simulator (`multilink-sim`), property tests and partial secret zeroization are implemented and locally verified (161 workspace tests total); fuzz smoke, full `snow` state zeroization/Linux/WSL2 remain open. Hosted GitHub Actions CI (including `cargo-deny`) passes on `def2ad7`. This plan is not an authorization to run privileged commands.
+A read-only M1 implementation exists and is locally verified; M1 formal closure awaits the two-phone field characterization and review. M2 protocol core (`multilink-proto`), deterministic simulator (`multilink-sim`), property tests and partial secret zeroization are implemented and locally verified (177 workspace tests total including the M3 `multilink-engine` first slice); fuzz smoke, full `snow` state zeroization, Linux/WSL2 run, and M3 Linux TUN/NAT/Wintun/interface-bound integration remain open. Hosted GitHub Actions CI (including `cargo-deny`) passes on `def2ad7`; environment setup plans (`docs/APPROVAL_PLANS.md`) await approval. This plan is not an authorization to run privileged commands.
 
 ---
 
@@ -123,7 +123,7 @@ Each gate requires a written summary of what will change, how to roll back, and 
 **Dependencies:** M1.
 **Output:** `multilink-proto` and `multilink-sim` with deterministic tests, benchmarks and fuzz targets.
 
-**Current status (2026-12-29, including property tests, hosted CI and partial zeroization):** `multilink-proto` implements the codec, `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (80 unit tests + 15 property tests; partial `zeroize` wiping for our own secret types). `multilink-core` adds 2 config property tests; `multilink-sim` wires the protocol into a seeded virtual-clock simulator with 12 scenarios (18 tests); `cargo run -q -p multilink-sim -- run-all` reports **12/12 scenarios, 92/92 checks** for the default seed and seeds 1–12. Workspace total: **161 tests**; fmt, strict clippy, tests and `scripts/check-licenses.ps1` (95 resolved packages / 91 third-party; M2 baseline 87/83) pass. Criterion benchmarks recorded in `TEST_STRATEGY.md` §0.1. Hosted CI run `52515115405` on `def2ad7` passed both jobs (Windows fmt/clippy/test + license script/`cargo-deny`). **Still open:** fuzz targets/smoke run, full `snow 0.10.3` internal-state zeroization/secret storage, Linux/WSL2 compilation/test run; local `cargo-deny` binary not installed. No real UDP, TUN, client engine, server or Wintun code exists.
+**Current status (2026-12-29, including property tests, hosted CI, partial zeroization and M3 engine/real UDP loopback slice):** `multilink-proto` implements the codec, `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (80 unit tests + 15 property tests; partial `zeroize` wiping for our own secret types). `multilink-core` adds 2 config property tests; `multilink-sim` wires the protocol into a seeded virtual-clock simulator with 12 scenarios (18 tests); `multilink-engine` adds a portable client/server session engine + real UDP loopback wrappers (16 tests); `cargo run -q -p multilink-sim -- run-all` reports **12/12 scenarios, 92/92 checks** for the default seed and seeds 1–12. Workspace total: **177 tests**; fmt, strict clippy, tests and `scripts/check-licenses.ps1` (96 resolved packages / 91 third-party; M2 baseline 87/83) pass. Criterion benchmarks recorded in `TEST_STRATEGY.md` §0.1. Hosted CI run `52515115405` on `def2ad7` passed both jobs (Windows fmt/clippy/test + license script/`cargo-deny`). **Still open:** fuzz targets/smoke run (Plan B), full `snow 0.10.3` internal-state zeroization/secret storage, Linux/WSL2 compilation/test run (Plan A), independent Noise vectors; local `cargo-deny` binary not installed. Real UDP/loopback engine exists, but no Linux TUN/NAT server, platform interface binding, Wintun or client/server binaries yet. See `PROJECT_STATE.md` §9.5, `TEST_STRATEGY.md` §0.1.4 and ADR-0041/0042.
 
 | Task | Description | Estimate | Depends on | Done when | Current status (2026-12-26) |
 |---|---|---:|---|---|---|
@@ -143,7 +143,7 @@ Each gate requires a written summary of what will change, how to roll back, and 
 - [x] Benchmarks record codec/crypto/reorder/scheduler cost (12 Criterion benchmarks; canonical baseline in `TEST_STRATEGY.md` §0.1; 2-core laptop microbenchmarks only).
 - [x] Protocol docs and test vectors are updated — `docs/PROTOCOL.md` documents M2 constants/rules; deterministic unit tests and simulator scenarios serve as executable vectors (no independent-implementation interop vectors yet).
 
-**M2 non-goals:** no Wintun, no real UDP, no server, no UI. Fuzz coverage and full `snow` internal-state zeroization/secret storage were not completed in M2 and are tracked for closure; property tests were added in the 2026-12-26 follow-up (ADR-0038), and partial zeroization of our own secret types was added in the 2026-12-29 follow-up (ADR-0040).
+**M2 non-goals:** no Wintun, no real UDP, no server, no UI. Fuzz coverage and full `snow` internal-state zeroization/secret storage were not completed in M2 and are tracked for closure; property tests were added in the 2026-12-26 follow-up (ADR-0038), partial zeroization of our own secret types was added on 2026-12-29 (ADR-0040), and M2/M3 protocol scope decisions were resolved in ADR-0042. `multilink-engine` (ADR-0041) begins M3 separately.
 
 ---
 
@@ -163,6 +163,8 @@ Each gate requires a written summary of what will change, how to roll back, and 
 | M3-T4 | Client engine integration over real UDP; two local paths; scheduler/reorder wired | 1–2 d | M3-T2 | A TCP flow through the tunnel completes; packets are ordered; failover works |
 | M3-T5 | Integration tests: 2 paths, path loss, reconnect, reorder, MTU, metrics | 1 d | M3-T4 | Tests pass in WSL2; results are labeled simulated/shared-uplink |
 | M3-T6 | Metrics, structured logs, status JSON | 1 d | M3-T2 | Metrics show sessions/paths/throughput/loss; logs contain no secrets |
+
+**M3 progress (2026-12-29):** first portable slice implemented in `multilink-engine`: client/server session state machines, path registration, PING/PONG feedback, scheduler/reorder integration, reconnect, limits/rate-limiting, redundant same-seq copies, in-memory metrics/events and nonblocking real UDP wrappers; 16 tests including 2 real `127.0.0.1` loopback UDP integration tests. **Partial:** M3-T2 session/path core is implemented portably in Rust (no OS I/O); M3-T4 portable client engine + real UDP loopback done (TUN/Wintun wiring pending); M3-T6 raw Rust metrics structs exist (JSON/structured logs pending); M3-T1/T3 Linux TUN/nftables server and M3-T5 WSL2 integration are **blocked on environment approval** (`docs/APPROVAL_PLANS.md` Plan A) and not implemented yet. See `PROJECT_STATE.md` §9.5 and ADR-0041/0042.
 
 **M3 exit criteria:**
 
