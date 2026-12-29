@@ -2,6 +2,10 @@
 
 use multilink_proto::{PathMetricsUpdate, Pong};
 
+/// A minimum RTT is kept for at least this long, so that a longer route is
+/// eventually accepted instead of being reported as queueing forever.
+const MIN_RTT_WINDOW_US: u64 = 30_000_000;
+
 /// Outstanding heartbeat ping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PendingPing {
@@ -16,6 +20,9 @@ pub(crate) struct PathFeedback {
     pending_ping: Option<PendingPing>,
     loss_sample: Option<(u64, u64)>,
     rate_sample: Option<(u64, u64)>,
+    current_min_rtt_us: Option<u64>,
+    previous_min_rtt_us: Option<u64>,
+    min_rtt_window_started_us: u64,
 }
 
 impl PathFeedback {
@@ -36,13 +43,29 @@ impl PathFeedback {
         self.pending_ping
     }
 
+    /// Record an RTT sample and return how far it is above the recent minimum.
+    fn queue_delay_us(&mut self, rtt_us: u64, now_us: u64) -> u64 {
+        if self.current_min_rtt_us.is_none()
+            || now_us.saturating_sub(self.min_rtt_window_started_us) >= MIN_RTT_WINDOW_US
+        {
+            self.previous_min_rtt_us = self.current_min_rtt_us;
+            self.current_min_rtt_us = None;
+            self.min_rtt_window_started_us = now_us;
+        }
+        let current = self.current_min_rtt_us.unwrap_or(rtt_us).min(rtt_us);
+        self.current_min_rtt_us = Some(current);
+        let minimum = self.previous_min_rtt_us.unwrap_or(current).min(current);
+        rtt_us - minimum
+    }
+
     /// Process a matching PONG and return the scheduler metric update.
     ///
     /// RTT uses the client-side monotonic timestamp of the matching PING.
     /// Loss is interval loss from cumulative `(path_seq, rx_lost)` counters
     /// with a cumulative fallback on the first sample or counter reset.
     /// Delivery rate is sampled only when echoed `rx_bytes` increased;
-    /// otherwise no rate sample is emitted (ADR-0034).
+    /// otherwise no rate sample is emitted (ADR-0034). Queue delay is the RTT
+    /// above the recent minimum; the value echoed in the PONG is our own.
     pub(crate) fn on_pong(&mut self, pong: &Pong, now_us: u64) -> Option<(u64, PathMetricsUpdate)> {
         let pending = self.pending_ping?;
         if pending.ping_id != pong.ping_id {
@@ -94,7 +117,7 @@ impl PathFeedback {
             path_id: pending.path_id,
             rtt_us: Some(rtt_us),
             loss_ppm: Some(loss_ppm),
-            queue_delay_us: Some(u64::from(pong.queue_delay_us)),
+            queue_delay_us: Some(self.queue_delay_us(rtt_us, now_us)),
             delivery_rate_bps,
         };
         Some((rtt_us, update))

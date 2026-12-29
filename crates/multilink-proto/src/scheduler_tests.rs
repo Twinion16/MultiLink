@@ -656,7 +656,7 @@ fn metrics_update_rtts_loss_rates_and_unknown_paths() {
     assert_eq!(snap.effective_rate_bps, 100_000_000);
     assert_eq!(snap.tokens_bytes, 62_500);
 
-    // Delivery rate is capped by capacity and drives pacing/weights.
+    // A path that was not loaded keeps its estimate, whatever it delivered.
     sched
         .apply_metrics(
             PathMetricsUpdate {
@@ -668,10 +668,9 @@ fn metrics_update_rtts_loss_rates_and_unknown_paths() {
         .unwrap();
     let snap = sched.path_snapshot(0, 2_000_000).unwrap();
     assert_eq!(snap.delivery_rate_bps, 10_000_000);
-    assert_eq!(snap.effective_rate_bps, 10_000_000);
-    assert_eq!(snap.token_capacity_bytes, 12_500);
-    assert_eq!(snap.tokens_bytes, 12_500);
-    assert_eq!(snap.inflight_cap_bytes, 25_000);
+    assert_eq!(snap.effective_rate_bps, 100_000_000);
+    assert_eq!(snap.token_capacity_bytes, 125_000);
+    assert_eq!(snap.inflight_cap_bytes, 250_000);
 
     sched
         .apply_metrics(
@@ -687,17 +686,30 @@ fn metrics_update_rtts_loss_rates_and_unknown_paths() {
         100_000_000
     );
 
+    // An overloaded path is paced just below what it delivered.
+    let mut overload = |delivery_rate_bps| {
+        expect_sent(&submitted(&mut sched, 0, 1_400, 2_000_000));
+        sched
+            .apply_metrics(
+                PathMetricsUpdate {
+                    loss_ppm: Some(200_000),
+                    delivery_rate_bps: Some(delivery_rate_bps),
+                    ..PathMetricsUpdate::new(0)
+                },
+                2_000_000,
+            )
+            .unwrap();
+        sched.path_snapshot(0, 2_000_000).unwrap()
+    };
+    let snap = overload(10_000_000);
+    assert_eq!(snap.delivery_rate_bps, 10_000_000);
+    assert_eq!(snap.effective_rate_bps, 9_500_000);
+    assert_eq!(snap.token_capacity_bytes, 11_875);
+    assert_eq!(snap.tokens_bytes, 11_875);
+    assert_eq!(snap.inflight_cap_bytes, 23_750);
+
     // Zero delivery rate clamps to the minimum rate and the 2*MSS floor.
-    sched
-        .apply_metrics(
-            PathMetricsUpdate {
-                delivery_rate_bps: Some(0),
-                ..PathMetricsUpdate::new(0)
-            },
-            2_000_000,
-        )
-        .unwrap();
-    let snap = sched.path_snapshot(0, 2_000_000).unwrap();
+    let snap = overload(0);
     assert_eq!(snap.delivery_rate_bps, 0);
     assert_eq!(snap.effective_rate_bps, 1_000);
     assert_eq!(snap.token_capacity_bytes, 2_800);
@@ -1177,4 +1189,103 @@ fn seeded_random_sweep_respects_bounds_accounting_and_is_reproducible() {
     // Different seed produces a different schedule trace.
     let (_, _, digest_c) = run_seeded_sweep(0x0BAD_5EED_0BAD_5EED);
     assert_ne!(digest_a, digest_c);
+}
+
+#[test]
+fn token_refill_keeps_the_fraction_lost_to_rounding() {
+    let mut sched = scheduler(SchedulingPolicy::Balanced);
+    add_path(&mut sched, 0, 1_000_000, 1_000_000);
+    let full = sched.path_snapshot(0, 0).unwrap().tokens_bytes;
+    for tag in 0..(full / 1_000) as u8 {
+        expect_sent(&submitted(&mut sched, tag, 1_000, 0));
+    }
+    let start = sched.path_snapshot(0, 0).unwrap().tokens_bytes;
+    // 1 Mbps earns 0.875 bytes in 7 us, so whole-byte refills lose everything.
+    for step in 1..=1_000 {
+        sched.tick(step * 7);
+    }
+    let earned = sched.path_snapshot(0, 7_000).unwrap().tokens_bytes - start;
+    assert_eq!(earned, 875);
+}
+
+#[test]
+fn missed_heartbeat_halves_the_estimate_only_on_a_saturated_path() {
+    let mut sched = scheduler(SchedulingPolicy::Balanced);
+    add_path(&mut sched, 0, 1_000_000, 10_000);
+    sched.record_heartbeat_miss(0, 1_000_000).unwrap();
+    let rate =
+        |sched: &mut PathScheduler, now| sched.path_snapshot(0, now).unwrap().effective_rate_bps;
+    assert_eq!(rate(&mut sched, 1_000_000), 1_000_000, "idle path");
+
+    sched.record_heartbeat_success(0, 1_500_000).unwrap();
+    for tag in 0..4 {
+        submitted(&mut sched, tag, 1_400, 1_500_000);
+    }
+    assert!(sched.queue_len() > 0, "path is held back by pacing");
+    sched.record_heartbeat_miss(0, 2_000_000).unwrap();
+    assert_eq!(rate(&mut sched, 2_000_000), 500_000, "saturated path");
+}
+
+#[test]
+fn missed_heartbeat_under_load_halves_an_estimate_that_never_paced() {
+    let mut sched = scheduler(SchedulingPolicy::Balanced);
+    add_path(&mut sched, 0, 8_000_000, 20_000);
+    let idle_pong = PathMetricsUpdate {
+        path_id: 0,
+        rtt_us: Some(20_000),
+        loss_ppm: Some(0),
+        queue_delay_us: Some(0),
+        delivery_rate_bps: None,
+    };
+    let idle_until = 60_000_000;
+    sched.apply_metrics(idle_pong, idle_until).unwrap();
+    // 4 Mbps for one second: half the estimate, never held back by pacing.
+    for index in 0..500_u64 {
+        let now = idle_until + index * 2_000;
+        submitted(&mut sched, 0, 1_000, now);
+        sched.release_in_flight(0, 1_000).unwrap();
+    }
+    assert_eq!(sched.queue_len(), 0);
+    let missed_at = idle_until + 1_000_000;
+    sched.record_heartbeat_miss(0, missed_at).unwrap();
+    let rate = sched
+        .path_snapshot(0, missed_at)
+        .unwrap()
+        .effective_rate_bps;
+    assert_eq!(rate, 4_000_000);
+}
+
+#[test]
+fn estimate_returns_after_a_random_miss_but_not_after_an_overload() {
+    let rate_after = |loss_ppm, queue_delay_us| {
+        let mut sched = scheduler(SchedulingPolicy::Balanced);
+        add_path(&mut sched, 0, 1_000_000, 10_000);
+        for tag in 0..4 {
+            submitted(&mut sched, tag, 1_400, 0);
+        }
+        sched.record_heartbeat_miss(0, 1_000_000).unwrap();
+        assert_eq!(
+            sched
+                .path_snapshot(0, 1_000_000)
+                .unwrap()
+                .effective_rate_bps,
+            500_000
+        );
+        let pong = PathMetricsUpdate {
+            path_id: 0,
+            rtt_us: Some(10_000),
+            loss_ppm: Some(loss_ppm),
+            queue_delay_us: Some(queue_delay_us),
+            delivery_rate_bps: Some(400_000),
+        };
+        sched.apply_metrics(pong, 1_500_000).unwrap();
+        sched.record_heartbeat_success(0, 1_500_000).unwrap();
+        sched
+            .path_snapshot(0, 1_500_000)
+            .unwrap()
+            .effective_rate_bps
+    };
+    assert_eq!(rate_after(50_000, 0), 1_000_000, "random loss");
+    assert_eq!(rate_after(300_000, 0), 500_000, "heavy loss");
+    assert_eq!(rate_after(0, 50_000), 500_000, "standing queue");
 }

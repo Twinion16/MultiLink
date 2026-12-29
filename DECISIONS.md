@@ -779,6 +779,29 @@ Status values:
 
 ---
 
+## ADR-0044 — Path speed estimate separate from delivery rate (amends ADR-0034)
+
+**Status:** Proposed (2026-12-29)
+**Context:** The scheduler paced each path at its last measured delivery rate. That rate only shows what the path was given, so light traffic lowered it and nothing raised it again. In a virtual-clock test with two links sharing 2 Mbps, the surviving link delivered 0.79 Mbps after the other was cut. Links of 50 and 20 Mbps delivered 49 of 60 Mbps offered. Queue delay was always 0, because the PONG field only echoed the client's own stored value.
+**Decision:**
+- Keep a speed estimate per path, starting at the configured capacity. Pacing, weights and in-flight caps use the estimate. `delivery_rate_bps` stays a reported measurement.
+- Lower the estimate to 95% of the delivery rate only when the path delivered less than 95% of what it was given and also shows a queue (above 10 ms and a quarter of the minimum RTT) or more than 10% loss.
+- Raise it to a higher delivery rate at once. If pacing held packets back without overload, double it per heartbeat, or add one eighth within 10 s of an overload. Never exceed the configured capacity.
+- Halve it when a loaded path misses a heartbeat. Undo this if the next PONG shows no overload, or if the path becomes Dead: it was then silent without load too, so it was an outage.
+- Ignore delivery samples that span missed heartbeats.
+- The client measures queue delay as RTT above the minimum of the last 30 to 60 s. The echoed PONG field is ignored; the wire format does not change.
+- Send the first probe of a newly Suspect path a quarter heartbeat later, so that it does not join the queue that lost the previous ones. The Suspect and Dead times do not change.
+- Carry the fraction of a byte lost when tokens are refilled.
+**Consequences:**
+- Simulated only. The surviving link delivers at least 1.9 of 2 Mbps, and the 50 and 20 Mbps links at least 57 of 60 Mbps. SIM-003 rises from 6.97 to 9.48 Mbps and SIM-008 from 1.98 to 7.11 Mbps; all 92 checks pass.
+- SIM-005 (5% random loss) falls from 16.94 to 15.92 Mbps, because a randomly lost heartbeat halves the path until the next PONG.
+- An outage of two to three seconds looks like an overload, so the path returns at a quarter of its speed and grows back over several seconds.
+- A capacity configured below the real speed still limits the path.
+**Alternatives:** Keep the last measured rate (rejected; collapses after light traffic), ignore missed heartbeats (rejected; a link rated far above its real speed loses all heartbeats and reconnects repeatedly), full BBR-style control (deferred; needs per-packet acknowledgements).
+**Revisit:** With field measurements in M3/M5, especially on mobile links with large buffers.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -808,6 +831,7 @@ Status values:
 | 2026-12-29 | M3 portable session engine + real UDP loopback transport | Accepted | ADR-0041; `multilink-engine` 16 tests; real loopback UDP only; 177 workspace tests; 96 resolved/91 third-party |
 | 2026-12-29 | Resolve v1 overhead/failover/reorder/redundant/scope decisions | Accepted | ADR-0042; protocol & requirement wording clarified; caveats retained |
 | 2026-12-29 | Independent Noise cipher-suite vector test | Accepted | ADR-0043; cacophony IKpsk2 BLAKE2s vector passes; full MultiLink interop still pending |
+| 2026-12-29 | Path speed estimate separate from delivery rate | Proposed | ADR-0044; amends ADR-0034; simulated evidence only |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |
