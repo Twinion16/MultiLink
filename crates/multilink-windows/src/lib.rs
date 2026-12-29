@@ -118,3 +118,9 @@ impl Link {
 
 pub mod apply;
 pub mod plan;
+#[cfg(any(test, all(windows, feature = "wintun", target_arch = "x86_64")))]
+mod ring;
+
+/// Windows 11 x64 only. No automatic discovery, installation, or loading.
+#[cfg(all(windows, target_arch = "x86_64", feature = "wintun", not(test)))]
+pub mod wintun;

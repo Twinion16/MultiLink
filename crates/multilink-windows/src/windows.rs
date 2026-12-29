@@ -1,6 +1,8 @@
 //! Handles stay private. The owner keeps the session alive throughout wait.
 use super::*;
-use std::os::windows::io::{AsRawHandle, AsRawSocket, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{
+    AsHandle, AsRawHandle, AsRawSocket, BorrowedHandle, FromRawHandle, OwnedHandle,
+};
 use windows_sys::Win32::{
     Foundation::{WAIT_FAILED, WAIT_TIMEOUT},
     Networking::WinSock::{FD_READ, WSAEventSelect, WSAGetLastError},
@@ -10,6 +12,10 @@ use windows_sys::Win32::{
 pub(crate) struct Signal(OwnedHandle);
 
 impl Signal {
+    pub fn handle(&self) -> BorrowedHandle<'_> {
+        self.0.as_handle()
+    }
+
     pub fn requested(&self) -> bool {
         // SAFETY: checking a live manual-reset event does not consume it.
         unsafe {
@@ -61,10 +67,20 @@ pub(crate) fn wait(
     deadline: Option<Instant>,
     before_sleep: impl FnOnce(),
 ) -> io::Result<WakeReason> {
+    wait_handle(stop, read.handle(), sockets, deadline, before_sleep)
+}
+
+pub(crate) fn wait_handle(
+    stop: &Signal,
+    read: BorrowedHandle<'_>,
+    sockets: &[&UdpSocket],
+    deadline: Option<Instant>,
+    before_sleep: impl FnOnce(),
+) -> io::Result<WakeReason> {
     if sockets.len() > 62 {
         return Err(io::Error::other("Windows wait exceeds 64 events"));
     }
-    let mut handles = vec![stop.0.as_raw_handle(), read.0.as_raw_handle()];
+    let mut handles = vec![stop.0.as_raw_handle(), read.as_raw_handle()];
     let mut registrations = Vec::with_capacity(sockets.len());
     // FD_READ is level-triggered on registration, including datagrams left
     // unread. Fresh events avoid stale notifications from a previous wait.
