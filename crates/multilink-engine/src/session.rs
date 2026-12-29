@@ -429,6 +429,7 @@ impl SessionCore {
         let runtime = self.paths.entry(path_id).or_default();
         runtime.registered = true;
         runtime.last_health = health;
+        self.reorder.expect_new_path();
         Ok(())
     }
 

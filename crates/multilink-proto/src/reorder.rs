@@ -26,13 +26,25 @@ use crate::{
 /// control traffic that never advances the data stream.
 pub const MAX_TRACKED_CONTROL_SEQS: usize = 4096;
 
+/// Arrivals closer together than this share one entry in the record.
+const FRONTIER_STEP_US: u64 = 500;
+/// An observed lag counts for one to two periods. A period needs both this
+/// much time and this many packets, so that a pause does not end it.
+const LAG_PERIOD_US: u64 = 5_000_000;
+const LAG_PERIOD_PACKETS: u64 = 1_000;
+/// Wait at least this long for the first packets after a path was added,
+/// because its lag is not known yet.
+const NEW_PATH_WAIT_US: u64 = 100_000;
+const NEW_PATH_PACKETS: u64 = 200;
+
 /// Reorder buffer limits and gap timeout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReorderConfig {
-    /// Time to wait for a missing expected DATA sequence (0 = skip promptly),
-    /// at most [`MAX_REORDER_TIMEOUT_US`].
+    /// Shortest time to wait for a missing DATA sequence, at most
+    /// [`MAX_REORDER_TIMEOUT_US`]. The wait grows with the lag that is
+    /// observed between paths; 0 means never to wait.
     pub timeout_us: u64,
-    /// Longest time any packet may wait, however many gaps precede it. Paths
+    /// Longest time any packet may wait, whatever lag is observed. Paths
     /// that lag further behind than this lose their packets.
     pub max_hold_us: u64,
     /// Maximum buffered DATA packets (>= 1).
@@ -91,7 +103,7 @@ impl ReorderConfig {
 /// Why the buffer skipped a missing expected sequence gap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SkipCause {
-    /// The gap timer reached `timeout_us`.
+    /// The missing packet did not arrive in time.
     Timeout,
     /// A new packet did not fit within the packet/byte budget.
     Overflow,
@@ -190,8 +202,15 @@ pub struct ReorderBuffer {
     /// Arrival time and sequence of buffered packets, oldest first. Entries
     /// of delivered packets are removed when they reach the front.
     arrivals: VecDeque<(u64, u64)>,
+    /// When each new highest sequence arrived: time and sequence, both rising.
+    frontier: VecDeque<(u64, u64)>,
+    /// Largest lag in the current and in the previous period.
+    lag_us: [u64; 2],
+    /// Time and number of received packets at the start of the period.
+    lag_period: (u64, u64),
+    /// Number of received packets at which the lag of a new path is known.
+    new_path_until: u64,
     control_seqs: BTreeSet<u64>,
-    gap_deadline_us: Option<u64>,
     stats: ReorderStats,
 }
 
@@ -206,8 +225,11 @@ impl ReorderBuffer {
             buffer: BTreeMap::new(),
             buffered_bytes: 0,
             arrivals: VecDeque::new(),
+            frontier: VecDeque::new(),
+            lag_us: [0; 2],
+            lag_period: (0, 0),
+            new_path_until: 0,
             control_seqs: BTreeSet::new(),
-            gap_deadline_us: None,
             stats: ReorderStats::default(),
         })
     }
@@ -228,15 +250,66 @@ impl ReorderBuffer {
         self.next_expected
     }
 
-    /// When the current missing DATA packet is given up: at the gap timeout,
-    /// or earlier if a buffered packet reaches the maximum hold time.
+    /// When the current missing DATA packet is given up. The oldest waiting
+    /// packet is the one that revealed the gap.
     pub fn gap_deadline_us(&self) -> Option<u64> {
-        let hold_end = self
-            .arrivals
+        self.arrivals
             .front()
-            .map(|(arrived, _)| arrived.saturating_add(self.config.max_hold_us));
-        self.gap_deadline_us
-            .map(|deadline| hold_end.map_or(deadline, |end| deadline.min(end)))
+            .map(|(arrived, _)| arrived.saturating_add(self.wait_us()))
+    }
+
+    /// A path was added whose lag is not known yet.
+    pub fn expect_new_path(&mut self) {
+        self.new_path_until = self.stats.data_received.saturating_add(NEW_PATH_PACKETS);
+    }
+
+    /// How long a missing packet is currently waited for.
+    pub fn wait_us(&self) -> u64 {
+        if self.config.timeout_us == 0 {
+            return 0;
+        }
+        let lag = self.lag_us[0].max(self.lag_us[1]);
+        let shortest = if self.stats.data_received < self.new_path_until {
+            self.config.timeout_us.max(NEW_PATH_WAIT_US)
+        } else {
+            self.config.timeout_us
+        };
+        // The next packet may lag a little more.
+        lag.saturating_add(lag / 4)
+            .max(shortest)
+            .min(self.config.max_hold_us)
+    }
+
+    /// Learn from an arrival how far the paths lag behind each other.
+    fn observe(&mut self, seq: u64, now_us: u64) {
+        let expired = |entry: Option<&(u64, u64)>, max_hold_us: u64| {
+            entry.is_some_and(|(at, _)| now_us.saturating_sub(*at) > max_hold_us)
+        };
+        // One expired entry stays: it shows that a lag is beyond the limit.
+        while expired(self.frontier.get(1), self.config.max_hold_us) {
+            self.frontier.pop_front();
+        }
+        let (start_us, start_packets) = self.lag_period;
+        let packets = self.stats.data_received;
+        if now_us.saturating_sub(start_us) >= LAG_PERIOD_US
+            && packets.saturating_sub(start_packets) >= LAG_PERIOD_PACKETS
+        {
+            self.lag_us = [0, self.lag_us[0]];
+            self.lag_period = (now_us, packets);
+        }
+        match self.frontier.back_mut() {
+            Some((_, highest)) if seq < *highest => {
+                let newer = self
+                    .frontier
+                    .partition_point(|(_, highest)| *highest <= seq);
+                let lag = now_us.saturating_sub(self.frontier[newer].0);
+                if lag <= self.config.max_hold_us {
+                    self.lag_us[0] = self.lag_us[0].max(lag);
+                }
+            }
+            Some((at, highest)) if now_us.saturating_sub(*at) < FRONTIER_STEP_US => *highest = seq,
+            _ => self.frontier.push_back((now_us, seq)),
+        }
     }
 
     /// Number of DATA packets currently buffered.
@@ -254,11 +327,6 @@ impl ReorderBuffer {
         self.control_seqs.len()
     }
 
-    /// Allocate the gap deadline using saturating time arithmetic.
-    fn deadline_from(&self, now_us: u64) -> u64 {
-        now_us.saturating_add(self.config.timeout_us)
-    }
-
     /// Offer one DATA packet payload with its global session sequence number.
     pub fn push_data(&mut self, seq: u64, data: Vec<u8>, now_us: u64) -> Vec<ReorderStep> {
         let mut events = Vec::new();
@@ -273,6 +341,7 @@ impl ReorderBuffer {
             return events;
         }
 
+        self.observe(seq, now_us);
         if self.exhausted {
             if self.next_expected == Some(seq) {
                 self.stats.duplicate_packets += 1;
@@ -290,7 +359,7 @@ impl ReorderBuffer {
                 // sequence; earlier control-only slots are not waited for.
                 self.next_expected = Some(seq);
                 self.prune_controls_before(seq);
-                self.deliver_expected(seq, data, now_us, &mut events);
+                self.deliver_expected(seq, data, &mut events);
                 self.expire(now_us, &mut events);
             }
             Some(expected) if seq < expected => {
@@ -298,9 +367,7 @@ impl ReorderBuffer {
                 events.push(ReorderStep::Late { seq });
             }
             Some(expected) if seq == expected => {
-                // Arrival of the missing packet closes any open gap.
-                self.gap_deadline_us = None;
-                self.deliver_expected(seq, data, now_us, &mut events);
+                self.deliver_expected(seq, data, &mut events);
                 self.expire(now_us, &mut events);
             }
             Some(mut expected) => {
@@ -327,8 +394,7 @@ impl ReorderBuffer {
                         return events;
                     }
                     if seq == expected {
-                        self.gap_deadline_us = None;
-                        self.deliver_expected(seq, data, now_us, &mut events);
+                        self.deliver_expected(seq, data, &mut events);
                         self.expire(now_us, &mut events);
                         return events;
                     }
@@ -342,14 +408,11 @@ impl ReorderBuffer {
                         self.stats.peak_buffered_bytes =
                             self.stats.peak_buffered_bytes.max(self.buffered_bytes);
                         events.push(ReorderStep::Buffered { seq });
-                        if self.gap_deadline_us.is_none() {
-                            self.gap_deadline_us = Some(self.deadline_from(now_us));
-                        }
                         self.expire(now_us, &mut events);
                         return events;
                     }
                     // Buffer is full: skip the oldest missing gap to make room.
-                    if !self.skip_oldest_gap(SkipCause::Overflow, now_us, &mut events) {
+                    if !self.skip_oldest_gap(SkipCause::Overflow, &mut events) {
                         // No buffered packet can be skipped; only possible if
                         // the buffer is empty yet the single packet cannot fit.
                         self.stats.oversized_dropped += 1;
@@ -397,7 +460,7 @@ impl ReorderBuffer {
             debug_assert!(evicted >= seq || evicted == seq);
         }
         if self.next_expected.is_some() {
-            self.flush_contiguous(now_us, &mut events);
+            self.flush_contiguous(&mut events);
             self.expire(now_us, &mut events);
         }
         events
@@ -418,35 +481,27 @@ impl ReorderBuffer {
 
     /// Deliver a packet whose sequence equals `next_expected` without storing
     /// it, then drain any contiguous buffered packets/control slots.
-    fn deliver_expected(
-        &mut self,
-        seq: u64,
-        data: Vec<u8>,
-        now_us: u64,
-        events: &mut Vec<ReorderStep>,
-    ) {
+    fn deliver_expected(&mut self, seq: u64, data: Vec<u8>, events: &mut Vec<ReorderStep>) {
         self.stats.data_delivered += 1;
         self.stats.bytes_delivered += data.len() as u64;
         events.push(ReorderStep::Delivered(DeliveredData { seq, data }));
-        self.advance_from(seq, now_us, events);
+        self.advance_from(seq, events);
     }
 
     /// Move `next_expected` past `seq` and flush contiguous ready packets.
-    fn advance_from(&mut self, seq: u64, now_us: u64, events: &mut Vec<ReorderStep>) {
+    fn advance_from(&mut self, seq: u64, events: &mut Vec<ReorderStep>) {
         if seq == u64::MAX {
             self.exhausted = true;
             self.next_expected = Some(u64::MAX);
-            self.gap_deadline_us = None;
             return;
         }
         self.next_expected = Some(seq + 1);
-        self.flush_contiguous(now_us, events);
+        self.flush_contiguous(events);
     }
 
     /// Drain buffered DATA and recorded control slots starting at
     /// `next_expected`, stopping at the first missing sequence.
-    fn flush_contiguous(&mut self, now_us: u64, events: &mut Vec<ReorderStep>) {
-        let mut progressed = false;
+    fn flush_contiguous(&mut self, events: &mut Vec<ReorderStep>) {
         loop {
             if self.exhausted {
                 break;
@@ -462,10 +517,8 @@ impl ReorderBuffer {
                     seq: expected,
                     data,
                 }));
-                progressed = true;
                 if expected == u64::MAX {
                     self.exhausted = true;
-                    self.gap_deadline_us = None;
                     break;
                 }
                 self.next_expected = Some(expected + 1);
@@ -476,10 +529,8 @@ impl ReorderBuffer {
             {
                 self.control_seqs.remove(&expected);
                 self.stats.controls_advanced += 1;
-                progressed = true;
                 if expected == u64::MAX {
                     self.exhausted = true;
-                    self.gap_deadline_us = None;
                     break;
                 }
                 self.next_expected = Some(expected + 1);
@@ -498,35 +549,22 @@ impl ReorderBuffer {
         {
             self.arrivals.pop_front();
         }
-        if self.exhausted || self.buffer.is_empty() {
-            self.gap_deadline_us = None;
-        } else if progressed || self.gap_deadline_us.is_none() {
-            // A new gap opened (or the previous one remains after delivering
-            // contiguous packets); give it a fresh timeout window.
-            self.gap_deadline_us = Some(self.deadline_from(now_us));
-        }
         if let Some(expected) = self.next_expected {
             self.prune_controls_before(expected);
         }
     }
 
     /// Skip the current missing gap to the smallest buffered sequence.
-    fn skip_oldest_gap(
-        &mut self,
-        cause: SkipCause,
-        now_us: u64,
-        events: &mut Vec<ReorderStep>,
-    ) -> bool {
+    fn skip_oldest_gap(&mut self, cause: SkipCause, events: &mut Vec<ReorderStep>) -> bool {
         let Some(expected) = self.next_expected else {
             return false;
         };
         let Some(smallest) = self.buffer.keys().next().copied() else {
-            self.gap_deadline_us = None;
             return false;
         };
         if smallest <= expected {
             // Defensive: flush should have delivered it already.
-            self.flush_contiguous(now_us, events);
+            self.flush_contiguous(events);
             return true;
         }
         let controls_in_range: Vec<u64> = self
@@ -552,32 +590,18 @@ impl ReorderBuffer {
             cause,
         });
         self.next_expected = Some(smallest);
-        self.gap_deadline_us = None;
-        self.flush_contiguous(now_us, events);
+        self.flush_contiguous(events);
         true
     }
 
     /// Expire timeout-based gaps while the clock is at or past the deadline.
     fn expire(&mut self, now_us: u64, events: &mut Vec<ReorderStep>) {
         loop {
-            if self.exhausted || self.buffer.is_empty() {
-                self.gap_deadline_us = None;
+            // Several gaps may be due at once.
+            let due = !self.exhausted && self.gap_deadline_us().is_some_and(|at| now_us >= at);
+            if !due || !self.skip_oldest_gap(SkipCause::Timeout, events) {
                 break;
             }
-            let Some(deadline) = self.gap_deadline_us() else {
-                self.gap_deadline_us = Some(self.deadline_from(now_us));
-                break;
-            };
-            if now_us < deadline {
-                break;
-            }
-            if !self.skip_oldest_gap(SkipCause::Timeout, now_us, events) {
-                break;
-            }
-            // If timeout_us == 0, the newly opened gap deadline is also due;
-            // loop and release all buffered packets immediately. With a
-            // non-zero timeout the fresh deadline is in the future and the
-            // loop stops.
         }
     }
 
@@ -734,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn multiple_gaps_deliver_in_order_and_restart_timer_for_new_gap() {
+    fn multiple_gaps_deliver_in_order_and_time_each_gap() {
         let config = ReorderConfig::new(10_000, 16, 1024).unwrap();
         let mut buf = buffer(config);
         assert_eq!(
@@ -752,7 +776,7 @@ mod tests {
         assert_eq!(buf.gap_deadline_us(), Some(10_100));
 
         // Seq 1 closes the gap; 2 and 3 flush contiguously; gap 4 remains
-        // with a fresh timer starting at the arrival of seq 1.
+        // with the time of seq 5, which revealed it.
         let fill = buf.push_data(1, payload(1, 2), 3_000);
         assert_eq!(
             delivered_events(&fill),
@@ -760,12 +784,12 @@ mod tests {
         );
         assert_eq!(buf.next_expected(), Some(4));
         assert_eq!(buf.buffered_packets(), 1);
-        assert_eq!(buf.gap_deadline_us(), Some(13_000));
+        assert_eq!(buf.gap_deadline_us(), Some(12_000));
 
         // Original earlier deadline (10_100) must not fire the new gap.
         assert!(buf.poll(10_100).is_empty());
         assert_eq!(buf.next_expected(), Some(4));
-        let timeout = buf.poll(13_000);
+        let timeout = buf.poll(12_000);
         assert_eq!(
             timeout,
             vec![
@@ -1298,9 +1322,10 @@ mod tests {
         buffer.push_data(5, payload(5, 1), 0);
         buffer.push_data(1, payload(1, 1), 4_000);
         buffer.push_data(3, payload(3, 1), 4_500);
-        assert_eq!(buffer.gap_deadline_us(), Some(7_000));
+        // Seq 3 came 4,500 us after seq 5, so the wait grows to 5,625 us.
+        assert_eq!(buffer.gap_deadline_us(), Some(5_625));
         let delivered: Vec<u64> = buffer
-            .poll(7_000)
+            .poll(5_625)
             .into_iter()
             .filter_map(|step| match step {
                 ReorderStep::Delivered(delivered) => Some(delivered.seq),
@@ -1308,6 +1333,126 @@ mod tests {
             })
             .collect();
         assert_eq!(delivered, [3, 5]);
+        assert_eq!(buffer.gap_deadline_us(), None);
+    }
+
+    /// Feed packets that arrive `lag_us` after their successor and return the
+    /// number that came too late.
+    fn late_after(buffer: &mut ReorderBuffer, first: u64, count: u64, lag_us: u64) -> u64 {
+        let before = buffer.stats().late_packets;
+        for step in 0..count {
+            let (seq, now) = (first + 2 * step, (first + 2 * step) * 50_000);
+            buffer.push_data(seq + 1, payload(1, 1), now);
+            if let Some(deadline) = buffer.gap_deadline_us()
+                && deadline < now + lag_us
+            {
+                buffer.poll(deadline);
+            }
+            buffer.push_data(seq, payload(1, 1), now + lag_us);
+        }
+        buffer.stats().late_packets - before
+    }
+
+    #[test]
+    fn the_wait_follows_the_observed_lag() {
+        let mut buffer = ReorderBuffer::new(ReorderConfig::default()).unwrap();
+        buffer.push_data(0, payload(0, 1), 0);
+        assert_eq!(late_after(&mut buffer, 1, 20, 30_000), 1, "learns at once");
+        assert_eq!(buffer.wait_us(), 37_500);
+        assert_eq!(late_after(&mut buffer, 41, 20, 34_000), 0, "with a margin");
+    }
+
+    #[test]
+    fn a_new_path_is_given_time_until_its_lag_is_known() {
+        let mut buffer = ReorderBuffer::new(ReorderConfig::default()).unwrap();
+        buffer.expect_new_path();
+        buffer.push_data(0, payload(0, 1), 0);
+        assert_eq!(buffer.wait_us(), NEW_PATH_WAIT_US);
+        assert_eq!(late_after(&mut buffer, 1, 20, 30_000), 0);
+        for seq in 41..NEW_PATH_PACKETS {
+            buffer.push_data(seq, payload(1, 1), seq * 50_000);
+        }
+        assert_eq!(buffer.wait_us(), 37_500);
+
+        let never = ReorderConfig {
+            timeout_us: 0,
+            ..ReorderConfig::default()
+        };
+        let mut buffer = ReorderBuffer::new(never).unwrap();
+        buffer.expect_new_path();
+        assert_eq!(buffer.wait_us(), 0);
+    }
+
+    #[test]
+    fn a_lag_beyond_the_maximum_hold_is_not_waited_for() {
+        let mut buffer = ReorderBuffer::new(ReorderConfig::default()).unwrap();
+        buffer.push_data(0, payload(0, 1), 0);
+        buffer.push_data(2, payload(2, 1), 1_000);
+        buffer.poll(6_000);
+        buffer.push_data(1, payload(1, 1), 1_000 + DEFAULT_REORDER_MAX_HOLD_US + 1);
+        assert_eq!(buffer.stats().late_packets, 1);
+        assert_eq!(buffer.wait_us(), DEFAULT_REORDER_TIMEOUT_US);
+        // Even long after the packets that would have shown the lag.
+        buffer.push_data(4, payload(4, 1), 9_000_000);
+        buffer.poll(9_100_000);
+        for seq in 5..400 {
+            buffer.push_data(seq, payload(5, 1), 9_100_000 + seq * 1_000);
+        }
+        buffer.push_data(3, payload(3, 1), 9_600_000);
+        assert_eq!(buffer.wait_us(), DEFAULT_REORDER_TIMEOUT_US);
+    }
+
+    #[test]
+    fn the_margin_does_not_exceed_the_maximum_hold() {
+        let mut buffer = ReorderBuffer::new(ReorderConfig::default()).unwrap();
+        buffer.push_data(0, payload(0, 1), 0);
+        buffer.push_data(2, payload(2, 1), 0);
+        buffer.push_data(1, payload(1, 1), 190_000);
+        assert_eq!(buffer.wait_us(), DEFAULT_REORDER_MAX_HOLD_US);
+    }
+
+    #[test]
+    fn an_old_lag_is_forgotten_by_traffic_but_not_by_silence() {
+        let mut buffer = ReorderBuffer::new(ReorderConfig::default()).unwrap();
+        buffer.push_data(0, payload(0, 1), 0);
+        late_after(&mut buffer, 1, 5, 30_000);
+        let silence = 60_000_000;
+        buffer.push_data(11, payload(1, 1), silence);
+        assert_eq!(buffer.wait_us(), 37_500, "after a pause");
+        for seq in 12..20_012 {
+            buffer.push_data(seq, payload(1, 1), silence + seq * 1_000);
+            if seq == 3_000 {
+                assert_eq!(buffer.wait_us(), 37_500, "still known in the next period");
+            }
+        }
+        assert_eq!(
+            buffer.wait_us(),
+            DEFAULT_REORDER_TIMEOUT_US,
+            "after 20 s of order"
+        );
+    }
+
+    #[test]
+    fn the_record_of_arrivals_is_bounded() {
+        let mut buffer = ReorderBuffer::new(ReorderConfig::default()).unwrap();
+        for seq in 0..100_000 {
+            buffer.push_data(seq, payload(1, 1), seq * 7);
+        }
+        assert!(buffer.frontier.len() <= 500, "{}", buffer.frontier.len());
+    }
+
+    #[test]
+    fn every_gap_is_judged_by_the_packet_that_revealed_it() {
+        let mut buffer = ReorderBuffer::new(ReorderConfig::default()).unwrap();
+        buffer.push_data(0, payload(0, 1), 0);
+        for seq in [2, 4, 6] {
+            buffer.push_data(seq, payload(1, 1), seq * 1_000);
+        }
+        for revealed in [2_000, 4_000, 6_000] {
+            let deadline = revealed + DEFAULT_REORDER_TIMEOUT_US;
+            assert_eq!(buffer.gap_deadline_us(), Some(deadline));
+            buffer.poll(deadline);
+        }
         assert_eq!(buffer.gap_deadline_us(), None);
     }
 }
