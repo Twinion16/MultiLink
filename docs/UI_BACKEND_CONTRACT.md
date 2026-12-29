@@ -105,6 +105,8 @@ Returned by `ml_get_snapshot` and optionally pushed via `multilink://snapshot` e
   - `age_ms: number | null`
   - `stale: boolean`
   - `note: string | null`
+  - `instance_id: string` (new value each time the backend starts)
+  - `sequence: number` (increases with every snapshot and lifecycle event of one instance)
 - `connection`:
   - `lifecycle: ConnectionLifecycleState` (`'disconnected' | 'discovering' | 'handshaking' | 'connected' | 'degraded' | 'reconnecting' | 'disconnecting' | 'error' | 'unavailable'`)
   - `bonding_mode: 'automatic' | 'manual'`
@@ -181,6 +183,7 @@ Returned by `ml_plan_connect`:
 
 ```ts
 export interface ConnectDryRunPlan {
+  plan_id: string;
   requires_elevation: boolean;
   simulated_only: boolean;
   selected_paths: Array<{
@@ -199,6 +202,17 @@ export interface ConnectDryRunPlan {
   rollback_summary: string;
 }
 ```
+
+Connection rules the backend must enforce itself:
+
+- `plan_id` is unguessable, single-use and names exactly the plan that was returned. `ml_connect` refuses an unknown, used or outdated ID with `VALIDATION_ERROR`. A plan is outdated once settings, paths or adapters it was built from change.
+- `ml_disconnect` is valid at any time, including while `ml_connect` is running. It aborts that attempt.
+
+What the UI does with these fields:
+
+- Older data is ignored: same `instance_id` and a lower `sequence`. A new `instance_id` is always accepted. If either side has no `sequence`, the UI compares `captured_at_utc`.
+- While a session is active or changing state, no snapshot for five refresh intervals (at least 10 s) marks the data stale and hides rates. Push a snapshot at least once per refresh interval in those states.
+- Connect is offered only in `disconnected`. Losing contact does not count as disconnected.
 
 ### 4.4 `AppSettings`
 
@@ -263,7 +277,7 @@ export interface ContractError {
 | `ml_run_doctor` | `{ overrides?: Record<string, AdapterClass> }` | `DoctorReport` | M1/M3+ (`multilink-core`) |
 | `ml_run_probes` | `{ interface?: string; timeout_ms?: number; ipv4_target?: string; ipv6_target?: string }` | `ProbeReport` | M1/M3+ (`multilink-core`) |
 | `ml_plan_connect` | `void` | `ConnectDryRunPlan` | M4/G3 |
-| `ml_connect` | `{ confirmed: boolean }` | `DashboardSnapshot` | M3/M4 |
+| `ml_connect` | `{ request: { plan_id: string; confirmed: true } }` | `DashboardSnapshot` | M3/M4 |
 | `ml_disconnect` | `void` | `DashboardSnapshot` | M3/M4 |
 | `ml_get_settings` | `void` | `AppSettings` | M3/M4 |
 | `ml_update_settings` | `{ settings: AppSettings }` | `AppSettings` | M3/M4 |
@@ -273,7 +287,7 @@ export interface ContractError {
 ### 5.2 Events (Backend → UI)
 
 - `multilink://snapshot` — periodic `DashboardSnapshot` updates while connected or discovering.
-- `multilink://lifecycle` — immediate `{ lifecycle, reason, timestamp_utc }` transition events.
+- `multilink://lifecycle` — immediate `{ lifecycle, reason, timestamp_utc, instance_id, sequence }` transition events.
 - `multilink://log` — appended `DiagnosticEvent` (already redacted).
 
 ---
@@ -289,10 +303,10 @@ When OpenCode reaches M3/M4/M6 and is ready to wire the real Rust backend into `
      - replace the stub handlers in `apps/desktop/src-tauri/src/lib.rs` with real calls to `multilink_core::discover_with_options`, `doctor_with_options`, `probe_adapters_with_options`, and named-pipe IPC requests to `multilinkd`.
 2. **Capabilities & security:**
    - Keep `apps/desktop/src-tauri/capabilities/default.json` scoped strictly to `"core:default"` and `"core:event:default"` plus your explicit custom commands. Never enable unrestricted filesystem/shell plugins.
-   - Keep the UI unprivileged. Privileged Wintun/route/DNS actions run only inside `multilinkd` after explicit user confirmation (`ml_plan_connect` → `ml_connect { confirmed: true }`).
+   - Keep the UI unprivileged. Privileged Wintun/route/DNS actions run only inside `multilinkd` after explicit user confirmation (`ml_plan_connect` → `ml_connect { request: { plan_id, confirmed: true } }`).
 3. **Truthfulness:**
    - Populate `evidence_source` accurately (`"local"` for WSL2/loopback tests, `"field"` for live VPS/multi-WAN tests, `"simulated"` for `multilink-sim` playback).
    - Never expose private keys, PSKs, or raw packet bytes in `DashboardSnapshot`, `AppSettings`, or `DiagnosticEvent`.
 4. **Frontend adapter switch:**
    - `apps/desktop/src/adapters/tauri-ipc.ts` is already written against `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`).
-   - Inside a real Tauri runtime where `ml_get_capabilities` succeeds, the frontend adapter registry (`apps/desktop/src/adapters/registry.ts`) automatically detects Tauri IPC; if Tauri is absent (browser preview / Playwright) or if `ml_get_capabilities` returns `BACKEND_NOT_CONNECTED`, the UI clearly shows the **Unavailable** state or allows explicitly switching to **DEMO DATA** mode for visual inspection.
+   - Inside a real Tauri runtime where `ml_get_capabilities` succeeds, the frontend adapter registry (`apps/desktop/src/adapters/registry.ts`) automatically detects Tauri IPC; if Tauri is absent (browser preview / Playwright) or if `ml_get_capabilities` returns `BACKEND_NOT_CONNECTED`, the UI clearly shows the **Unavailable** state. **DEMO DATA** mode exists only in development builds.

@@ -42,7 +42,7 @@ export interface BackendAdapter {
   runDoctor(overrides?: Record<string, AdapterClass>): Promise<DoctorReport>;
   runProbes(request?: ProbeRequest): Promise<ProbeReport>;
   planConnect(): Promise<ConnectDryRunPlan>;
-  connect(confirmed: boolean): Promise<DashboardSnapshot>;
+  connect(planId: string): Promise<DashboardSnapshot>;
   disconnect(): Promise<DashboardSnapshot>;
   getSettings(): Promise<AppSettings>;
   updateSettings(settings: AppSettings): Promise<AppSettings>;

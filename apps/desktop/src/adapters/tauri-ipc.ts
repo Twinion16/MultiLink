@@ -31,7 +31,7 @@ function normalizeContractError(err: unknown, fallbackMessage: string): Contract
     code: "BACKEND_NOT_CONNECTED",
     message: err instanceof Error ? err.message : fallbackMessage,
     action_hint:
-      "Start the MultiLink desktop via Tauri with OpenCode's backend wired, or switch to Demo Data mode.",
+      "Start the MultiLink desktop via Tauri with OpenCode's backend wired.",
     retryable: false,
   };
 }
@@ -59,7 +59,7 @@ export function buildUnavailableSnapshot(reason: string, error?: ContractError):
           code: "BACKEND_NOT_CONNECTED",
           message: reason,
           action_hint:
-            "Wire multilink-core and multilinkd IPC in apps/desktop/src-tauri, or use Demo Data for UI inspection.",
+            "Wire multilink-core and multilinkd IPC in apps/desktop/src-tauri.",
           retryable: false,
         },
     },
@@ -208,8 +208,10 @@ export class TauriIpcAdapter implements BackendAdapter {
     return this.callTauri<ConnectDryRunPlan>("ml_plan_connect");
   }
 
-  async connect(confirmed: boolean): Promise<DashboardSnapshot> {
-    return this.callTauri<DashboardSnapshot>("ml_connect", { confirmed });
+  async connect(planId: string): Promise<DashboardSnapshot> {
+    return this.callTauri<DashboardSnapshot>("ml_connect", {
+      request: { plan_id: planId, confirmed: true },
+    });
   }
 
   async disconnect(): Promise<DashboardSnapshot> {

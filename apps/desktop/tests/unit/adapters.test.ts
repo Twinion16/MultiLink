@@ -66,7 +66,7 @@ describe("DemoBackendAdapter contract semantics", () => {
     const plan = await adapter.planConnect();
     expect(plan.planned_actions.length).toBeGreaterThan(0);
 
-    await expect(adapter.connect(false)).rejects.toMatchObject({
+    await expect(adapter.connect("unknown-plan")).rejects.toMatchObject({
       code: "VALIDATION_ERROR",
     });
 
@@ -76,9 +76,11 @@ describe("DemoBackendAdapter contract semantics", () => {
     expect(disconnected.aggregate.download_bps).toBeNull();
     expect(disconnected.aggregate.upload_bps).toBeNull();
 
-    const reconnected = await adapter.connect(true);
+    const { plan_id } = await adapter.planConnect();
+    const reconnected = await adapter.connect(plan_id);
     expect(reconnected.connection.lifecycle).toBe("connected");
     expect(reconnected.aggregate.combined_bps).toBeGreaterThan(0);
+    await expect(adapter.connect(plan_id)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
   it("validates settings boundaries against PROTOCOL.md limits", async () => {
@@ -143,7 +145,7 @@ describe("TauriIpcAdapter honest unavailable state without Tauri host", () => {
     expect(snap.aggregate.upload_bps).toBeNull();
     expect(snap.paths).toHaveLength(0);
 
-    await expect(adapter.connect(true)).rejects.toMatchObject({
+    await expect(adapter.connect("plan-1")).rejects.toMatchObject({
       code: "BACKEND_NOT_CONNECTED",
     });
 
