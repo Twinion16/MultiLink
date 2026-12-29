@@ -1,6 +1,6 @@
 //! Portable client engine state machine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use multilink_proto::handshake::start_handshake;
 use multilink_proto::{
@@ -9,9 +9,9 @@ use multilink_proto::{
     random_bytes,
 };
 
-use crate::config::ClientConfig;
+use crate::config::{ClientConfig, ClientPathConfig};
 use crate::error::EngineError;
-use crate::session::{CoreEvent, CoreOutput, SessionCore, SessionSettings};
+use crate::session::{Arrival, CoreEvent, CoreOutput, SessionCore, SessionSettings};
 
 const HANDSHAKE_RETRY_MAX_US: u64 = 4_000_000;
 
@@ -104,6 +104,7 @@ enum ClientState {
 pub struct ClientEngine {
     config: ClientConfig,
     state: ClientState,
+    closed_paths: BTreeSet<u8>,
     reconnect_attempts: u64,
     handshake_failures: u64,
 }
@@ -115,6 +116,7 @@ impl ClientEngine {
         Ok(Self {
             config,
             state: ClientState::Idle,
+            closed_paths: BTreeSet::new(),
             reconnect_attempts: 0,
             handshake_failures: 0,
         })
@@ -172,13 +174,55 @@ impl ClientEngine {
         let mut core = SessionCore::new(established, settings, now_us)?;
         let mut output = ClientOutput::default();
         let session_id = core.session_id();
-        for path in &self.config.paths {
+        for path in self.open_paths() {
             core.configure_path(path.clone(), now_us);
         }
         let tick = core.tick(now_us)?;
         append_core_output(tick, &mut output);
         output.events.push(ClientEvent::Established { session_id });
         Ok((core, output))
+    }
+
+    fn open_paths(&self) -> impl Iterator<Item = &ClientPathConfig> {
+        self.config
+            .paths
+            .iter()
+            .filter(|path| !self.closed_paths.contains(&path.path_id))
+    }
+
+    fn configured_path(&self, path_id: u8) -> Result<&ClientPathConfig, EngineError> {
+        self.config
+            .paths
+            .iter()
+            .find(|path| path.path_id == path_id)
+            .ok_or(EngineError::UnknownPath(path_id))
+    }
+
+    /// Stop using a path, for example because its adapter was removed. It
+    /// stays closed across reconnects until `open_path`. The last open path
+    /// cannot be closed; use `disconnect` instead.
+    pub fn close_path(&mut self, path_id: u8, now_us: u64) -> Result<ClientOutput, EngineError> {
+        self.configured_path(path_id)?;
+        if self.open_paths().all(|path| path.path_id == path_id) {
+            return Err(EngineError::LastPath(path_id));
+        }
+        self.closed_paths.insert(path_id);
+        let mut output = ClientOutput::default();
+        if let ClientState::Connected(core) = &mut self.state {
+            append_core_output(core.close_path(path_id, now_us)?, &mut output);
+        }
+        Ok(output)
+    }
+
+    /// Use a closed path again. The next `tick` introduces it to the server.
+    pub fn open_path(&mut self, path_id: u8, now_us: u64) -> Result<(), EngineError> {
+        let path = self.configured_path(path_id)?.clone();
+        if self.closed_paths.remove(&path_id)
+            && let ClientState::Connected(core) = &mut self.state
+        {
+            core.configure_path(path, now_us);
+        }
+        Ok(())
     }
 
     /// Feed one datagram received on the local socket for `ingress_path`.
@@ -242,7 +286,8 @@ impl ClientEngine {
                 }
             }
             ClientState::Connected(mut core) => {
-                let core_output = core.handle_datagram(None, datagram, now_us)?;
+                let core_output =
+                    core.handle_datagram(Arrival::Path(ingress_path), datagram, now_us)?;
                 let closed = core_output
                     .events
                     .iter()

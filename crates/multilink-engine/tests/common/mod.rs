@@ -23,6 +23,8 @@ pub struct Link {
     pub up: bool,
     pub port: u16,
     pub loss_ppm: u32,
+    /// Datagrams offered to the link: client to server, server to client.
+    pub offered: [u64; 2],
     bps: u64,
     delay_us: u64,
     max_queue_us: u64,
@@ -35,6 +37,7 @@ impl Link {
             up: true,
             port: 0,
             loss_ppm: 0,
+            offered: [0; 2],
             bps: mbps * 1_000_000,
             delay_us: delay_ms * 1_000,
             max_queue_us: 100_000,
@@ -132,6 +135,7 @@ impl Net {
         let random = self.random();
         let port = self.links[index].port;
         let direction = usize::from(!to_server);
+        self.links[index].offered[direction] += 1;
         if let Some(at) = self.links[index].arrival(direction, datagram.len(), self.now, random) {
             self.order += 1;
             self.in_flight.push(Reverse((

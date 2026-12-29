@@ -11,7 +11,7 @@ use multilink_proto::{
 
 use crate::config::ServerConfig;
 use crate::error::EngineError;
-use crate::session::{CoreEvent, CoreOutput, SessionCore, SessionSettings};
+use crate::session::{Arrival, CoreEvent, CoreOutput, SessionCore, SessionSettings};
 
 const RATE_WINDOW_US: u64 = 1_000_000;
 const MAX_TRACKED_RATE_IPS: usize = 4096;
@@ -206,9 +206,10 @@ impl ServerEngine {
                         .push(ServerEvent::UnknownSession { session_id });
                     return Ok(output);
                 };
-                let core_output = session
-                    .core
-                    .handle_datagram(Some(source), datagram, now_us)?;
+                let core_output =
+                    session
+                        .core
+                        .handle_datagram(Arrival::Address(source), datagram, now_us)?;
                 session.last_activity_us = now_us;
                 let closed = append_core_output(session_id, core_output, &mut output);
                 if closed {

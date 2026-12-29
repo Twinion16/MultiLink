@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 
 use multilink_proto::{
-    Body, CodecError, ErrorCode, HealthState, InnerPacket, MAX_PATHS, PathAck, PathAckStatus,
-    PathConfig, PathHello, PathScheduler, PathSnapshot, Ping, Pong, ReorderBuffer, ReorderConfig,
-    ReorderStats, ReorderStep, ScheduleOutcome, SchedulerConfig, SchedulerError, SchedulerStats,
-    SessionCloseReason, TransportSession, TransportStats,
+    Body, CodecError, ErrorCode, HealthState, InnerPacket, MAX_PATHS, OuterFrame, OuterType,
+    PathAck, PathAckStatus, PathConfig, PathHello, PathScheduler, PathSnapshot, Ping, Pong,
+    ReorderBuffer, ReorderConfig, ReorderStats, ReorderStep, ReplayDecision, ReplayWindow,
+    ScheduleOutcome, SchedulerConfig, SchedulerError, SchedulerStats, SessionCloseReason,
+    TransportError, TransportSession, TransportStats, decode_outer_frame,
 };
 
 use crate::config::ClientPathConfig;
@@ -67,6 +68,15 @@ pub enum CoreEvent {
         from: HealthState,
         to: HealthState,
     },
+}
+
+/// Where a datagram arrived.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Arrival {
+    /// Client: the local path whose socket received it.
+    Path(u8),
+    /// Server: the source address.
+    Address(SocketAddr),
 }
 
 /// Outbound datagram produced by the core.
@@ -160,6 +170,37 @@ struct PathRuntime {
     observed_endpoint: Option<SocketAddr>,
     peer_mtu: Option<u16>,
     last_health: HealthState,
+    /// DATA sequences that arrived on this path, including redundant copies.
+    arrived: ReplayWindow,
+    /// Newest `PATH_HELLO` or `PATH_CLOSE` applied to this path.
+    last_control_seq: Option<u64>,
+    /// End of the grace period after `PATH_CLOSE`.
+    closing_until_us: Option<u64>,
+}
+
+impl PathRuntime {
+    fn count_data(&mut self, len: u64) {
+        self.rx_datagrams = self.rx_datagrams.saturating_add(1);
+        self.rx_data_packets = self.rx_data_packets.saturating_add(1);
+        self.rx_data_bytes = self.rx_data_bytes.saturating_add(len);
+    }
+
+    /// Forget everything except the order of control messages.
+    fn reset(&mut self) {
+        *self = Self {
+            last_control_seq: self.last_control_seq,
+            ..Self::default()
+        };
+    }
+
+    /// Whether a `PATH_HELLO` or `PATH_CLOSE` is newer than the last one.
+    fn accept_control(&mut self, seq: u64) -> bool {
+        let newer = self.last_control_seq.is_none_or(|last| seq > last);
+        if newer {
+            self.last_control_seq = Some(seq);
+        }
+        newer
+    }
 }
 
 impl Default for PathRuntime {
@@ -182,6 +223,9 @@ impl Default for PathRuntime {
             observed_endpoint: None,
             peer_mtu: None,
             last_health: HealthState::Ready,
+            arrived: ReplayWindow::new(),
+            last_control_seq: None,
+            closing_until_us: None,
         }
     }
 }
@@ -233,6 +277,7 @@ impl SessionCore {
     /// Configure a client path. It carries data once the server accepts it.
     pub(crate) fn configure_path(&mut self, config: ClientPathConfig, now_us: u64) {
         let runtime = self.paths.entry(config.path_id).or_default();
+        runtime.reset();
         runtime.setup = Some(PathSetup {
             config,
             next_hello_at_us: Some(now_us),
@@ -242,6 +287,83 @@ impl SessionCore {
 
     pub(crate) fn session_id(&self) -> u64 {
         self.transport.session_id()
+    }
+
+    /// Stop using a client path and tell the server.
+    pub(crate) fn close_path(
+        &mut self,
+        path_id: u8,
+        now_us: u64,
+    ) -> Result<CoreOutput, EngineError> {
+        let mut output = CoreOutput::default();
+        if self
+            .paths
+            .get(&path_id)
+            .is_none_or(|runtime| runtime.setup.is_none())
+        {
+            return Ok(output);
+        }
+        self.unregister_path(path_id);
+        if let Some(runtime) = self.paths.get_mut(&path_id) {
+            runtime.setup = None;
+        }
+        output
+            .outbound
+            .push(self.send_control(path_id, Body::PathClose, now_us)?);
+        self.pump_scheduler(now_us, &mut output)?;
+        Ok(output)
+    }
+
+    /// Remove a path from scheduling at once.
+    fn unregister_path(&mut self, path_id: u8) {
+        if let Some(runtime) = self.paths.get_mut(&path_id) {
+            runtime.registered = false;
+            runtime.delayed_ping_at_us = None;
+        }
+        // Fails only when the path was not registered.
+        let _ = self.scheduler.remove_path(path_id);
+        self.inflight.retain(|entry| entry.path_id != path_id);
+    }
+
+    fn release_closed_paths(&mut self, now_us: u64) {
+        for runtime in self.paths.values_mut() {
+            if runtime.closing_until_us.is_some_and(|at| now_us >= at) {
+                runtime.reset();
+            }
+        }
+    }
+
+    /// The path a datagram arrived on. Paths may share an address, so the
+    /// path named in the packet is preferred when its address matches.
+    fn arrival_path(&self, arrival: Arrival, header_path: Option<u8>) -> Option<u8> {
+        let address = match arrival {
+            Arrival::Path(path_id) => return Some(path_id),
+            Arrival::Address(address) => address,
+        };
+        let matches = |path_id: &u8| {
+            self.paths
+                .get(path_id)
+                .is_some_and(|runtime| runtime.endpoint == Some(address))
+        };
+        header_path
+            .filter(matches)
+            .or_else(|| self.paths.keys().copied().find(matches))
+    }
+
+    /// Count a redundant copy for the path it used.
+    fn count_copy(&mut self, arrival: Arrival, seq: u64, datagram: &[u8]) {
+        let Some(path_id) = self.arrival_path(arrival, None) else {
+            return;
+        };
+        let Some(runtime) = self.paths.get_mut(&path_id) else {
+            return;
+        };
+        if runtime.arrived.check(seq) == ReplayDecision::Accept
+            && let Some(len) = self.transport.authenticate_copy(datagram)
+        {
+            runtime.arrived.commit(seq);
+            runtime.count_data(len as u64);
+        }
     }
 
     fn add_path(&mut self, config: PathConfig, now_us: u64) -> Result<(), EngineError> {
@@ -372,9 +494,7 @@ impl SessionCore {
                 self.send_ping(path_id, now_us, output)?;
             }
         } else if runtime.registered {
-            runtime.registered = false;
-            runtime.delayed_ping_at_us = None;
-            self.scheduler.remove_path(path_id)?;
+            self.unregister_path(path_id);
         }
         Ok(())
     }
@@ -396,6 +516,7 @@ impl SessionCore {
     pub(crate) fn tick(&mut self, now_us: u64) -> Result<CoreOutput, EngineError> {
         let mut output = CoreOutput::default();
         self.release_due_inflight(now_us)?;
+        self.release_closed_paths(now_us);
         self.scheduler.tick(now_us);
         let steps = self.reorder.poll(now_us);
         append_reorder_steps(steps, &mut output);
@@ -442,13 +563,27 @@ impl SessionCore {
 
     pub(crate) fn handle_datagram(
         &mut self,
-        peer_addr: Option<SocketAddr>,
+        arrival: Arrival,
         datagram: &[u8],
         now_us: u64,
     ) -> Result<CoreOutput, EngineError> {
         let mut output = CoreOutput::default();
+        // Receiving a packet uses up its sequence number. DATA from an unknown
+        // address must not do that, or it would block the genuine copy.
+        if self.arrival_path(arrival, None).is_none()
+            && matches!(
+                decode_outer_frame(datagram),
+                Ok(OuterFrame::Encrypted(frame)) if frame.outer_type == OuterType::Data
+            )
+        {
+            return Ok(output);
+        }
         let opened = match self.transport.receive(datagram) {
             Ok(opened) => opened,
+            Err(TransportError::ReplayDuplicate(seq)) => {
+                self.count_copy(arrival, seq, datagram);
+                return Ok(output);
+            }
             Err(_) => return Ok(output),
         };
         let path_id = opened.packet.path_id;
@@ -458,50 +593,42 @@ impl SessionCore {
         let seq = opened.seq;
         let role = self.settings.role;
 
-        // On the server, non-PATH_HELLO traffic must come from an endpoint
-        // registered by an authenticated PATH_HELLO in this session. Allowing
-        // any registered path endpoint lets redundant copies (identical
-        // ciphertext/seq sent on several paths) arrive on any of them; the
-        // replay window still accepts only the first copy.
-        if role == SessionRole::Server && !matches!(body, Body::PathHello(_)) {
-            let endpoint_matches = peer_addr.is_some_and(|peer| {
-                self.paths
-                    .values()
-                    .any(|runtime| runtime.registered && runtime.endpoint == Some(peer))
-            });
-            if !endpoint_matches {
-                if !matches!(body, Body::Data(_)) {
-                    let steps = self.reorder.note_control(seq, now_us);
-                    append_reorder_steps(steps, &mut output);
-                }
-                return Ok(output);
-            }
+        // Traffic other than PATH_HELLO must come from an address registered by
+        // an authenticated PATH_HELLO in this session. DATA may arrive on any
+        // registered path, because redundant copies share one ciphertext;
+        // path control messages must arrive on the path they describe.
+        let arrival_path = self.arrival_path(arrival, Some(path_id));
+        let accepted = match body {
+            Body::PathHello(_) => role == SessionRole::Server,
+            Body::Data(_) | Body::SessionClose(_) | Body::Error(_) => arrival_path.is_some(),
+            _ => arrival_path == Some(path_id),
+        };
+        if !matches!(body, Body::Data(_)) {
+            let steps = self.reorder.note_control(seq, now_us);
+            append_reorder_steps(steps, &mut output);
+        }
+        if !accepted {
+            return Ok(output);
+        }
+        let arrival_path = arrival_path.unwrap_or(path_id);
+        if !matches!(body, Body::Data(_) | Body::PathHello(_)) {
+            self.paths.entry(arrival_path).or_default().rx_datagrams += 1;
         }
 
         match body {
             Body::Data(data) => {
-                let len = data.len() as u64;
-                {
-                    let runtime = self.paths.entry(path_id).or_default();
-                    runtime.rx_datagrams = runtime.rx_datagrams.saturating_add(1);
-                    runtime.rx_data_packets = runtime.rx_data_packets.saturating_add(1);
-                    runtime.rx_data_bytes = runtime.rx_data_bytes.saturating_add(len);
-                }
+                let runtime = self.paths.entry(arrival_path).or_default();
+                runtime.arrived.commit(seq);
+                runtime.count_data(data.len() as u64);
                 let steps = self.reorder.push_data(seq, data, now_us);
                 append_reorder_steps(steps, &mut output);
             }
             Body::PathHello(hello) => {
-                self.paths.entry(path_id).or_default().rx_datagrams += 1;
-                let steps = self.reorder.note_control(seq, now_us);
-                append_reorder_steps(steps, &mut output);
-                if role == SessionRole::Server {
-                    self.handle_path_hello(path_id, hello, peer_addr, now_us, &mut output)?;
+                if let Arrival::Address(source) = arrival {
+                    self.handle_path_hello(path_id, hello, seq, source, now_us, &mut output)?;
                 }
             }
             Body::PathAck(ack) => {
-                self.paths.entry(path_id).or_default().rx_datagrams += 1;
-                let steps = self.reorder.note_control(seq, now_us);
-                append_reorder_steps(steps, &mut output);
                 if role == SessionRole::Client {
                     let runtime = self.paths.entry(path_id).or_default();
                     runtime.path_acks_received = runtime.path_acks_received.saturating_add(1);
@@ -524,7 +651,6 @@ impl SessionCore {
             Body::Ping(ping) => {
                 let pong = {
                     let runtime = self.paths.entry(path_id).or_default();
-                    runtime.rx_datagrams = runtime.rx_datagrams.saturating_add(1);
                     let rx_lost = ping.path_seq.saturating_sub(runtime.rx_datagrams);
                     Pong {
                         ping_id: ping.ping_id,
@@ -538,19 +664,25 @@ impl SessionCore {
                         queue_delay_us: ping.queue_delay_us,
                     }
                 };
-                let steps = self.reorder.note_control(seq, now_us);
-                append_reorder_steps(steps, &mut output);
                 output.events.push(CoreEvent::PingReceived {
                     path_id,
                     ping_id: ping.ping_id,
                 });
-                let reply = self.send_control_to(path_id, Body::Pong(pong), now_us, None)?;
+                let closed = role == SessionRole::Client
+                    && self
+                        .paths
+                        .get(&path_id)
+                        .is_none_or(|runtime| runtime.setup.is_none());
+                // A ping for a closed path means that PATH_CLOSE was lost.
+                let answer = if closed {
+                    Body::PathClose
+                } else {
+                    Body::Pong(pong)
+                };
+                let reply = self.send_control_to(path_id, answer, now_us, None)?;
                 output.outbound.push(reply);
             }
             Body::Pong(pong) => {
-                self.paths.entry(path_id).or_default().rx_datagrams += 1;
-                let steps = self.reorder.note_control(seq, now_us);
-                append_reorder_steps(steps, &mut output);
                 let pong_result = self
                     .paths
                     .get_mut(&path_id)
@@ -566,24 +698,22 @@ impl SessionCore {
                 }
             }
             Body::PathClose => {
-                self.paths.entry(path_id).or_default().rx_datagrams += 1;
-                let steps = self.reorder.note_control(seq, now_us);
-                append_reorder_steps(steps, &mut output);
-                output.events.push(CoreEvent::PathClose { path_id });
+                let runtime = self.paths.entry(path_id).or_default();
+                if role == SessionRole::Server && runtime.accept_control(seq) {
+                    let grace = self.settings.heartbeat_interval_us.saturating_mul(3);
+                    runtime.closing_until_us = Some(now_us.saturating_add(grace));
+                    self.unregister_path(path_id);
+                    self.pump_scheduler(now_us, &mut output)?;
+                    output.events.push(CoreEvent::PathClose { path_id });
+                }
             }
             Body::SessionClose(close) => {
-                self.paths.entry(path_id).or_default().rx_datagrams += 1;
-                let steps = self.reorder.note_control(seq, now_us);
-                append_reorder_steps(steps, &mut output);
                 output.events.push(CoreEvent::SessionClose {
                     reason: close.reason,
                     text: close.text,
                 });
             }
             Body::Error(error) => {
-                self.paths.entry(path_id).or_default().rx_datagrams += 1;
-                let steps = self.reorder.note_control(seq, now_us);
-                append_reorder_steps(steps, &mut output);
                 output.events.push(CoreEvent::RemoteError {
                     code: error.code,
                     text: error.text,
@@ -598,11 +728,18 @@ impl SessionCore {
         &mut self,
         path_id: u8,
         hello: PathHello,
-        peer_addr: Option<SocketAddr>,
+        seq: u64,
+        source: SocketAddr,
         now_us: u64,
         output: &mut CoreOutput,
     ) -> Result<(), EngineError> {
-        let status = if usize::from(hello.path_id) >= self.settings.max_paths {
+        let runtime = self.paths.entry(path_id).or_default();
+        if !runtime.accept_control(seq) {
+            return Ok(());
+        }
+        let is_new = !runtime.registered;
+        let registered = self.paths.values().filter(|path| path.registered).count();
+        let status = if is_new && registered >= self.settings.max_paths {
             PathAckStatus::PathLimit
         } else if hello.mtu > self.settings.accepted_mtu {
             PathAckStatus::Mtu
@@ -611,9 +748,13 @@ impl SessionCore {
         };
 
         if status == PathAckStatus::Accepted {
-            self.register_hello_path(path_id, now_us)?;
+            if is_new {
+                self.paths.entry(path_id).or_default().reset();
+                self.register_hello_path(path_id, now_us)?;
+            }
             let runtime = self.paths.entry(path_id).or_default();
-            runtime.endpoint = peer_addr;
+            runtime.rx_datagrams = runtime.rx_datagrams.saturating_add(1);
+            runtime.endpoint = Some(source);
             runtime.peer_mtu = Some(hello.mtu);
             runtime.last_ack_status = None;
             output.events.push(CoreEvent::PathRegistered {
@@ -622,18 +763,15 @@ impl SessionCore {
             });
         }
 
-        let (observed_ip, observed_port) = peer_addr.map_or(([0u8; 16], 0), |addr| {
-            (ip_to_mapped_bytes(addr.ip()), addr.port())
-        });
         let ack = PathAck {
             path_id,
             status,
-            observed_ip,
-            observed_port,
+            observed_ip: ip_to_mapped_bytes(source.ip()),
+            observed_port: source.port(),
             server_mtu: self.settings.accepted_mtu,
             server_time_us: now_us,
         };
-        let reply = self.send_control_to(path_id, Body::PathAck(ack), now_us, peer_addr)?;
+        let reply = self.send_control_to(path_id, Body::PathAck(ack), now_us, Some(source))?;
         output.outbound.push(reply);
         Ok(())
     }

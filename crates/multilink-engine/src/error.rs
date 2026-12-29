@@ -23,6 +23,8 @@ pub enum EngineError {
     InvalidConfig(String),
     /// No configured/registered path has this ID.
     UnknownPath(u8),
+    /// The only open path cannot be closed.
+    LastPath(u8),
     /// No active server session has this ID.
     UnknownSession(u64),
     /// Data was submitted without an established session.
@@ -42,6 +44,7 @@ impl fmt::Display for EngineError {
             Self::Random(error) => write!(f, "random source error: {error}"),
             Self::InvalidConfig(error) => write!(f, "invalid configuration: {error}"),
             Self::UnknownPath(path_id) => write!(f, "unknown path id {path_id}"),
+            Self::LastPath(path_id) => write!(f, "path {path_id} is the only open path"),
             Self::UnknownSession(session_id) => write!(f, "unknown session id {session_id}"),
             Self::NotConnected => f.write_str("no established session"),
             Self::PayloadTooLarge { len, max } => {

@@ -141,6 +141,19 @@ impl UdpClient {
         Ok(poll)
     }
 
+    /// Stop using a path and tell the server.
+    pub fn close_path(&mut self, path_id: u8, now_us: u64) -> io::Result<ClientUdpPoll> {
+        let mut poll = ClientUdpPoll::default();
+        let out = self.engine.close_path(path_id, now_us).map_err(engine_io)?;
+        self.send_output(out, &mut poll)?;
+        Ok(poll)
+    }
+
+    /// Use a closed path again from the next `poll`.
+    pub fn open_path(&mut self, path_id: u8, now_us: u64) -> io::Result<()> {
+        self.engine.open_path(path_id, now_us).map_err(engine_io)
+    }
+
     /// Send SESSION_CLOSE if connected and stop the engine.
     pub fn disconnect(&mut self, now_us: u64) -> io::Result<ClientUdpPoll> {
         let mut poll = ClientUdpPoll::default();
