@@ -26,14 +26,15 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #3 | UI polish | Draft; receives UI-1 to UI-4 |
 | #4 | This file | Draft |
 | #5 | BE-1 speed estimate | Draft; merges into #1 |
-| #6 | BE-2 path setup | Draft; stacked on #5 |
+| #6 | UI-1 desktop CI | Draft; merges into #3 |
+| #7 | BE-2 path setup | Draft; stacked on #5 |
 
 ## Backend bugs
 
 | ID | Severity | Problem | Fixed in | Status |
 |---|---|---|---|---|
 | B1 | Critical | After a link fails, the other link stays at its old speed | BE-1 (PR #5) | Fixed, not merged (simulated) |
-| B2 | High | Client keeps sending on a path the server refused | BE-2 (PR #6) | Fixed, not merged (simulated) |
+| B2 | High | Client keeps sending on a path the server refused | BE-2 (PR #7) | Fixed, not merged (simulated) |
 | B3 | High | PATH_CLOSE does not close the path | BE-3 | Open |
 | B4 | High | A late PATH_HELLO moves a path back to an old address | BE-3 | Open |
 | B4b | High | A relayed PATH_HELLO can redirect a path | Needs a protocol decision before any public server | Open |
@@ -56,14 +57,14 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | U8 | Medium | Data cap is applied on every keystroke | UI-3 | Open |
 | U9 | Medium | Connect is enabled in the wrong states | UI-2 | Open |
 | U10 | Low | Unsaved or invalid settings are not caught | UI-3 | Open |
-| CI | High | GitHub checks do not test the desktop app | UI-1 | Open |
+| CI | High | GitHub checks do not test the desktop app | UI-1 (PR #6) | In review, not merged |
 
 ## Log
 
 ### 2026-12-30
 
-- BE-2 finished in PR #6 (simulated): refused paths carry no data, lost hellos are repeated, a changed address keeps the session, and downloads are no longer capped at 10 Mbps.
-- Next: BE-3 (path lifecycle) and UI-1 (desktop checks in CI).
+- BE-2 finished in PR #7 (simulated): refused paths carry no data, lost hellos are repeated, a changed address keeps the session, and downloads are no longer capped at 10 Mbps.
+- Next: BE-3 (path lifecycle) and UI-2 (connection safety).
 
 ### 2026-12-29
 
