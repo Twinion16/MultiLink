@@ -1,7 +1,7 @@
 # HANDOVER — MultiLink
 
 **Status:** M1 non-hardware implementation complete and locally verified; M2 protocol core, deterministic simulation, property tests and partial secret zeroization implemented and locally verified; independent Noise cipher-suite vector verified; M3 first slice (`multilink-engine` portable session engine + real UDP loopback transport) implemented and locally verified; hosted GitHub Actions CI green on `def2ad7` (review gaps: fuzz smoke/Linux/full zeroization; environment plans await approval; `cargo-deny` verified via CI, not installed locally) — G0 approved; G2 complete; G1 complete; M1 two-phone field characterization pending
-**Branch/worktree:** backend work on `agent/opencode-core` (multi-agent shared baseline `c4ebfe9`); UI worktree `C:\Users\Laptop\Projects\MultiLink-UI` on `agent/antigravity-ui`. `main`/`origin/main` currently at `8178518`.
+**Branch/worktree:** backend work on `agent/opencode-core` (pushed; draft PR #1 https://github.com/Twinion16/MultiLink/pull/1; multi-agent shared baseline `c4ebfe9`); UI worktree `C:\Users\Laptop\Projects\MultiLink-UI` on `agent/antigravity-ui` (desktop shell/contract baseline present). `main`/`origin/main` remains at `8178518` (PR draft, not merged).
 **Last updated:** 2026-12-29
 **Audience:** The next engineer or AI agent resuming this project.
 
