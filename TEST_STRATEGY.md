@@ -156,7 +156,7 @@ cargo run -q -p multilink-sim -- run-all
 - **Commit `a1fd001`**, CI run `52513654709`: `Windows fmt, clippy, test` passed (fmt, clippy, 160 tests). `License and dependency policy` failed at `cargo-deny check`: RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 on `serde_json` 1.0.154 (need ≥1.0.157); warning that `serde` 1.0.229 is yanked; wildcard-dependency ban errors for workspace path deps without `version`.
 - **Commit `def2ad7`** (fix): `serde_json` **1.0.157**, `serde`/`serde_core`/`serde_derive` **1.0.230**; root `[workspace.dependencies]` now has `version = "0.1.0"` alongside `path` for `multilink-core`/`multilink-proto`; `deny.toml` unchanged; `THIRD_PARTY_NOTICES.md` and docs synced. Local verification: `cargo fmt --all -- --check` exit `0`; `cargo clippy --workspace --all-targets -- -D warnings` exit `0`; `cargo test --workspace` **160 passed, 0 failed**; `scripts/check-licenses.ps1` **94 resolved packages, 90 third-party** exit `0`.
 - **CI run `52515115405` on `def2ad7`** (https://github.com/Twinion16/MultiLink/actions/runs/52515115405): **both jobs passed** — `Windows fmt, clippy, test` (3m41s) and `License and dependency policy` (1m20s: license/notices script + `cargo-deny check`). Non-fatal annotation: Node.js 20 deprecation for `actions/checkout@v4`.
-- **Caveats:** `cargo-deny` is still not installed locally (its pass is verified via CI); Linux CI, `nextest`, `audit`, coverage and fuzz jobs are not configured; repository stays private pending privacy review. See ADR-0039.
+- **Caveats:** `cargo-deny` is still not installed locally (its pass is verified via CI); Linux CI, `nextest`, `audit`, coverage and fuzz jobs are not configured; the repository was still private at that time. See ADR-0039.
 
 ### 0.1.3 Partial secret zeroization follow-up (2026-12-29, branch `agent/opencode-core`)
 
@@ -215,6 +215,24 @@ cargo run -q -p multilink-sim -- run-all
 ### 0.1.5 Independent Noise vector follow-up (2026-12-29, branch `agent/opencode-core`)
 
 Added `crates/multilink-proto/tests/noise_vector.rs` (1 test): builds `snow` initiator/responder for `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s` using the published Cacophony test vector from snow's test corpus (`tests/vectors/cacophony.txt`, MIT OR Apache-2.0; prologue `"John Galt"`, 32-byte PSK at location 2, fixed static/ephemeral keys). It asserts exact handshake message ciphertexts, handshake hash, and four transport-message ciphertexts/plaintext round-trips. **Boundary:** verifies the underlying Noise suite configuration against an independent published vector; independent MultiLink wrapper/wire-protocol interop is still pending (ADR-0043). Workspace tests become **178** (`cargo test --workspace`); license inventory unchanged (96 resolved / 91 third-party; `snow` was already a dependency).
+
+---
+
+### 0.1.6 Review fixes and desktop CI (2026-12-30)
+
+Results on the merged code. Nothing here is a field result.
+
+| Suite | Result | Label |
+|---|---|---|
+| `cargo test --workspace` | 237 passed | local, simulated |
+| Simulator `run-all` | 12/12 scenarios, 92/92 checks | simulated |
+| Desktop unit tests | 66 passed | mocked |
+| Desktop browser tests | 53 passed | mocked |
+| Desktop bundle smoke tests | 2 passed | local |
+
+- Engine tests run a real client and server over a simulated link (`crates/multilink-engine/tests/common/mod.rs`). They cover link failure, path setup and closing, sessions, addresses, MTU, ordering and socket errors.
+- 50+20 Mbps links deliver 66.5 of 68 Mbps (simulated; 50.2 before the fixes).
+- Hosted CI also tests the desktop app and its Tauri host.
 
 ---
 

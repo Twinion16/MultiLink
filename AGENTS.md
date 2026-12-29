@@ -1,8 +1,8 @@
 # AGENTS.md — MultiLink shared engineering rules
 
 **Status:** Shared project coordination file for every agent working on MultiLink.
-**Applies to:** both worktrees (`C:\Users\Laptop\Projects\MultiLink` and `C:\Users\Laptop\Projects\MultiLink-UI`) and all branches.
-**Authoritative facts:** [PROJECT_STATE.md](PROJECT_STATE.md) wins for environment facts; [docs/PROTOCOL.md](docs/PROTOCOL.md) wins for wire format; [DECISIONS.md](DECISIONS.md) records accepted ADRs.
+**Applies to:** every worktree and branch.
+**Authoritative facts:** [PROGRESS.md](PROGRESS.md) shows what works, what is open and what comes next; [PROJECT_STATE.md](PROJECT_STATE.md) wins for environment facts; [docs/PROTOCOL.md](docs/PROTOCOL.md) wins for wire format; [DECISIONS.md](DECISIONS.md) records accepted ADRs.
 
 ---
 
@@ -35,9 +35,11 @@ Rules:
 
 ## 3. Git, branches and worktrees
 
-- `main` must stay stable. Do not merge or push unverified changes to `main`.
-- Backend branch: `agent/opencode-core` in `C:\Users\Laptop\Projects\MultiLink`.
-- UI branch: `agent/antigravity-ui` in sibling worktree `C:\Users\Laptop\Projects\MultiLink-UI`.
+- `main` must stay stable. It changes only through pull requests with green CI, merged with merge commits.
+- The repository is public by decision of the owners (2026-12-30) and stays public until release. Commit with your GitHub no-reply address and check every diff for secrets and personal data.
+- Say in the pull request who reviewed it. A review by the author is not an independent review.
+- Update `PROGRESS.md` with every pull request.
+- Start each change on a new branch from `main`, and keep backend and UI work in separate worktrees.
 - Inspect `git status --short --branch`, current branch, `git log` and `origin/main` before editing.
 - Commit coherent increments on your own branch with a clear message. Do not rewrite shared history or force-push.
 - Preserve pre-existing work and unresolved files. Never use destructive commands to clean a dirty tree.
@@ -102,6 +104,16 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 pwsh -NoProfile -File scripts/check-licenses.ps1
+```
+
+For the desktop app, from `apps/desktop`:
+
+```powershell
+npm ci
+npm run verify
+pwsh -NoProfile -File scripts/check-licenses.ps1
+cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
 Relevant targeted checks:
