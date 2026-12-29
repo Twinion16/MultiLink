@@ -95,12 +95,14 @@ pub const HANDSHAKE_TIMESTAMP_TOLERANCE_US: u64 = 120_000_000;
 pub const MAX_TRANSPORT_MESSAGES: u64 = 1 << 32;
 
 /// Replay window size in bits.
-pub const REPLAY_WINDOW_BITS: usize = 1024;
+pub const REPLAY_WINDOW_BITS: usize = 4096;
 
 /// Default bounded reorder timeout (5 ms).
 pub const DEFAULT_REORDER_TIMEOUT_US: u64 = 5_000;
 /// Maximum allowed reorder timeout (64 ms).
 pub const MAX_REORDER_TIMEOUT_US: u64 = 64_000;
+/// Longest time a data packet may wait for earlier ones (200 ms).
+pub const DEFAULT_REORDER_MAX_HOLD_US: u64 = 200_000;
 /// Default maximum buffered data packets.
 pub const DEFAULT_REORDER_MAX_PACKETS: usize = 4096;
 /// Default maximum buffered data bytes (32 MB).

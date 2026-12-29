@@ -64,6 +64,7 @@ Status values:
 | 0045 | Validate a new path address before using it | Proposed |
 | 0046 | One session per client key | Proposed |
 | 0047 | Fixed inner addresses and one MTU for all paths | Proposed |
+| 0048 | Maximum hold time and a larger replay window | Proposed |
 
 ---
 
@@ -860,6 +861,30 @@ Status values:
 
 ---
 
+## ADR-0048 — Maximum hold time and a larger replay window
+
+**Status:** Proposed (2026-12-30). Amends ADR-0035 and the replay window size of ADR-0033.
+**Context:** Simulated measurements with the engine over two 50 Mbps paths showed two problems. The replay window covered 1,024 packets, about 150 ms at 80 Mbps, so packets from a path that lagged further behind were rejected as too old. The reorder timer restarts for every gap, so the waits add up under loss.
+
+| Upload, two 50 Mbps paths | Before | Now |
+|---|---|---|
+| 80 Mbps, one path lags 150 ms | 57 Mbps, p95 delay 1,049 ms | 80 Mbps, p95 delay 160 ms |
+| 80 Mbps, 5% loss, lag 30 ms | 75.8 Mbps, median delay 626 ms | 76.2 Mbps, median delay 208 ms |
+| 80 Mbps, 1% loss, lag 30 ms | 79.2 Mbps, median delay 40 ms | unchanged |
+
+**Decision:**
+- The replay window covers 4,096 packets, the same as the reorder buffer. A window of 8,192 gave no further gain.
+- No packet is held longer than 200 ms after its arrival. A limit of 100 ms lost every packet of a path that lagged 150 ms. A limit of 300 ms only added delay.
+- The gap timeout of 5 ms and the buffer limits stay as they are.
+**Consequences:**
+- The packet format does not change. Each end chooses its own window and hold time.
+- Paths that lag more than 200 ms behind the fastest lose their packets.
+- The 5 ms timer closes at most 200 gaps per second. Above that rate (by calculation, about 3% loss at 80 Mbps) the delay still rises to the 200 ms limit. That is too much for calls and games. A receiver that recognises a lost packet as soon as every path has delivered a newer one would avoid the wait; this is left for M5.
+- The window throughput of SIM-003 and SIM-007 is lower than before (9.5 to 5.4 Mbps, 40 to 25 Mbps). The earlier values were above the offered load of 8 and 30 Mbps, because packets held for up to 1.3 s were released inside the measurement window. The number of delivered packets did not fall.
+**Alternatives:** One deadline per gap (rejected; with 5 ms every packet of a slower path would be lost), a hold time derived from measured path delays (deferred; needs real measurements).
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -893,6 +918,7 @@ Status values:
 | 2026-12-30 | Validate a new path address before using it | Proposed | ADR-0045; protocol change, not implemented |
 | 2026-12-30 | One session per client key | Proposed | ADR-0046; replayed or repeated logins cannot use up sessions |
 | 2026-12-30 | Fixed inner addresses and one MTU for all paths | Proposed | ADR-0047; no wire change; client and server configuration must agree |
+| 2026-12-30 | Maximum hold time and a larger replay window | Proposed | ADR-0048; amends ADR-0035; simulated evidence only |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

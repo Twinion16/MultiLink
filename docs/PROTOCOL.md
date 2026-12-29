@@ -307,16 +307,16 @@ If the client receives a `PING` for a path it closed, it answers with `PATH_CLOS
 
 ## 7. Replay protection
 
-- Each direction maintains a 1024-bit sliding window.
+- Each direction maintains a 4096-bit sliding window (ADR-0048).
 - Let `max_seq` be the highest accepted sequence number.
 - If `seq > max_seq`: accept, shift the window, set the new bit.
-- If `max_seq - 1024 < seq <= max_seq`: accept only if the bit is not set; set it.
-- If `seq <= max_seq - 1024`: reject as too old.
+- If `max_seq - 4096 < seq <= max_seq`: accept only if the bit is not set; set it.
+- If `seq <= max_seq - 4096`: reject as too old.
 - Duplicates and replays are dropped and counted.
 - The replay check MUST happen before decryption to avoid wasting CPU, but a forged high `seq` must not advance the window until decryption succeeds. Implementation: tentatively check, decrypt, then commit the window update on success.
 - A failed decryption MUST NOT update the window.
 
-**M2 implementation note:** `ReplayWindow` is a 1024-bit sliding window covering `[max_seq - 1023, max_seq]`. The first accepted sequence initializes the window; a duplicate inside the window or a sequence older than `max_seq - 1023` is rejected, and any accepted sequence above `max_seq` shifts the window. `TransportSession` validates the outer header, `session_id`, sequence bound and the tentative replay check before AEAD, commits the sequence to the replay window only after successful AEAD verification, and rejects sequences `>= 2^32` (`MAX_TRANSPORT_MESSAGES`). Because commit precedes inner-header validation, an authenticated packet with a malformed inner payload or a valid outer/inner type mismatch is rejected and counted while its sequence stays consumed and never becomes replayable. A failed AEAD never advances the replay window and does not increment the received-packet counter. The replay window is per direction; duplicate copies from redundant scheduling are dropped by this window.
+**M2 implementation note:** `ReplayWindow` is a 4096-bit sliding window covering `[max_seq - 4095, max_seq]`. The first accepted sequence initializes the window; a duplicate inside the window or a sequence older than `max_seq - 4095` is rejected, and any accepted sequence above `max_seq` shifts the window. `TransportSession` validates the outer header, `session_id`, sequence bound and the tentative replay check before AEAD, commits the sequence to the replay window only after successful AEAD verification, and rejects sequences `>= 2^32` (`MAX_TRANSPORT_MESSAGES`). Because commit precedes inner-header validation, an authenticated packet with a malformed inner payload or a valid outer/inner type mismatch is rejected and counted while its sequence stays consumed and never becomes replayable. A failed AEAD never advances the replay window and does not increment the received-packet counter. The replay window is per direction; duplicate copies from redundant scheduling are dropped by this window.
 
 ---
 
@@ -329,11 +329,12 @@ If the client receives a `PING` for a path it closed, it answers with `PATH_CLOS
   - If `seq > next_expected`, buffer it (if within the window) and start a timer.
   - If `seq < next_expected`, drop as late (count `late`).
 - If the timer for `next_expected` exceeds `reorder_timeout` (default 5 ms, max 64 ms), skip the gap: advance `next_expected` to the smallest buffered `seq`, deliver contiguous packets, and count `skipped`.
+- No packet waits longer than `max_hold` (default 200 ms) after its arrival, however many gaps precede it: gaps are skipped until the oldest waiting packet is delivered (ADR-0048).
 - Buffer limits: 4096 packets or 32 MB. On overflow, skip the oldest gap and count `overflow`.
 - Control packets are processed immediately after decryption and are not delayed by the data reorder buffer. Their `seq` values are recorded so the data buffer can skip them when advancing (see §9.3).
 - Late packets after a skip are dropped, not reinserted.
 
-**M2 implementation note:** `ReorderBuffer` exposes `push_data(seq, data, now_us)`, `note_control(seq, now_us)` and `poll(now_us)`, each returning `ReorderStep` events. The gap deadline starts when the first gap opens and is reset to a fresh `now + timeout` window after contiguous progress or when a new gap opens; consequently each gap in a burst is waited on sequentially rather than concurrently. This can compound hold latency when many gaps are outstanding (see SIM-007 in `TEST_STRATEGY.md`: the default 5 ms timeout still produced ~2.12 s p95 hold and reached the 4096-packet buffer cap under the eight-path mixed-health scenario). It stays bounded by the buffer limits and is tracked as a tuning caveat, not an M2 correctness failure.
+**M2 implementation note:** `ReorderBuffer` exposes `push_data(seq, data, now_us)`, `note_control(seq, now_us)` and `poll(now_us)`, each returning `ReorderStep` events. The gap deadline starts when the first gap opens and is reset to a fresh `now + timeout` window after contiguous progress or when a new gap opens; consequently each gap in a burst is waited on sequentially rather than concurrently. This can compound hold latency when many gaps are outstanding up to `max_hold`. Before ADR-0048 the hold was limited only by the buffer size (about 2 s in SIM-007 at M2).
 
 - `timeout_us == 0` skips gaps immediately. An incoming packet larger than `max_bytes` is rejected as `oversized_dropped` without being buffered. On buffer overflow the buffer skips the oldest gap (advancing over any recorded controls in that range), increments `gaps_skipped`/`sequences_skipped`/`overflow_skips`, and retries the incoming packet; if it still cannot fit because no buffered packet exists to advance to, it is dropped as oversized.
 - Up to `MAX_TRACKED_CONTROL_SEQS = 4096` future control sequence numbers are remembered. If recording another control exceeds that bound, the highest tracked sequence is evicted and counted (`controls_evicted`), so a control slot far in the future can no longer be skipped implicitly.
@@ -514,7 +515,7 @@ Intended checks:
 
 - Handshake: use `snow`'s Noise test vectors for the chosen pattern; add a fixed-seed test for deterministic messages.
 - Packet codec: property tests for round-trip, truncated input, invalid lengths, unknown types.
-- Replay window: boundary tests (0, 1, 1023, 1024, 1025, wraparound, duplicates, out-of-order).
+- Replay window: boundary tests (0, 1, width - 1, width, width + 1, wraparound, duplicates, out-of-order).
 - Reorder buffer: in-order, single gap, multiple gaps, timeout, overflow, late packets, control packets interleaved.
 - Scheduler: statistical distribution tests with fixed seeds; no flakiness.
 - MTU: size calculations for IPv4/IPv6 outer headers; PMTU fallback.
@@ -523,9 +524,9 @@ Intended checks:
 ## 15. Open protocol questions (resolved interpretations per ADR-0042)
 
 1. **Control sequence space:** keep global session sequence for control+data in v1; controls bypass data reorder and recorded control seq slots are skipped. Separate control space/key deferred.
-2. **Replay window 1024 bits:** retained for v1; revisit after M3/M5 high-BDP measurements.
+2. **Replay window:** raised from 1024 to 4096 bits by ADR-0048; revisit after M5 high-BDP measurements.
 3. **Redundant mode:** one encrypted datagram with a single session `seq` is sent on N paths; first authenticated copy is delivered and duplicate copies are dropped by the replay window. No separate copy ID in v1; inner `path_id` is the primary selected path and receivers accept authenticated copies from any registered session endpoint.
-4. **Reorder timeout:** v1 default 5 ms/max 64 ms with a single sequential gap deadline; SIM-007 hold-latency caveat retained (no ≤10 ms p95 claim); concurrent/adaptive tuning deferred until M3/M5 measurements.
+4. **Reorder timeout:** v1 default 5 ms/max 64 ms with a single sequential gap deadline; total hold limited to 200 ms by ADR-0048 (no ≤10 ms p95 claim); concurrent/adaptive tuning deferred until M3/M5 measurements.
 5. **Stateless cookie:** deferred to v1.1; current timestamp + Noise IKpsk2 + rate limits are v1 controls.
 6. **Path ID assignment:** client chooses `path_id` 0–7 in v1; server validates configure cap/duplicates. Product path set remains dynamic (no new fixed device cap); >8 paths requires protocol extension.
 7. **IPv6:** v1 carries IPv4 inner packets only with explicit IPv6 leak-blocking policy; IPv6 inner carriage deferred; outer IPv6 may carry tunneled IPv4 with effective MTU 1182 at outer 1280.

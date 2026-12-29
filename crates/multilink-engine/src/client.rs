@@ -90,14 +90,14 @@ pub struct ClientMetrics {
 enum ClientState {
     Idle,
     Handshaking {
-        pending: HandshakeInitiator,
+        pending: Box<HandshakeInitiator>,
         frame: OuterFrame,
         attempts_sent: u32,
         retry_delay_us: u64,
         next_retry_at_us: u64,
         reconnect_backoff_us: Option<u64>,
     },
-    Connected(SessionCore),
+    Connected(Box<SessionCore>),
     Reconnecting {
         backoff_us: u64,
         next_attempt_at_us: u64,
@@ -155,7 +155,7 @@ impl ClientEngine {
     fn begin_handshake(
         &self,
         now_us: u64,
-    ) -> Result<(HandshakeInitiator, OuterFrame, Vec<u8>), EngineError> {
+    ) -> Result<(Box<HandshakeInitiator>, OuterFrame, Vec<u8>), EngineError> {
         let nonce = random_bytes::<16>().map_err(|error| EngineError::Random(error.to_string()))?;
         let payload = InitPayload {
             timestamp_us: now_us,
@@ -167,7 +167,7 @@ impl ClientEngine {
         let (hello, pending) = start_handshake(&self.config.initiator, &payload)?;
         let frame = hello.frame;
         let datagram = encode_outer_frame(&frame)?;
-        Ok((pending, frame, datagram))
+        Ok((Box::new(pending), frame, datagram))
     }
 
     fn install_session(
@@ -223,6 +223,16 @@ impl ClientEngine {
         Ok(output)
     }
 
+    /// Report that the local socket of a path failed. The path stops carrying
+    /// data until heartbeats succeed again.
+    pub fn path_failed(&mut self, path_id: u8, now_us: u64) -> Result<(), EngineError> {
+        self.configured_path(path_id)?;
+        if let ClientState::Connected(core) = &mut self.state {
+            core.path_failed(path_id, now_us);
+        }
+        Ok(())
+    }
+
     /// Use a closed path again. The next `tick` introduces it to the server.
     pub fn open_path(&mut self, path_id: u8, now_us: u64) -> Result<(), EngineError> {
         let path = self.configured_path(path_id)?.clone();
@@ -264,7 +274,7 @@ impl ClientEngine {
                         Ok(established) => {
                             let (core, install_output) =
                                 self.install_session(established, now_us)?;
-                            self.state = ClientState::Connected(core);
+                            self.state = ClientState::Connected(Box::new(core));
                             output = install_output;
                         }
                         Err(error) => {

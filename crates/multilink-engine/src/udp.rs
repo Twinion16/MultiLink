@@ -23,6 +23,8 @@ const RECV_BUF_LEN: usize = 65_536;
 pub struct ClientUdpPoll {
     pub delivered: Vec<Vec<u8>>,
     pub events: Vec<ClientEvent>,
+    /// Socket errors. The other paths keep working.
+    pub path_errors: Vec<(u8, io::ErrorKind)>,
 }
 
 /// Output collected from one UDP server operation.
@@ -30,6 +32,20 @@ pub struct ClientUdpPoll {
 pub struct ServerUdpPoll {
     pub delivered: Vec<crate::server::ServerDelivery>,
     pub events: Vec<ServerEvent>,
+    /// Addresses that a datagram could not be sent to.
+    pub send_errors: Vec<(SocketAddr, io::ErrorKind)>,
+}
+
+/// Errors that say nothing about the socket: a full send buffer, or the
+/// answer of a host where nothing listens. The datagram is simply lost.
+fn is_harmless(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
+    )
 }
 
 fn engine_io(error: EngineError) -> io::Error {
@@ -101,7 +117,28 @@ impl UdpClient {
             .collect()
     }
 
-    fn send_output(&mut self, out: ClientOutput, poll: &mut ClientUdpPoll) -> io::Result<()> {
+    fn path_error(
+        &mut self,
+        path_id: u8,
+        kind: io::ErrorKind,
+        now_us: u64,
+        poll: &mut ClientUdpPoll,
+    ) -> io::Result<()> {
+        if !is_harmless(kind) {
+            self.engine
+                .path_failed(path_id, now_us)
+                .map_err(engine_io)?;
+            poll.path_errors.push((path_id, kind));
+        }
+        Ok(())
+    }
+
+    fn send_output(
+        &mut self,
+        out: ClientOutput,
+        now_us: u64,
+        poll: &mut ClientUdpPoll,
+    ) -> io::Result<()> {
         poll.delivered.extend(out.delivered);
         poll.events.extend(out.events);
         for outbound in out.outbound {
@@ -111,7 +148,9 @@ impl UdpClient {
                     format!("no UDP socket for ready path {}", outbound.path_id),
                 ));
             };
-            socket.send_to(&outbound.datagram, self.server_addr)?;
+            if let Err(error) = socket.send_to(&outbound.datagram, self.server_addr) {
+                self.path_error(outbound.path_id, error.kind(), now_us, poll)?;
+            }
         }
         Ok(())
     }
@@ -120,7 +159,7 @@ impl UdpClient {
     pub fn start(&mut self, now_us: u64) -> io::Result<ClientUdpPoll> {
         let mut poll = ClientUdpPoll::default();
         let out = self.engine.start(now_us).map_err(engine_io)?;
-        self.send_output(out, &mut poll)?;
+        self.send_output(out, now_us, &mut poll)?;
         Ok(poll)
     }
 
@@ -128,7 +167,7 @@ impl UdpClient {
     pub fn poll(&mut self, now_us: u64) -> io::Result<ClientUdpPoll> {
         let mut poll = ClientUdpPoll::default();
         let out = self.engine.tick(now_us).map_err(engine_io)?;
-        self.send_output(out, &mut poll)?;
+        self.send_output(out, now_us, &mut poll)?;
         self.drain_incoming(now_us, &mut poll)?;
         Ok(poll)
     }
@@ -137,7 +176,7 @@ impl UdpClient {
     pub fn send_data(&mut self, payload: Vec<u8>, now_us: u64) -> io::Result<ClientUdpPoll> {
         let mut poll = ClientUdpPoll::default();
         let out = self.engine.send_data(payload, now_us).map_err(engine_io)?;
-        self.send_output(out, &mut poll)?;
+        self.send_output(out, now_us, &mut poll)?;
         Ok(poll)
     }
 
@@ -145,7 +184,7 @@ impl UdpClient {
     pub fn close_path(&mut self, path_id: u8, now_us: u64) -> io::Result<ClientUdpPoll> {
         let mut poll = ClientUdpPoll::default();
         let out = self.engine.close_path(path_id, now_us).map_err(engine_io)?;
-        self.send_output(out, &mut poll)?;
+        self.send_output(out, now_us, &mut poll)?;
         Ok(poll)
     }
 
@@ -158,49 +197,43 @@ impl UdpClient {
     pub fn disconnect(&mut self, now_us: u64) -> io::Result<ClientUdpPoll> {
         let mut poll = ClientUdpPoll::default();
         let out = self.engine.disconnect(now_us).map_err(engine_io)?;
-        self.send_output(out, &mut poll)?;
+        self.send_output(out, now_us, &mut poll)?;
         Ok(poll)
     }
 
+    /// Read one datagram per path in turn, so that a busy path cannot hold up
+    /// the others. What exceeds the limit stays in the socket buffers.
     fn drain_incoming(&mut self, now_us: u64, poll: &mut ClientUdpPoll) -> io::Result<()> {
         let mut buffer = vec![0u8; RECV_BUF_LEN];
-        let path_ids: Vec<u8> = self.sockets.keys().copied().collect();
-        let mut processed = 0usize;
-        'outer: loop {
-            let mut any = false;
-            for path_id in &path_ids {
-                let received = {
-                    let socket = self.sockets.get(path_id).expect("path id from map keys");
-                    let mut datagrams = Vec::new();
-                    loop {
-                        match socket.recv_from(&mut buffer) {
-                            Ok((len, source)) => {
-                                any = true;
-                                if source == self.server_addr {
-                                    datagrams.push(buffer[..len].to_vec());
-                                }
-                            }
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                            Err(error) => return Err(error),
+        let mut open: Vec<u8> = self.sockets.keys().copied().collect();
+        let mut remaining = MAX_DATAGRAMS_PER_POLL;
+        while !open.is_empty() {
+            for path_id in std::mem::take(&mut open) {
+                if remaining == 0 {
+                    return Ok(());
+                }
+                let Some(socket) = self.sockets.get(&path_id) else {
+                    continue;
+                };
+                match socket.recv_from(&mut buffer) {
+                    Ok((len, source)) => {
+                        if source == self.server_addr {
+                            let out = self
+                                .engine
+                                .handle_datagram(path_id, &buffer[..len], now_us)
+                                .map_err(engine_io)?;
+                            self.send_output(out, now_us, poll)?;
                         }
                     }
-                    datagrams
-                };
-                for datagram in received {
-                    if processed >= MAX_DATAGRAMS_PER_POLL {
-                        break 'outer;
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(error) if is_harmless(error.kind()) => {}
+                    Err(error) => {
+                        self.path_error(path_id, error.kind(), now_us, poll)?;
+                        continue;
                     }
-                    processed += 1;
-                    let out = self
-                        .engine
-                        .handle_datagram(*path_id, &datagram, now_us)
-                        .map_err(engine_io)?;
-                    self.send_output(out, poll)?;
                 }
-            }
-            if !any {
-                break;
+                remaining -= 1;
+                open.push(path_id);
             }
         }
         Ok(())
@@ -247,21 +280,26 @@ impl UdpServer {
         self.socket.local_addr()
     }
 
-    fn send_output(&mut self, out: ServerOutput, poll: &mut ServerUdpPoll) -> io::Result<()> {
+    fn send_output(&mut self, out: ServerOutput, poll: &mut ServerUdpPoll) {
         poll.delivered.extend(out.delivered);
         poll.events.extend(out.events);
         for outbound in out.outbound {
-            self.socket
-                .send_to(&outbound.datagram, outbound.destination)?;
+            let sent = self
+                .socket
+                .send_to(&outbound.datagram, outbound.destination);
+            if let Err(error) = sent
+                && !is_harmless(error.kind())
+            {
+                poll.send_errors.push((outbound.destination, error.kind()));
+            }
         }
-        Ok(())
     }
 
     /// Advance server timers, send queued/control output, and drain incoming UDP datagrams.
     pub fn poll(&mut self, now_us: u64) -> io::Result<ServerUdpPoll> {
         let mut poll = ServerUdpPoll::default();
         let out = self.engine.tick(now_us).map_err(engine_io)?;
-        self.send_output(out, &mut poll)?;
+        self.send_output(out, &mut poll);
         self.drain_incoming(now_us, &mut poll)?;
         Ok(poll)
     }
@@ -278,7 +316,7 @@ impl UdpServer {
             .engine
             .send_data(session_id, payload, now_us)
             .map_err(engine_io)?;
-        self.send_output(out, &mut poll)?;
+        self.send_output(out, &mut poll);
         Ok(poll)
     }
 
@@ -289,7 +327,7 @@ impl UdpServer {
             .engine
             .route_packet(packet, now_us)
             .map_err(engine_io)?;
-        self.send_output(out, &mut poll)?;
+        self.send_output(out, &mut poll);
         Ok(poll)
     }
 
@@ -298,15 +336,14 @@ impl UdpServer {
         for _ in 0..MAX_DATAGRAMS_PER_POLL {
             match self.socket.recv_from(&mut buffer) {
                 Ok((len, source)) => {
-                    let datagram = buffer[..len].to_vec();
                     let out = self
                         .engine
-                        .handle_datagram(source, &datagram, now_us)
+                        .handle_datagram(source, &buffer[..len], now_us)
                         .map_err(engine_io)?;
-                    self.send_output(out, poll)?;
+                    self.send_output(out, poll);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if is_harmless(error.kind()) => {}
                 Err(error) => return Err(error),
             }
         }

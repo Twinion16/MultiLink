@@ -356,6 +356,12 @@ impl SessionCore {
         Ok(output)
     }
 
+    /// Stop sending data on a path until heartbeats succeed again.
+    pub(crate) fn path_failed(&mut self, path_id: u8, now_us: u64) {
+        // Fails only when the path is not registered.
+        let _ = self.scheduler.mark_suspect(path_id, now_us);
+    }
+
     /// Remove a path from scheduling at once.
     fn unregister_path(&mut self, path_id: u8) {
         if let Some(runtime) = self.paths.get_mut(&path_id) {
