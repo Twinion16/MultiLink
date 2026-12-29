@@ -92,5 +92,15 @@ test("built Tauri app reaches the Rust stubs and reports them as not connected",
   expect(
     await send("ml_connect", { request: { plan_id: "plan-1", confirmed: false } }),
   ).toMatchObject({ code: "VALIDATION_ERROR" });
+  // UT-12: the window may only listen for events and call the ml_* commands.
+  expect(await send("plugin:event|listen", { event: "multilink://log", target: { kind: "Any" }, handler: 0 })).toBeNull();
+  for (const [command, args] of [
+    ["plugin:event|emit", { event: "multilink://lifecycle", payload: {} }],
+    ["plugin:app|version", {}],
+    ["plugin:window|title", { label: "main" }],
+    ["plugin:path|resolve_directory", { directory: 1 }],
+  ] as const) {
+    expect(await send(command, args), command).toContain("not allowed");
+  }
   await browser.close();
 });

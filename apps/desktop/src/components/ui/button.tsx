@@ -8,7 +8,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] hover:brightness-110 shadow-xs",
+          "bg-[var(--accent-solid)] text-[var(--accent-primary-fg)] hover:brightness-90 shadow-xs",
         secondary:
           "bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)]",
         outline:
@@ -16,7 +16,7 @@ const buttonVariants = cva(
         ghost:
           "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
         destructive:
-          "bg-[var(--status-error)] text-white hover:brightness-110 shadow-xs",
+          "bg-[var(--danger-solid)] text-white hover:brightness-90 shadow-xs",
       },
       size: {
         default: "h-9 px-3.5 py-2",

@@ -78,7 +78,7 @@ export function AnalyticsScreen() {
         </div>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel>
           <PanelHeader>
             <PanelTitle>Aggregate Bandwidth History</PanelTitle>
@@ -135,7 +135,7 @@ export function AnalyticsScreen() {
         </Panel>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <Panel className="lg:col-span-5">
           <PanelHeader>
             <PanelTitle>Connection Availability</PanelTitle>

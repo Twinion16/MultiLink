@@ -266,7 +266,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
         </div>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Bonding & Scheduler */}
         <Panel>
           <PanelHeader>
@@ -274,8 +274,8 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
             <Badge tone="neutral">{draft.bonding_mode}</Badge>
           </PanelHeader>
           <PanelBody className="space-y-4 text-xs">
-            <div className="flex items-center justify-between gap-4">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <div className="min-w-0 flex-1 basis-40">
                 <div className="font-medium text-[var(--text-primary)]">Bonding Mode</div>
                 <div className="text-[var(--text-secondary)]">
                   Automatic lets WDRR schedule all eligible WAN paths; Manual respects explicit selection.
@@ -375,8 +375,8 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               </div>
             ) : null}
 
-            <div className="flex items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-3">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] pt-3">
+              <div className="min-w-0 flex-1 basis-40">
                 <div className="font-medium text-[var(--text-primary)]">IPv6 Leak Policy (v1)</div>
                 <div className="text-[var(--text-secondary)]">
                   ADR-0042 / SECURITY.md v1 blocks outside-tunnel IPv6; DNS/IPv6 schema finalizes with IPC v1.
@@ -478,7 +478,13 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
                 Secret provisioning is disabled in the unprivileged UI until M4 DPAPI secret storage (%ProgramData%\MultiLink\secrets\) is wired by the backend. Raw PSKs never pass through IPC.
               </p>
-              <Button variant="secondary" size="sm" disabled title="Requires M4 DPAPI service">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled
+                title="Requires M4 DPAPI service"
+                className="h-auto min-h-8 max-w-full whitespace-normal"
+              >
                 Provision PSK via Service (Unavailable — M4)
               </Button>
             </div>

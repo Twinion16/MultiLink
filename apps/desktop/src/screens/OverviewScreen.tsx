@@ -59,11 +59,11 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Primary Throughput & Bonding Hero */}
         <Panel className="lg:col-span-8">
           <PanelHeader>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <Radio className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
               <PanelTitle>Bonding Overview</PanelTitle>
               <LifecycleBadge state={connection.lifecycle} />
@@ -337,7 +337,7 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
       </div>
 
       {/* Bottom Split: Active Path Table + Recent Events */}
-      <div className="grid gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <Panel className="lg:col-span-7">
           <PanelHeader>
             <PanelTitle>Path Summary ({visiblePaths.length})</PanelTitle>
@@ -415,6 +415,7 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                 <button
                   key={level}
                   type="button"
+                  aria-pressed={eventFilter === level}
                   onClick={() => setEventFilter(level)}
                   className={`rounded px-2 py-0.5 text-xs capitalize cursor-pointer ${
                     eventFilter === level
