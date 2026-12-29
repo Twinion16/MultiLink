@@ -1,34 +1,54 @@
 import { useState } from "react";
 import { Activity, Download, Play, RefreshCw, ShieldCheck, Stethoscope } from "lucide-react";
-import { DoctorStatusBadge, EvidenceSourceBadge, PathStateBadge } from "@/components/shared/StatusHelpers";
+import {
+  DoctorStatusBadge,
+  EvidenceSourceBadge,
+  PathStateBadge,
+  ScreenLoadingPanel,
+} from "@/components/shared/StatusHelpers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelBody, PanelHeader, PanelTitle } from "@/components/ui/panel";
 import { useAppState } from "@/context/AppStateContext";
 import { formatLatencyMs, formatTimestampTime } from "@/lib/format";
+import { getSecurityPostureItems } from "@/lib/telemetry";
 
 export function DiagnosticsScreen() {
   const {
     snapshot,
     capabilities,
+    loading,
     actionPending,
     refreshDiscovery,
     runDoctor,
     runProbes,
+    recheckBackend,
     requestDiagnosticsExport,
   } = useAppState();
   const [logSeverity, setLogSeverity] = useState<"all" | "warn" | "error">("all");
 
-  if (!snapshot) {
-    return (
-      <div className="h-64 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] animate-pulse" />
-    );
+  if (loading || !snapshot) {
+    return <ScreenLoadingPanel label="Loading diagnostics, doctor checks, and security capabilities..." />;
   }
 
   const canDiscovery = Boolean(capabilities?.features.discovery);
   const canDoctor = Boolean(capabilities?.features.doctor);
   const canProbes = Boolean(capabilities?.features.probes);
   const canExport = Boolean(capabilities?.features.diagnostic_export);
+  const isUnavailable = snapshot.connection.lifecycle === "unavailable";
+  const securityPosture = getSecurityPostureItems(snapshot, capabilities);
+  const featureFlags = capabilities
+    ? ([
+        ["Discovery", capabilities.features.discovery],
+        ["Doctor", capabilities.features.doctor],
+        ["Probes", capabilities.features.probes],
+        ["Tunnel Control", capabilities.features.tunnel_control],
+        ["Wintun Routing", capabilities.features.wintun_routing],
+        ["Secret Storage", capabilities.features.secret_storage],
+        ["Live Analytics", capabilities.features.live_analytics],
+        ["Bundle Export", capabilities.features.diagnostic_export],
+      ] as const)
+    : [];
 
   const logs = snapshot.events.filter((e) => {
     if (logSeverity === "all") return true;
@@ -49,6 +69,16 @@ export function DiagnosticsScreen() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isUnavailable ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void recheckBackend()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Recheck Backend</span>
+              </Button>
+            ) : null}
             <Button
               variant="secondary"
               size="sm"
@@ -341,47 +371,50 @@ export function DiagnosticsScreen() {
           <PanelHeader>
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-              <PanelTitle>Backend Capability &amp; Test Status</PanelTitle>
+              <PanelTitle>Backend Capability &amp; Security Posture</PanelTitle>
             </div>
+            <Badge tone="neutral">
+              {capabilities?.backend_version ? `v${capabilities.backend_version}` : "No service"}
+            </Badge>
           </PanelHeader>
-          <PanelBody className="space-y-2.5 text-xs">
-            {[
-              {
-                name: "Protocol Core & Simulator (M2)",
-                status: "Verified in Rust (simulated)",
-                tone: "ok" as const,
-              },
-              {
-                name: "M1 Discovery & Probes CLI",
-                status: "Verified in CLI (no phone field test yet)",
-                tone: "ok" as const,
-              },
-              {
-                name: "Real UDP Client & Linux Server (M3)",
-                status: capabilities?.features.tunnel_control && snapshot.evidence_source !== "demo"
-                  ? "Connected"
-                  : "Pending M3 backend",
-                tone: "warn" as const,
-              },
-              {
-                name: "Wintun Adapter & /1 Routes (M4 / G3)",
-                status: capabilities?.features.wintun_routing ? "Available" : "Pending G3 approval",
-                tone: "warn" as const,
-              },
-              {
-                name: "DPAPI Key & PSK Storage (M4)",
-                status: capabilities?.features.secret_storage ? "Available" : "Unavailable in UI",
-                tone: "neutral" as const,
-              },
-            ].map((row) => (
-              <div
-                key={row.name}
-                className="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2"
-              >
-                <span className="font-medium text-[var(--text-primary)]">{row.name}</span>
-                <Badge tone={row.tone}>{row.status}</Badge>
+          <PanelBody className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+              <span>
+                Protocol v<strong className="text-[var(--text-primary)]">{capabilities?.protocol_version ?? 1}</strong> ·{" "}
+                Paths:{" "}
+                <strong className="text-[var(--text-primary)]">
+                  {capabilities?.max_paths_supported ? `Max ${capabilities.max_paths_supported}` : "Dynamic / Unbound"}
+                </strong>
+              </span>
+              <span className="font-mono">{capabilities?.adapter_id ?? "unknown"}</span>
+            </div>
+
+            {featureFlags.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5" aria-label="Runtime capability flags">
+                {featureFlags.map(([label, enabled]) => (
+                  <Badge key={label} tone={enabled ? "ok" : "muted"}>
+                    {label}: {enabled ? "On" : "Off"}
+                  </Badge>
+                ))}
               </div>
-            ))}
+            ) : null}
+
+            <div className="space-y-2">
+              {securityPosture.map((row) => (
+                <div
+                  key={row.id}
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[var(--text-primary)]">{row.label}</span>
+                    <Badge tone={row.tone}>{row.status}</Badge>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                    {row.detail}
+                  </p>
+                </div>
+              ))}
+            </div>
           </PanelBody>
         </Panel>
       </div>

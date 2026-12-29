@@ -166,6 +166,18 @@ export type ConnectionLifecycleState =
   | "error"
   | "unavailable";
 
+export const IPC_EVENT_NAMES = {
+  SNAPSHOT: "multilink://snapshot",
+  LIFECYCLE: "multilink://lifecycle",
+  LOG: "multilink://log",
+} as const;
+
+export interface LifecycleEvent {
+  lifecycle: ConnectionLifecycleState;
+  reason: string | null;
+  timestamp_utc: string;
+}
+
 export interface ReorderStats {
   data_received: number;
   data_delivered: number;
@@ -318,12 +330,12 @@ export interface DiagnosticEvent {
 export interface TimeSeriesSample {
   timestamp_utc: string;
   offset_s: number;
-  aggregate_download_bps: number;
-  aggregate_upload_bps: number;
+  aggregate_download_bps: number | null;
+  aggregate_upload_bps: number | null;
   per_path: Record<
     string,
     {
-      throughput_bps: number;
+      throughput_bps: number | null;
       latency_ms: number | null;
       loss_pct: number | null;
       state: BondingPathState;

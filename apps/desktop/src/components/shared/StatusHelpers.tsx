@@ -4,11 +4,15 @@ import {
   Cpu,
   Globe,
   HardDrive,
+  Loader2,
+  RefreshCw,
   ShieldAlert,
   Smartphone,
   Wifi,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Panel, PanelBody } from "@/components/ui/panel";
 import type {
   AdapterClass,
   BondingPathState,
@@ -88,4 +92,49 @@ export function EvidenceSourceBadge({ source }: { source: EvidenceSource }) {
         ? "warn"
         : "error";
   return <Badge tone={tone}>{evidenceSourceLabel(source)}</Badge>;
+}
+
+export function ScreenLoadingPanel({ label }: { label: string }) {
+  return (
+    <Panel role="status" aria-busy="true">
+      <PanelBody className="flex items-center justify-center gap-3 py-12 text-xs text-[var(--text-secondary)]">
+        <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-primary)]" aria-hidden="true" />
+        <span>{label}</span>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+export function UnavailableStatePanel({
+  title,
+  detail,
+  onRecheck,
+  busy = false,
+}: {
+  title: string;
+  detail: string;
+  onRecheck?: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <Panel>
+      <PanelBody className="py-10 text-center space-y-3">
+        <p className="text-sm font-medium text-[var(--text-primary)]">{title}</p>
+        <p className="text-xs text-[var(--text-secondary)] max-w-lg mx-auto leading-relaxed">
+          {detail}
+        </p>
+        {onRecheck ? (
+          <div>
+            <Button variant="secondary" size="sm" disabled={busy} onClick={onRecheck}>
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              <span>Recheck Backend</span>
+            </Button>
+          </div>
+        ) : null}
+      </PanelBody>
+    </Panel>
+  );
 }

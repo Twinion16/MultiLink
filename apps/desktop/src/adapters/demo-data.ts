@@ -333,9 +333,9 @@ function buildAnalytics(
       if (p.bonding_state === "excluded") continue;
       if (!connected) {
         perPath[p.adapter_luid] = {
-          throughput_bps: 0,
-          latency_ms: p.srtt_ms,
-          loss_pct: p.loss_pct,
+          throughput_bps: null,
+          latency_ms: null,
+          loss_pct: null,
           state: p.bonding_state,
         };
         continue;
@@ -344,13 +344,13 @@ function buildAnalytics(
       const wave = 0.86 + 0.14 * Math.sin(phase + p.adapter_if_index * 0.7);
       const isOutageWindow = scenario === "failover-outage" && p.name === "USB Tether A" && i >= 18;
       const effectiveState = isOutageWindow ? "dead" : p.bonding_state;
-      const dl = isOutageWindow ? 0 : Math.round((p.download_bps ?? 0) * wave);
-      const ul = isOutageWindow ? 0 : Math.round((p.upload_bps ?? 0) * wave);
-      aggDl += dl;
-      aggUl += ul;
+      const dl = isOutageWindow ? null : Math.round((p.download_bps ?? 0) * wave);
+      const ul = isOutageWindow ? null : Math.round((p.upload_bps ?? 0) * wave);
+      if (dl !== null) aggDl += dl;
+      if (ul !== null) aggUl += ul;
 
       perPath[p.adapter_luid] = {
-        throughput_bps: dl + ul,
+        throughput_bps: dl !== null && ul !== null ? dl + ul : null,
         latency_ms: isOutageWindow
           ? null
           : p.srtt_ms !== null
@@ -368,8 +368,8 @@ function buildAnalytics(
     samples.push({
       timestamp_utc: sampleTs,
       offset_s: offsetS,
-      aggregate_download_bps: connected ? aggDl : 0,
-      aggregate_upload_bps: connected ? aggUl : 0,
+      aggregate_download_bps: connected ? aggDl : null,
+      aggregate_upload_bps: connected ? aggUl : null,
       per_path: perPath,
     });
   }

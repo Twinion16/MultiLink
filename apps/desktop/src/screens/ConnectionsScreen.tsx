@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
-import { AdapterClassIcon, PathStateBadge } from "@/components/shared/StatusHelpers";
+import {
+  AdapterClassIcon,
+  PathStateBadge,
+  ScreenLoadingPanel,
+  UnavailableStatePanel,
+} from "@/components/shared/StatusHelpers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, SelectField } from "@/components/ui/input";
@@ -35,8 +40,10 @@ export function ConnectionsScreen() {
     snapshot,
     settings,
     capabilities,
+    loading,
     actionPending,
     refreshDiscovery,
+    recheckBackend,
     updatePathPreference,
   } = useAppState();
   const [filter, setFilter] = useState<FilterKind>("all");
@@ -47,6 +54,7 @@ export function ConnectionsScreen() {
   const paths = snapshot?.paths ?? [];
   const canDiscovery = Boolean(capabilities?.features.discovery);
   const isUnavailable = snapshot?.connection.lifecycle === "unavailable";
+  const isDisconnected = snapshot?.connection.lifecycle === "disconnected";
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -71,6 +79,10 @@ export function ConnectionsScreen() {
     await refreshDiscovery({ ...(settings?.adapter_overrides ?? {}), [name]: nextClass });
     setOverrideTarget(null);
   };
+
+  if (loading && !snapshot) {
+    return <ScreenLoadingPanel label="Loading discovered network interfaces..." />;
+  }
 
   return (
     <div className="space-y-4">
@@ -149,30 +161,46 @@ export function ConnectionsScreen() {
         </div>
       ) : null}
 
-      {/* Empty / Unavailable states */}
+      {/* Empty / Disconnected / Unavailable states */}
       {isUnavailable ? (
-        <Panel>
-          <PanelBody className="py-10 text-center space-y-2">
-            <p className="text-sm font-medium text-[var(--text-primary)]">
-              Interface discovery unavailable
-            </p>
-            <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
-              Connect the Rust backend (`multilink-core`) via Tauri IPC or switch to Demo Data mode to inspect interface cards.
-            </p>
-          </PanelBody>
-        </Panel>
+        <UnavailableStatePanel
+          title="Interface discovery unavailable"
+          detail="Connect the Rust backend (`multilink-core`) via Tauri IPC or switch to Demo Data mode to inspect interface cards."
+          busy={loading}
+          onRecheck={() => void recheckBackend()}
+        />
       ) : filtered.length === 0 ? (
         <Panel>
-          <PanelBody className="py-10 text-center space-y-2">
+          <PanelBody className="py-10 text-center space-y-3">
             <p className="text-sm font-medium text-[var(--text-primary)]">
               No interfaces match the current filter
             </p>
             <p className="text-xs text-[var(--text-secondary)]">
               Clear search text or switch adapter filters to view discovered devices.
             </p>
+            {filter !== "all" || search.trim() !== "" ? (
+              <div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setFilter("all");
+                    setSearch("");
+                  }}
+                >
+                  Clear filters
+                </Button>
+              </div>
+            ) : null}
           </PanelBody>
         </Panel>
       ) : (
+        <div className="space-y-3">
+          {isDisconnected ? (
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-2.5 text-xs text-[var(--text-secondary)]">
+              <strong className="text-[var(--text-primary)]">Tunnel disconnected:</strong> Discovered interfaces reflect current Windows state, while tunnel speed, RTT, and loss remain unmeasured (—).
+            </div>
+          ) : null}
         <div
           className="grid gap-4"
           style={{ gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))" }}
@@ -409,6 +437,7 @@ export function ConnectionsScreen() {
               </Panel>
             );
           })}
+        </div>
         </div>
       )}
     </div>

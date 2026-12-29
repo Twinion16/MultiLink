@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Check, Lock, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
+import { AlertCircle, Check, Lock, Plus, RefreshCw, RotateCcw, Save, Trash2 } from "lucide-react";
+import { ScreenLoadingPanel } from "@/components/shared/StatusHelpers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, SelectField } from "@/components/ui/input";
@@ -33,9 +34,11 @@ export function SettingsScreen() {
     settings,
     snapshot,
     capabilities,
+    loading,
     actionPending,
     saveSettings,
     updatePathPreference,
+    recheckBackend,
     setTheme,
   } = useAppState();
   const [draft, setDraft] = useState<AppSettings | null>(settings);
@@ -48,14 +51,13 @@ export function SettingsScreen() {
     setDraft(settings);
   }, [settings]);
 
-  if (!draft) {
-    return (
-      <div className="h-64 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] animate-pulse" />
-    );
+  if (loading || !draft) {
+    return <ScreenLoadingPanel label="Loading desktop and backend configuration..." />;
   }
 
   const canSave =
-    snapshot?.evidence_source === "demo" || Boolean(capabilities?.features.tunnel_control);
+    Boolean(capabilities?.features.tunnel_control) &&
+    snapshot?.evidence_source !== "unavailable";
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings);
   const wanPaths = (snapshot?.paths ?? []).filter(
     (p) =>
@@ -135,6 +137,16 @@ export function SettingsScreen() {
           </div>
 
           <div className="flex items-center gap-2">
+            {!canSave ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void recheckBackend()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Recheck Backend</span>
+              </Button>
+            ) : null}
             <Button
               variant="outline"
               size="sm"
@@ -277,7 +289,7 @@ export function SettingsScreen() {
               <div>
                 <div className="font-medium text-[var(--text-primary)]">IPv6 Leak Policy (v1)</div>
                 <div className="text-[var(--text-secondary)]">
-                  Proposed v1 default blocks outside-tunnel IPv6 while bonded.
+                  ADR-0042 / SECURITY.md v1 blocks outside-tunnel IPv6; DNS/IPv6 schema finalizes with IPC v1.
                 </div>
               </div>
               <SelectField

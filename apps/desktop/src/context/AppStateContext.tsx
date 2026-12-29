@@ -7,8 +7,19 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { createBackendAdapter, defaultAdapterMode, type AdapterMode } from "@/adapters/registry";
-import type { BackendAdapter, DemoScenarioId } from "@/adapters/types";
+import {
+  createBackendAdapter,
+  defaultAdapterMode,
+  listAdapterDescriptors,
+  type AdapterDescriptor,
+  type AdapterMode,
+} from "@/adapters/registry";
+import {
+  subscribeToAdapterEvents,
+  type BackendAdapter,
+  type DemoScenarioId,
+  type DemoScenarioMeta,
+} from "@/adapters/types";
 import type {
   AdapterClass,
   AppSettings,
@@ -17,12 +28,20 @@ import type {
   ContractError,
   DashboardSnapshot,
   DiagnosticBundlePreview,
+  DiagnosticEvent,
   PathPreferencePatch,
   ProbeRequest,
 } from "@/contracts/backend";
+import {
+  appendDiagnosticLog,
+  applyLifecycleEvent,
+  mergeDiagnosticLogs,
+} from "@/lib/telemetry";
 
 interface AppStateContextValue {
   adapterMode: AdapterMode;
+  adapterDescriptors: readonly AdapterDescriptor[];
+  demoScenarios: DemoScenarioMeta[];
   demoScenario: DemoScenarioId;
   analyticsWindowSeconds: number;
   capabilities: BackendCapabilities | null;
@@ -31,10 +50,13 @@ interface AppStateContextValue {
   loading: boolean;
   actionPending: string | null;
   error: ContractError | null;
+  canRetryError: boolean;
   theme: "dark" | "light";
   connectPlan: ConnectDryRunPlan | null;
   diagnosticsPreview: DiagnosticBundlePreview | null;
   switchAdapterMode: (mode: AdapterMode) => Promise<void>;
+  recheckBackend: () => Promise<void>;
+  retryLastAction: () => Promise<void>;
   switchDemoScenario: (scenario: DemoScenarioId) => Promise<void>;
   setAnalyticsWindowSeconds: (seconds: number) => Promise<void>;
   refreshSnapshot: () => Promise<void>;
@@ -69,9 +91,16 @@ function normalizeError(err: unknown): ContractError {
 
 export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [adapterMode, setAdapterMode] = useState<AdapterMode>(() => defaultAdapterMode());
+  const [demoScenarios, setDemoScenarios] = useState<DemoScenarioMeta[]>([]);
   const [demoScenario, setDemoScenario] = useState<DemoScenarioId>("multi-wan-4path");
   const [analyticsWindowSeconds, setAnalyticsWindowState] = useState<number>(60);
+
   const adapterRef = useRef<BackendAdapter>(createBackendAdapter(adapterMode));
+  const analyticsWindowRef = useRef<number>(analyticsWindowSeconds);
+  analyticsWindowRef.current = analyticsWindowSeconds;
+  const loadSeqRef = useRef<number>(0);
+  const lastRetryFnRef = useRef<(() => Promise<void>) | null>(null);
+  const pushedLogsRef = useRef<DiagnosticEvent[]>([]);
 
   const [capabilities, setCapabilities] = useState<BackendCapabilities | null>(null);
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
@@ -79,6 +108,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [actionPending, setActionPending] = useState<string | null>(null);
   const [error, setError] = useState<ContractError | null>(null);
+  const [canRetryError, setCanRetryError] = useState<boolean>(false);
   const [theme, setThemeState] = useState<"dark" | "light">("dark");
   const [connectPlan, setConnectPlan] = useState<ConnectDryRunPlan | null>(null);
   const [diagnosticsPreview, setDiagnosticsPreview] = useState<DiagnosticBundlePreview | null>(null);
@@ -92,88 +122,166 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
-  const loadAdapter = useCallback(async (adapter: BackendAdapter) => {
-    setLoading(true);
+  const recordActionError = useCallback((err: unknown, retryFn: (() => Promise<void>) | null) => {
+    const normalized = normalizeError(err);
+    setError(normalized);
+    if (normalized.retryable && retryFn) {
+      lastRetryFnRef.current = retryFn;
+      setCanRetryError(true);
+    } else {
+      lastRetryFnRef.current = null;
+      setCanRetryError(false);
+    }
+    return normalized;
+  }, []);
+
+  const commitSnapshot = useCallback((next: DashboardSnapshot) => {
+    setSnapshot(mergeDiagnosticLogs(next, pushedLogsRef.current));
+  }, []);
+
+  const clearError = useCallback(() => {
+    lastRetryFnRef.current = null;
+    setCanRetryError(false);
     setError(null);
-    try {
-      const [caps, snap, cfg] = await Promise.all([
-        adapter.getCapabilities(),
-        adapter.getSnapshot(),
-        adapter.getSettings(),
-      ]);
-      setCapabilities(caps);
-      setSnapshot(snap);
-      setSettings(cfg);
+  }, []);
+
+  const loadAdapter = useCallback(
+    async (adapter: BackendAdapter) => {
+      const seq = ++loadSeqRef.current;
+      setLoading(true);
+      clearError();
+      setDemoScenarios(adapter.getDemoScenarios?.() ?? []);
       if (adapter.getDemoScenario) {
         setDemoScenario(adapter.getDemoScenario());
       }
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+      try {
+        const [caps, snap, cfg] = await Promise.all([
+          adapter.getCapabilities(),
+          adapter.getSnapshot(analyticsWindowRef.current),
+          adapter.getSettings(),
+        ]);
+        if (seq !== loadSeqRef.current) return;
+        setCapabilities(caps);
+        commitSnapshot(snap);
+        setSettings(cfg);
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        recordActionError(err, () => loadAdapter(adapter));
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [clearError, commitSnapshot, recordActionError],
+  );
 
   useEffect(() => {
     const adapter = createBackendAdapter(adapterMode);
     adapterRef.current = adapter;
+    const seqAtMount = loadSeqRef.current + 1;
     void loadAdapter(adapter);
 
-    const unsubscribe = adapter.subscribeSnapshots?.((nextSnap) => {
-      setSnapshot(nextSnap);
+    const unsubscribe = subscribeToAdapterEvents(adapter, {
+      onSnapshot: (nextSnap) => {
+        if (adapterRef.current === adapter && loadSeqRef.current >= seqAtMount) {
+          commitSnapshot(nextSnap);
+        }
+      },
+      onLifecycle: (lifecycleEvent) => {
+        if (adapterRef.current === adapter && loadSeqRef.current >= seqAtMount) {
+          setSnapshot((prev) => (prev ? applyLifecycleEvent(prev, lifecycleEvent) : prev));
+        }
+      },
+      onLog: (logEvent) => {
+        if (adapterRef.current === adapter && loadSeqRef.current >= seqAtMount) {
+          pushedLogsRef.current = [
+            logEvent,
+            ...pushedLogsRef.current.filter((e) => e.id !== logEvent.id),
+          ].slice(0, 120);
+          setSnapshot((prev) => (prev ? appendDiagnosticLog(prev, logEvent) : prev));
+        }
+      },
     });
+
     return () => {
-      unsubscribe?.();
+      unsubscribe();
     };
-  }, [adapterMode, loadAdapter]);
+  }, [adapterMode, commitSnapshot, loadAdapter]);
 
-  const switchAdapterMode = useCallback(async (mode: AdapterMode) => {
+  const switchAdapterMode = useCallback(
+    async (mode: AdapterMode) => {
+      setConnectPlan(null);
+      setDiagnosticsPreview(null);
+      pushedLogsRef.current = [];
+      clearError();
+      setSnapshot(null);
+      setCapabilities(null);
+      setAdapterMode(mode);
+    },
+    [clearError],
+  );
+
+  const recheckBackend = useCallback(async () => {
     setConnectPlan(null);
-    setDiagnosticsPreview(null);
-    setAdapterMode(mode);
+    await loadAdapter(adapterRef.current);
+  }, [loadAdapter]);
+
+  const retryLastAction = useCallback(async () => {
+    const retry = lastRetryFnRef.current;
+    if (!retry) return;
+    await retry();
   }, []);
 
-  const switchDemoScenario = useCallback(async (scenario: DemoScenarioId) => {
-    const adapter = adapterRef.current;
-    if (!adapter.setDemoScenario) return;
-    setActionPending("scenario");
-    setError(null);
-    try {
-      const next = await adapter.setDemoScenario(scenario);
-      setDemoScenario(scenario);
-      setSnapshot(next);
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+  const runAction = useCallback(
+    async (
+      pendingKey: string,
+      fn: () => Promise<void>,
+      options?: { rethrow?: boolean },
+    ) => {
+      setActionPending(pendingKey);
+      clearError();
+      try {
+        await fn();
+      } catch (err) {
+        recordActionError(err, () => runAction(pendingKey, fn));
+        if (options?.rethrow) {
+          throw err;
+        }
+      } finally {
+        setActionPending(null);
+      }
+    },
+    [clearError, recordActionError],
+  );
+
+  const switchDemoScenario = useCallback(
+    async (scenario: DemoScenarioId) => {
+      const adapter = adapterRef.current;
+      if (!adapter.setDemoScenario) return;
+      pushedLogsRef.current = [];
+      await runAction("scenario", async () => {
+        const next = await adapter.setDemoScenario!(scenario);
+        setDemoScenario(scenario);
+        commitSnapshot(next);
+      });
+    },
+    [commitSnapshot, runAction],
+  );
 
   const refreshSnapshot = useCallback(async () => {
-    setActionPending("refresh");
-    setError(null);
-    try {
-      const next = await adapterRef.current.getSnapshot();
-      setSnapshot(next);
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+    await runAction("refresh", async () => {
+      const next = await adapterRef.current.getSnapshot(analyticsWindowRef.current);
+      commitSnapshot(next);
+    });
+  }, [commitSnapshot, runAction]);
 
   const requestConnectPlan = useCallback(async () => {
-    setActionPending("plan");
-    setError(null);
-    try {
+    await runAction("plan", async () => {
       const plan = await adapterRef.current.planConnect();
       setConnectPlan(plan);
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+    });
+  }, [runAction]);
 
   const cancelConnectPlan = useCallback(() => {
     setConnectPlan(null);
@@ -181,130 +289,107 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const confirmConnect = useCallback(async () => {
     setActionPending("connect");
-    setError(null);
+    clearError();
     try {
       const next = await adapterRef.current.connect(true);
-      setSnapshot(next);
+      commitSnapshot(next);
       setConnectPlan(null);
     } catch (err) {
-      setError(normalizeError(err));
+      recordActionError(err, confirmConnect);
       setConnectPlan(null);
     } finally {
       setActionPending(null);
     }
-  }, []);
+  }, [clearError, commitSnapshot, recordActionError]);
 
   const disconnect = useCallback(async () => {
-    setActionPending("disconnect");
-    setError(null);
-    try {
+    await runAction("disconnect", async () => {
       const next = await adapterRef.current.disconnect();
-      setSnapshot(next);
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+      commitSnapshot(next);
+    });
+  }, [commitSnapshot, runAction]);
 
-  const refreshDiscovery = useCallback(async (overrides?: Record<string, AdapterClass>) => {
-    setActionPending("discover");
-    setError(null);
-    try {
-      await adapterRef.current.discoverAdapters(overrides);
-      const [next, nextCfg] = await Promise.all([
-        adapterRef.current.getSnapshot(),
-        adapterRef.current.getSettings(),
-      ]);
-      setSnapshot(next);
-      setSettings(nextCfg);
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+  const refreshDiscovery = useCallback(
+    async (overrides?: Record<string, AdapterClass>) => {
+      await runAction("discover", async () => {
+        await adapterRef.current.discoverAdapters(overrides);
+        const [next, nextCfg] = await Promise.all([
+          adapterRef.current.getSnapshot(analyticsWindowRef.current),
+          adapterRef.current.getSettings(),
+        ]);
+        commitSnapshot(next);
+        setSettings(nextCfg);
+      });
+    },
+    [commitSnapshot, runAction],
+  );
 
-  const setAnalyticsWindowSeconds = useCallback(async (seconds: number) => {
-    setAnalyticsWindowState(seconds);
-    try {
-      const next = await adapterRef.current.getSnapshot(seconds);
-      setSnapshot(next);
-    } catch (err) {
-      setError(normalizeError(err));
-    }
-  }, []);
+  const setAnalyticsWindowSeconds = useCallback(
+    async (seconds: number) => {
+      setAnalyticsWindowState(seconds);
+      analyticsWindowRef.current = seconds;
+      try {
+        const next = await adapterRef.current.getSnapshot(seconds);
+        commitSnapshot(next);
+      } catch (err) {
+        recordActionError(err, () => setAnalyticsWindowSeconds(seconds));
+      }
+    },
+    [commitSnapshot, recordActionError],
+  );
 
   const runDoctor = useCallback(async () => {
-    setActionPending("doctor");
-    setError(null);
-    try {
+    await runAction("doctor", async () => {
       await adapterRef.current.runDoctor();
-      const next = await adapterRef.current.getSnapshot();
-      setSnapshot(next);
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+      const next = await adapterRef.current.getSnapshot(analyticsWindowRef.current);
+      commitSnapshot(next);
+    });
+  }, [commitSnapshot, runAction]);
 
-  const runProbes = useCallback(async (req?: ProbeRequest) => {
-    setActionPending("probes");
-    setError(null);
-    try {
-      await adapterRef.current.runProbes(req);
-      const next = await adapterRef.current.getSnapshot();
-      setSnapshot(next);
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+  const runProbes = useCallback(
+    async (req?: ProbeRequest) => {
+      await runAction("probes", async () => {
+        await adapterRef.current.runProbes(req);
+        const next = await adapterRef.current.getSnapshot(analyticsWindowRef.current);
+        commitSnapshot(next);
+      });
+    },
+    [commitSnapshot, runAction],
+  );
 
-  const saveSettings = useCallback(async (nextSettings: AppSettings) => {
-    setActionPending("settings");
-    setError(null);
-    try {
-      const saved = await adapterRef.current.updateSettings(nextSettings);
-      setSettings(saved);
-      setThemeState(saved.preferences.theme === "light" ? "light" : "dark");
-      const nextSnap = await adapterRef.current.getSnapshot();
-      setSnapshot(nextSnap);
-    } catch (err) {
-      setError(normalizeError(err));
-      throw err;
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+  const saveSettings = useCallback(
+    async (nextSettings: AppSettings) => {
+      await runAction(
+        "settings",
+        async () => {
+          const saved = await adapterRef.current.updateSettings(nextSettings);
+          setSettings(saved);
+          setThemeState(saved.preferences.theme === "light" ? "light" : "dark");
+          const nextSnap = await adapterRef.current.getSnapshot(analyticsWindowRef.current);
+          commitSnapshot(nextSnap);
+        },
+        { rethrow: true },
+      );
+    },
+    [commitSnapshot, runAction],
+  );
 
-  const updatePathPreference = useCallback(async (patch: PathPreferencePatch) => {
-    setActionPending("preference");
-    setError(null);
-    try {
-      const nextSnap = await adapterRef.current.setPathPreference(patch);
-      setSnapshot(nextSnap);
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+  const updatePathPreference = useCallback(
+    async (patch: PathPreferencePatch) => {
+      await runAction("preference", async () => {
+        const nextSnap = await adapterRef.current.setPathPreference(patch);
+        commitSnapshot(nextSnap);
+      });
+    },
+    [commitSnapshot, runAction],
+  );
 
   const requestDiagnosticsExport = useCallback(async () => {
-    setActionPending("diagnostics");
-    setError(null);
-    try {
+    await runAction("diagnostics", async () => {
       const preview = await adapterRef.current.exportDiagnosticsPreview();
       setDiagnosticsPreview(preview);
-    } catch (err) {
-      setError(normalizeError(err));
-    } finally {
-      setActionPending(null);
-    }
-  }, []);
+    });
+  }, [runAction]);
 
   const closeDiagnosticsPreview = useCallback(() => {
     setDiagnosticsPreview(null);
@@ -314,13 +399,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     setThemeState(nextTheme);
   }, []);
 
-  const clearError = useCallback(() => {
-    setError(null);
-  }, []);
+  const adapterDescriptors = useMemo(() => listAdapterDescriptors(), []);
 
   const value = useMemo<AppStateContextValue>(
     () => ({
       adapterMode,
+      adapterDescriptors,
+      demoScenarios,
       demoScenario,
       analyticsWindowSeconds,
       capabilities,
@@ -329,10 +414,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       loading,
       actionPending,
       error,
+      canRetryError,
       theme,
       connectPlan,
       diagnosticsPreview,
       switchAdapterMode,
+      recheckBackend,
+      retryLastAction,
       switchDemoScenario,
       setAnalyticsWindowSeconds,
       refreshSnapshot,
@@ -352,6 +440,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       adapterMode,
+      adapterDescriptors,
+      demoScenarios,
       demoScenario,
       analyticsWindowSeconds,
       capabilities,
@@ -360,10 +450,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       loading,
       actionPending,
       error,
+      canRetryError,
       theme,
       connectPlan,
       diagnosticsPreview,
       switchAdapterMode,
+      recheckBackend,
+      retryLastAction,
       switchDemoScenario,
       setAnalyticsWindowSeconds,
       refreshSnapshot,

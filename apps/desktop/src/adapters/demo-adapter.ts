@@ -8,12 +8,13 @@ import type {
   DiagnosticEvent,
   DiscoverySnapshot,
   DoctorReport,
+  LifecycleEvent,
   PathPreferencePatch,
   ProbeReport,
   ProbeRequest,
 } from "@/contracts/backend";
-import { buildDemoSnapshot, DEFAULT_DEMO_SETTINGS } from "./demo-data";
-import type { BackendAdapter, DemoScenarioId } from "./types";
+import { buildDemoSnapshot, DEFAULT_DEMO_SETTINGS, DEMO_SCENARIOS } from "./demo-data";
+import type { BackendAdapter, DemoScenarioId, DemoScenarioMeta } from "./types";
 
 function cloneSettings(settings: AppSettings): AppSettings {
   return JSON.parse(JSON.stringify(settings)) as AppSettings;
@@ -29,6 +30,8 @@ export class DemoBackendAdapter implements BackendAdapter {
   private windowSeconds = 60;
   private settings: AppSettings = cloneSettings(DEFAULT_DEMO_SETTINGS);
   private lastProbes: ProbeReport | null = null;
+  private lifecycleListeners = new Set<(event: LifecycleEvent) => void>();
+  private logListeners = new Set<(event: DiagnosticEvent) => void>();
   private events: DiagnosticEvent[] = [
     {
       id: "evt-1",
@@ -78,6 +81,10 @@ export class DemoBackendAdapter implements BackendAdapter {
     };
   }
 
+  getDemoScenarios(): DemoScenarioMeta[] {
+    return DEMO_SCENARIOS;
+  }
+
   getDemoScenario(): DemoScenarioId {
     return this.scenario;
   }
@@ -89,7 +96,9 @@ export class DemoBackendAdapter implements BackendAdapter {
       this.connected = false;
     }
     this.pushEvent("info", "system", `Switched demo scenario to '${scenario}'.`);
-    return this.getSnapshot();
+    const snap = await this.getSnapshot();
+    this.emitLifecycle(snap.connection.lifecycle, `Demo scenario switched to '${scenario}'.`);
+    return snap;
   }
 
   async getSnapshot(windowSeconds?: number): Promise<DashboardSnapshot> {
@@ -222,11 +231,14 @@ export class DemoBackendAdapter implements BackendAdapter {
       };
     }
     this.lifecycleOverride = "handshaking";
+    this.emitLifecycle("handshaking", "Starting demo Noise IKpsk2 handshake.");
     this.connected = true;
     this.uptimeSeconds = 1;
     this.pushEvent("info", "handshake", "Demo Noise_IKpsk2 handshake completed; bonding paths active.");
     this.lifecycleOverride = undefined;
-    return this.getSnapshot();
+    const snap = await this.getSnapshot();
+    this.emitLifecycle(snap.connection.lifecycle, "Demo session active.");
+    return snap;
   }
 
   async disconnect(): Promise<DashboardSnapshot> {
@@ -234,7 +246,9 @@ export class DemoBackendAdapter implements BackendAdapter {
     this.lifecycleOverride = undefined;
     this.uptimeSeconds = 0;
     this.pushEvent("info", "system", "Demo bonding session disconnected cleanly.");
-    return this.getSnapshot();
+    const snap = await this.getSnapshot();
+    this.emitLifecycle("disconnected", "Disconnected by user.");
+    return snap;
   }
 
   async getSettings(): Promise<AppSettings> {
@@ -351,21 +365,50 @@ export class DemoBackendAdapter implements BackendAdapter {
     return () => window.clearInterval(interval);
   }
 
+  subscribeLifecycle(onLifecycle: (event: LifecycleEvent) => void): () => void {
+    this.lifecycleListeners.add(onLifecycle);
+    return () => {
+      this.lifecycleListeners.delete(onLifecycle);
+    };
+  }
+
+  subscribeLogs(onLog: (event: DiagnosticEvent) => void): () => void {
+    this.logListeners.add(onLog);
+    return () => {
+      this.logListeners.delete(onLog);
+    };
+  }
+
+  private emitLifecycle(
+    lifecycle: DashboardSnapshot["connection"]["lifecycle"],
+    reason: string | null,
+  ): void {
+    const event: LifecycleEvent = {
+      lifecycle,
+      reason,
+      timestamp_utc: new Date().toISOString(),
+    };
+    for (const listener of this.lifecycleListeners) {
+      listener(event);
+    }
+  }
+
   private pushEvent(
     severity: DiagnosticEvent["severity"],
     component: DiagnosticEvent["component"],
     message: string,
   ): void {
-    this.events = [
-      {
-        id: `evt-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-        timestamp_utc: new Date().toISOString(),
-        severity,
-        component,
-        message,
-        redacted: true as const,
-      },
-      ...this.events,
-    ].slice(0, 60);
+    const nextEvent: DiagnosticEvent = {
+      id: `evt-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+      timestamp_utc: new Date().toISOString(),
+      severity,
+      component,
+      message,
+      redacted: true as const,
+    };
+    this.events = [nextEvent, ...this.events].slice(0, 60);
+    for (const listener of this.logListeners) {
+      listener(nextEvent);
+    }
   }
 }

@@ -1,13 +1,15 @@
 import { useState } from "react";
-import { ArrowDown, ArrowUp, Lock, Radio, Server, ShieldCheck } from "lucide-react";
+import { ArrowDown, ArrowUp, Lock, Radio, RefreshCw, Server, ShieldCheck } from "lucide-react";
 import { PathContributionBar } from "@/components/charts/TelemetryCharts";
 import {
   AdapterClassIcon,
   EvidenceSourceBadge,
   LifecycleBadge,
   PathStateBadge,
+  ScreenLoadingPanel,
 } from "@/components/shared/StatusHelpers";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Panel, PanelBody, PanelHeader, PanelTitle } from "@/components/ui/panel";
 import { useAppState } from "@/context/AppStateContext";
 import {
@@ -22,16 +24,11 @@ import {
 } from "@/lib/format";
 
 export function OverviewScreen() {
-  const { snapshot, loading } = useAppState();
+  const { snapshot, loading, recheckBackend, actionPending } = useAppState();
   const [eventFilter, setEventFilter] = useState<"all" | "warn" | "error">("all");
 
   if (loading || !snapshot) {
-    return (
-      <div className="grid gap-4 lg:grid-cols-3" aria-busy="true">
-        <div className="h-44 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:col-span-2 animate-pulse" />
-        <div className="h-44 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] animate-pulse" />
-      </div>
-    );
+    return <ScreenLoadingPanel label="Loading bonding overview and backend capabilities..." />;
   }
 
   const { connection, aggregate, server, paths, events, evidence_source, freshness } = snapshot;
@@ -47,6 +44,7 @@ export function OverviewScreen() {
   });
 
   const isUnavailable = connection.lifecycle === "unavailable";
+  const isDisconnected = connection.lifecycle === "disconnected";
 
   return (
     <div className="space-y-4">
@@ -66,14 +64,29 @@ export function OverviewScreen() {
           </PanelHeader>
           <PanelBody className="space-y-5">
             {isUnavailable ? (
-              <div className="rounded-md border border-[color-mix(in_srgb,var(--status-error)_35%,transparent)] bg-[var(--status-error-soft)] p-4 text-sm">
-                <p className="font-medium text-[var(--text-primary)]">
-                  Backend service is not connected
-                </p>
-                <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                  {connection.last_error?.message ??
-                    "No Rust tunnel service or Windows discovery daemon is attached."}
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[color-mix(in_srgb,var(--status-error)_35%,transparent)] bg-[var(--status-error-soft)] p-4 text-sm">
+                <div>
+                  <p className="font-medium text-[var(--text-primary)]">
+                    Backend service is not connected
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                    {connection.last_error?.message ??
+                      "No Rust tunnel service or Windows discovery daemon is attached."}
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={Boolean(actionPending)}
+                  onClick={() => void recheckBackend()}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Recheck Backend</span>
+                </Button>
+              </div>
+            ) : isDisconnected ? (
+              <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3.5 text-xs text-[var(--text-secondary)]">
+                <strong className="text-[var(--text-primary)]">Tunnel disconnected:</strong> No host traffic is routed through MultiLink. Throughput, RTT, and session counters remain unmeasured (—) until connected.
               </div>
             ) : null}
 

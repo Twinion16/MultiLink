@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import type { BondedPathView, TimeSeriesSample } from "@/contracts/backend";
 import { formatLatencyMs, formatMbps, formatPercent } from "@/lib/format";
+import { extractContiguousSegments } from "@/lib/telemetry";
 
 const SERIES_COLORS = [
   "#2f81f7",
@@ -25,12 +26,17 @@ export const PathContributionBar = memo(function PathContributionBar({
       paths.filter(
         (p) =>
           (p.bonding_state === "ready" || p.bonding_state === "degraded") &&
-          ((p.download_bps ?? 0) + (p.upload_bps ?? 0)) > 0,
+          (p.download_bps ?? 0) + (p.upload_bps ?? 0) > 0,
       ),
     [paths],
   );
 
-  if (active.length === 0 || !combinedBps || combinedBps <= 0) {
+  const hasAnyMeasuredRate = useMemo(
+    () => paths.some((p) => p.download_bps !== null || p.upload_bps !== null),
+    [paths],
+  );
+
+  if (active.length === 0 || combinedBps === null || combinedBps <= 0) {
     return (
       <div className="space-y-2">
         <div
@@ -38,7 +44,9 @@ export const PathContributionBar = memo(function PathContributionBar({
           aria-label="No active path throughput contribution"
         />
         <p className="text-xs text-[var(--text-muted)]">
-          No paths are carrying active traffic right now.
+          {combinedBps === null || !hasAnyMeasuredRate
+            ? "Throughput telemetry unmeasured — connect an active session to measure path share."
+            : "Active paths are currently idle (0 bps measured)."}
         </p>
       </div>
     );
@@ -109,29 +117,53 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
-  const maxBps = useMemo(() => {
+  const { maxBps, dlSegments, ulSegments } = useMemo(() => {
     let peak = 10_000_000;
     for (const s of samples) {
-      peak = Math.max(peak, s.aggregate_download_bps, s.aggregate_upload_bps);
+      if (s.aggregate_download_bps !== null && Number.isFinite(s.aggregate_download_bps)) {
+        peak = Math.max(peak, s.aggregate_download_bps);
+      }
+      if (s.aggregate_upload_bps !== null && Number.isFinite(s.aggregate_upload_bps)) {
+        peak = Math.max(peak, s.aggregate_upload_bps);
+      }
     }
-    return Math.ceil(peak * 1.15);
-  }, [samples]);
+    const ceiling = Math.ceil(peak * 1.15);
+    const xFor = (i: number) =>
+      samples.length <= 1 ? padL : padL + (i / (samples.length - 1)) * innerW;
+    const yFor = (bps: number) => padT + innerH - Math.min(1, Math.max(0, bps / ceiling)) * innerH;
+    const base = padT + innerH;
 
-  if (samples.length < 2) {
+    return {
+      maxBps: ceiling,
+      dlSegments: extractContiguousSegments(
+        samples,
+        (s) => s.aggregate_download_bps,
+        xFor,
+        yFor,
+        base,
+      ),
+      ulSegments: extractContiguousSegments(
+        samples,
+        (s) => s.aggregate_upload_bps,
+        xFor,
+        yFor,
+        base,
+      ),
+    };
+  }, [samples, innerW, innerH]);
+
+  if (samples.length < 2 || (!dlSegments.hasAnyValue && !ulSegments.hasAnyValue)) {
     return (
-      <div className="flex h-[190px] items-center justify-center rounded border border-dashed border-[var(--border-subtle)] text-xs text-[var(--text-muted)]">
-        No bandwidth time-series samples available.
+      <div
+        className="flex h-[190px] items-center justify-center rounded border border-dashed border-[var(--border-subtle)] px-4 text-center text-xs text-[var(--text-muted)]"
+        data-testid="aggregate-chart-empty"
+      >
+        No measured aggregate bandwidth samples in this window — missing telemetry is omitted rather than plotted as zero.
       </div>
     );
   }
 
   const xFor = (i: number) => padL + (i / (samples.length - 1)) * innerW;
-  const yFor = (bps: number) => padT + innerH - (bps / maxBps) * innerH;
-
-  const dlPoints = samples.map((s, i) => `${xFor(i).toFixed(1)},${yFor(s.aggregate_download_bps).toFixed(1)}`);
-  const ulPoints = samples.map((s, i) => `${xFor(i).toFixed(1)},${yFor(s.aggregate_upload_bps).toFixed(1)}`);
-  const dlArea = `${padL},${padT + innerH} ${dlPoints.join(" ")} ${xFor(samples.length - 1).toFixed(1)},${padT + innerH}`;
-
   const activeSample = hoverIdx !== null ? samples[hoverIdx] : samples[samples.length - 1];
 
   return (
@@ -192,19 +224,34 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
           );
         })}
 
-        <polygon points={dlArea} fill="rgba(47, 129, 247, 0.14)" />
-        <polyline
-          fill="none"
-          stroke="#2f81f7"
-          strokeWidth="2"
-          points={dlPoints.join(" ")}
-        />
-        <polyline
-          fill="none"
-          stroke="#2ea043"
-          strokeWidth="1.75"
-          points={ulPoints.join(" ")}
-        />
+        {dlSegments.areaPolygons.map((pts, idx) => (
+          <polygon key={`dl-area-${idx}`} points={pts} fill="rgba(47, 129, 247, 0.14)" />
+        ))}
+        {dlSegments.polylines.map((pts, idx) => (
+          <polyline
+            key={`dl-line-${idx}`}
+            fill="none"
+            stroke="#2f81f7"
+            strokeWidth="2"
+            points={pts}
+          />
+        ))}
+        {dlSegments.isolatedPoints.map((pt, idx) => (
+          <circle key={`dl-pt-${idx}`} cx={pt.x} cy={pt.y} r="3" fill="#2f81f7" />
+        ))}
+
+        {ulSegments.polylines.map((pts, idx) => (
+          <polyline
+            key={`ul-line-${idx}`}
+            fill="none"
+            stroke="#2ea043"
+            strokeWidth="1.75"
+            points={pts}
+          />
+        ))}
+        {ulSegments.isolatedPoints.map((pt, idx) => (
+          <circle key={`ul-pt-${idx}`} cx={pt.x} cy={pt.y} r="2.75" fill="#2ea043" />
+        ))}
 
         {hoverIdx !== null ? (
           <line
@@ -267,29 +314,58 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
-  const maxVal = useMemo(() => {
+  const { maxVal, perPathSegments, hasAnyValue } = useMemo(() => {
     let peak = metric === "throughput_bps" ? 10_000_000 : metric === "latency_ms" ? 40 : 5;
     for (const sample of samples) {
       for (const key of pathKeys) {
         const val = sample.per_path[key]?.[metric];
-        if (val !== null && val !== undefined) {
+        if (val !== null && val !== undefined && Number.isFinite(val)) {
           peak = Math.max(peak, val);
         }
       }
     }
-    return metric === "loss_pct" ? Math.min(100, Math.ceil(peak * 1.15)) : Math.ceil(peak * 1.15);
-  }, [samples, pathKeys, metric]);
+    const ceiling =
+      metric === "loss_pct" ? Math.min(100, Math.ceil(peak * 1.15)) : Math.ceil(peak * 1.15);
+    const xFor = (i: number) =>
+      samples.length <= 1 ? padL : padL + (i / (samples.length - 1)) * innerW;
+    const yFor = (val: number) =>
+      padT + innerH - Math.min(1, Math.max(0, val / ceiling)) * innerH;
+    const base = padT + innerH;
 
-  if (samples.length < 2 || pathKeys.length === 0) {
+    let any = false;
+    const segmentsByKey = pathKeys.map((key) => {
+      const segs = extractContiguousSegments(
+        samples,
+        (s) => s.per_path[key]?.[metric],
+        xFor,
+        yFor,
+        base,
+      );
+      if (segs.hasAnyValue) any = true;
+      return { key, segs };
+    });
+
+    return {
+      maxVal: ceiling,
+      perPathSegments: segmentsByKey,
+      hasAnyValue: any,
+    };
+  }, [samples, pathKeys, metric, innerW, innerH]);
+
+  if (samples.length < 2 || pathKeys.length === 0 || !hasAnyValue) {
     return (
-      <div className="flex h-[180px] items-center justify-center rounded border border-dashed border-[var(--border-subtle)] text-xs text-[var(--text-muted)]">
-        No per-path samples available.
+      <div
+        className="flex h-[180px] items-center justify-center rounded border border-dashed border-[var(--border-subtle)] px-4 text-center text-xs text-[var(--text-muted)]"
+        data-testid={`per-path-chart-empty-${metric}`}
+      >
+        No measured {metric.replace("_", " ")} samples recorded in this window — gaps are never interpolated as zero.
       </div>
     );
   }
 
   const xFor = (i: number) => padL + (i / (samples.length - 1)) * innerW;
-  const yFor = (val: number) => padT + innerH - Math.min(1, val / maxVal) * innerH;
+  const yFor = (val: number) =>
+    padT + innerH - Math.min(1, Math.max(0, val / maxVal)) * innerH;
 
   const formatTick = (val: number) => {
     if (metric === "throughput_bps") return `${(val / 1_000_000).toFixed(0)}M`;
@@ -377,32 +453,30 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
           </g>
         ) : null}
 
-        {pathKeys.map((key, idx) => {
+        {perPathSegments.map(({ key, segs }, idx) => {
           const color = SERIES_COLORS[idx % SERIES_COLORS.length];
-          const segments: string[] = [];
-          let current = "";
-          samples.forEach((sample, i) => {
-            const v = sample.per_path[key]?.[metric];
-            if (v === null || v === undefined) {
-              if (current) {
-                segments.push(current);
-                current = "";
-              }
-            } else {
-              const pt = `${xFor(i).toFixed(1)},${yFor(v).toFixed(1)}`;
-              current = current ? `${current} ${pt}` : pt;
-            }
-          });
-          if (current) segments.push(current);
-          return segments.map((pts, segIdx) => (
-            <polyline
-              key={`${key}-${segIdx}`}
-              fill="none"
-              stroke={color}
-              strokeWidth="1.75"
-              points={pts}
-            />
-          ));
+          return (
+            <g key={key}>
+              {segs.polylines.map((pts, segIdx) => (
+                <polyline
+                  key={`${key}-${segIdx}`}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth="1.75"
+                  points={pts}
+                />
+              ))}
+              {segs.isolatedPoints.map((pt, ptIdx) => (
+                <circle
+                  key={`${key}-pt-${ptIdx}`}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r="2.75"
+                  fill={color}
+                />
+              ))}
+            </g>
+          );
         })}
 
         {samples.map((s, i) =>

@@ -1,41 +1,46 @@
-import { BarChart3 } from "lucide-react";
 import {
   AggregateBandwidthChart,
   AvailabilityTimeline,
   PerPathMetricChart,
 } from "@/components/charts/TelemetryCharts";
-import { EvidenceSourceBadge } from "@/components/shared/StatusHelpers";
+import {
+  EvidenceSourceBadge,
+  ScreenLoadingPanel,
+  UnavailableStatePanel,
+} from "@/components/shared/StatusHelpers";
 import { Panel, PanelBody, PanelHeader, PanelTitle } from "@/components/ui/panel";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAppState } from "@/context/AppStateContext";
 import { formatBytes, formatMbps } from "@/lib/format";
 
 export function AnalyticsScreen() {
-  const { snapshot, loading, analyticsWindowSeconds, setAnalyticsWindowSeconds } = useAppState();
+  const {
+    snapshot,
+    capabilities,
+    loading,
+    analyticsWindowSeconds,
+    setAnalyticsWindowSeconds,
+    recheckBackend,
+  } = useAppState();
   const windowChoice = String(analyticsWindowSeconds) as "60" | "300" | "900";
 
   if (loading || !snapshot) {
-    return (
-      <div className="h-64 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] animate-pulse" />
-    );
+    return <ScreenLoadingPanel label="Loading time-series telemetry and usage statistics..." />;
   }
 
   const { analytics, aggregate, paths, evidence_source, connection } = snapshot;
   const isUnavailable = connection.lifecycle === "unavailable";
+  const isDisconnected = connection.lifecycle === "disconnected";
+  const liveAnalyticsSupported = Boolean(capabilities?.features.live_analytics);
 
   if (isUnavailable) {
     return (
-      <Panel>
-        <PanelBody className="py-12 text-center space-y-2">
-          <BarChart3 className="mx-auto h-7 w-7 text-[var(--text-muted)]" aria-hidden="true" />
-          <p className="text-sm font-medium text-[var(--text-primary)]">
-            Analytics unavailable without an active telemetry stream
-          </p>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Connect the Rust telemetry backend via Tauri IPC or switch to Demo Data mode to inspect charts.
-          </p>
-        </PanelBody>
-      </Panel>
+      <UnavailableStatePanel
+        title="Analytics unavailable without an active telemetry stream"
+        detail="Connect the Rust telemetry backend via Tauri IPC or switch to Demo Data mode to inspect charts."
+        busy={loading}
+        onRecheck={() => void recheckBackend()}
+      />
     );
   }
 
@@ -49,7 +54,9 @@ export function AnalyticsScreen() {
           <span className="text-xs text-[var(--text-secondary)]">
             {evidence_source === "demo"
               ? "Synthetic time-series history for layout verification"
-              : "Measured tunnel telemetry"}
+              : evidence_source === "simulated"
+                ? "Virtual-clock simulated telemetry history"
+                : "Measured tunnel telemetry"}
           </span>
         </div>
 
@@ -61,6 +68,15 @@ export function AnalyticsScreen() {
           </TabsList>
         </Tabs>
       </div>
+
+      {isDisconnected || !liveAnalyticsSupported ? (
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-3 text-xs text-[var(--text-secondary)]">
+          <strong className="text-[var(--text-primary)]">
+            {isDisconnected ? "Session disconnected:" : "Telemetry stream inactive:"}
+          </strong>{" "}
+          Missing samples remain <span className="font-mono">null</span> (—) and are never interpolated or plotted as zero.
+        </div>
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel>
@@ -137,8 +153,8 @@ export function AnalyticsScreen() {
           <PanelHeader>
             <PanelTitle>Usage &amp; Reorder Statistics</PanelTitle>
             <span className="text-xs text-[var(--text-muted)] tabular-nums">
-              Overhead: {aggregate.protocol_overhead_ppm ? `${(aggregate.protocol_overhead_ppm / 10_000).toFixed(2)}% proto` : "—"}
-              {aggregate.wire_overhead_ppm ? ` / ${(aggregate.wire_overhead_ppm / 10_000).toFixed(2)}% wire` : ""}
+              Overhead: {aggregate.protocol_overhead_ppm !== null ? `${(aggregate.protocol_overhead_ppm / 10_000).toFixed(2)}% proto` : "—"}
+              {aggregate.wire_overhead_ppm !== null ? ` / ${(aggregate.wire_overhead_ppm / 10_000).toFixed(2)}% wire` : ""}
             </span>
           </PanelHeader>
           <PanelBody className="space-y-4">

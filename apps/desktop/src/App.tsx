@@ -1,22 +1,28 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   BarChart3,
   Cable,
+  CheckCircle2,
   Copy,
   Download,
   LayoutDashboard,
   Moon,
   Power,
   PowerOff,
+  RefreshCw,
   Settings,
   Sun,
   X,
 } from "lucide-react";
-import { DEMO_SCENARIOS } from "@/adapters/demo-data";
+import { isTauriRuntime } from "@/adapters/tauri-ipc";
 import type { DemoScenarioId } from "@/adapters/types";
-import { EvidenceSourceBadge, LifecycleBadge } from "@/components/shared/StatusHelpers";
+import {
+  EvidenceSourceBadge,
+  LifecycleBadge,
+  ScreenLoadingPanel,
+} from "@/components/shared/StatusHelpers";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -29,11 +35,22 @@ import {
 import { SelectField } from "@/components/ui/input";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AppStateProvider, useAppState } from "@/context/AppStateContext";
-import { AnalyticsScreen } from "@/screens/AnalyticsScreen";
-import { ConnectionsScreen } from "@/screens/ConnectionsScreen";
-import { DiagnosticsScreen } from "@/screens/DiagnosticsScreen";
+import type { EvidenceSource } from "@/contracts/backend";
+import { getTruthBannerState } from "@/lib/telemetry";
 import { OverviewScreen } from "@/screens/OverviewScreen";
-import { SettingsScreen } from "@/screens/SettingsScreen";
+
+const ConnectionsScreen = lazy(() =>
+  import("@/screens/ConnectionsScreen").then((m) => ({ default: m.ConnectionsScreen })),
+);
+const AnalyticsScreen = lazy(() =>
+  import("@/screens/AnalyticsScreen").then((m) => ({ default: m.AnalyticsScreen })),
+);
+const SettingsScreen = lazy(() =>
+  import("@/screens/SettingsScreen").then((m) => ({ default: m.SettingsScreen })),
+);
+const DiagnosticsScreen = lazy(() =>
+  import("@/screens/DiagnosticsScreen").then((m) => ({ default: m.DiagnosticsScreen })),
+);
 
 type ScreenId = "overview" | "connections" | "analytics" | "settings" | "diagnostics";
 
@@ -79,15 +96,22 @@ function DesktopShell() {
   const [activeScreen, setActiveScreen] = useState<ScreenId>("overview");
   const {
     adapterMode,
+    adapterDescriptors,
+    demoScenarios,
     demoScenario,
+    analyticsWindowSeconds,
     capabilities,
     snapshot,
+    loading,
     actionPending,
     error,
+    canRetryError,
     theme,
     connectPlan,
     diagnosticsPreview,
     switchAdapterMode,
+    recheckBackend,
+    retryLastAction,
     switchDemoScenario,
     requestConnectPlan,
     cancelConnectPlan,
@@ -100,13 +124,31 @@ function DesktopShell() {
 
   const currentNav = NAV_ITEMS.find((n) => n.id === activeScreen) ?? NAV_ITEMS[0];
   const lifecycle = snapshot?.connection.lifecycle ?? "unavailable";
-  const isConnected = lifecycle === "connected" || lifecycle === "degraded";
+  const evidenceSource: EvidenceSource | null | undefined =
+    snapshot?.evidence_source ?? capabilities?.evidence_source;
+  const banner = getTruthBannerState({
+    evidenceSource,
+    loading,
+    hasSnapshot: Boolean(snapshot),
+    stale: snapshot?.freshness.stale,
+    staleNote: snapshot?.freshness.note,
+    unavailableReason: capabilities?.unavailable_reason,
+  });
+
+  const isConnected =
+    lifecycle === "connected" ||
+    lifecycle === "degraded" ||
+    lifecycle === "handshaking" ||
+    lifecycle === "reconnecting";
   const tunnelEnabled = Boolean(capabilities?.features.tunnel_control);
   const canConnectAction =
+    !loading &&
     tunnelEnabled &&
     lifecycle !== "unavailable" &&
     actionPending !== "connect" &&
-    actionPending !== "disconnect";
+    actionPending !== "disconnect" &&
+    actionPending !== "plan";
+  const tauriHostDetected = isTauriRuntime();
 
   const handleDownloadDiagnostics = () => {
     if (!diagnosticsPreview) return;
@@ -119,45 +161,64 @@ function DesktopShell() {
     URL.revokeObjectURL(url);
   };
 
+  const bannerClasses =
+    banner.tone === "ok"
+      ? "border-[color-mix(in_srgb,var(--status-ok)_40%,transparent)] bg-[var(--status-ok-soft)]"
+      : banner.tone === "warn"
+        ? "border-[color-mix(in_srgb,var(--status-warn)_40%,transparent)] bg-[var(--status-warn-soft)]"
+        : banner.tone === "error"
+          ? "border-[color-mix(in_srgb,var(--status-error)_40%,transparent)] bg-[var(--status-error-soft)]"
+          : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]";
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Unmistakable Truth / Evidence Mode Banner */}
+      {/* Truth / Evidence Mode Banner driven strictly by snapshot evidence_source */}
       <div
         role="region"
         aria-label="Backend data source status"
-        className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs ${
-          adapterMode === "demo"
-            ? "border-[color-mix(in_srgb,var(--status-warn)_40%,transparent)] bg-[var(--status-warn-soft)]"
-            : "border-[color-mix(in_srgb,var(--status-error)_40%,transparent)] bg-[var(--status-error-soft)]"
-        }`}
+        className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs ${bannerClasses}`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <AlertTriangle
-            className={`h-3.5 w-3.5 shrink-0 ${
-              adapterMode === "demo" ? "text-[var(--status-warn)]" : "text-[var(--status-error)]"
-            }`}
-            aria-hidden="true"
-          />
-          {adapterMode === "demo" ? (
-            <span className="truncate font-medium">
-              <strong>DEMO DATA:</strong> Simulated telemetry only — does not reflect or modify real Windows network interfaces.
-            </span>
+          {banner.tone === "ok" ? (
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" aria-hidden="true" />
           ) : (
-            <span className="truncate font-medium">
-              <strong>BACKEND UNAVAILABLE:</strong> Rust service / Tauri IPC not connected — real adapter controls are disabled.
-            </span>
+            <AlertTriangle
+              className={`h-3.5 w-3.5 shrink-0 ${
+                banner.tone === "warn"
+                  ? "text-[var(--status-warn)]"
+                  : banner.tone === "error"
+                    ? "text-[var(--status-error)]"
+                    : "text-[var(--text-secondary)]"
+              }`}
+              aria-hidden="true"
+            />
           )}
+          <span className="truncate font-medium" title={banner.detail ?? banner.summary}>
+            <strong>{banner.badge}:</strong> {banner.summary}
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          {adapterMode === "demo" ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {evidenceSource === "unavailable" && !loading ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-xs bg-[var(--bg-surface)]"
+              onClick={() => void recheckBackend()}
+            >
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              <span>Recheck</span>
+            </Button>
+          ) : null}
+
+          {demoScenarios.length > 0 ? (
             <SelectField
               aria-label="Demo scenario"
               value={demoScenario}
               onChange={(e) => void switchDemoScenario(e.target.value as DemoScenarioId)}
               className="h-7 text-xs bg-[var(--bg-surface)]"
             >
-              {DEMO_SCENARIOS.map((sc) => (
+              {demoScenarios.map((sc) => (
                 <option key={sc.id} value={sc.id}>
                   {sc.label}
                 </option>
@@ -171,8 +232,11 @@ function DesktopShell() {
             onChange={(e) => void switchAdapterMode(e.target.value as "demo" | "tauri-ipc")}
             className="h-7 text-xs bg-[var(--bg-surface)]"
           >
-            <option value="demo">Demo Data Adapter</option>
-            <option value="tauri-ipc">Tauri IPC (Rust Service)</option>
+            {adapterDescriptors.map((desc) => (
+              <option key={desc.mode} value={desc.mode}>
+                {desc.label}
+              </option>
+            ))}
           </SelectField>
         </div>
       </div>
@@ -191,7 +255,7 @@ function DesktopShell() {
                   MultiLink
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)] truncate">
-                  Windows Bonding Shell
+                  {tauriHostDetected ? "Tauri Desktop Shell" : "Browser UI Preview"}
                 </div>
               </div>
             </div>
@@ -222,13 +286,19 @@ function DesktopShell() {
           </div>
 
           <div className="border-t border-[var(--border-subtle)] p-2.5 space-y-2">
-            <div className="hidden md:flex items-center justify-between px-1.5 text-[11px] text-[var(--text-muted)]">
-              <span>Protocol v{capabilities?.protocol_version ?? 1}</span>
-              <span>
-                {capabilities?.max_paths_supported
-                  ? `Max ${capabilities.max_paths_supported} paths`
-                  : "Dynamic"}
-              </span>
+            <div className="hidden md:space-y-1 md:block px-1.5 text-[11px] text-[var(--text-muted)]">
+              <div className="flex items-center justify-between">
+                <span>Protocol v{capabilities?.protocol_version ?? 1}</span>
+                <span>
+                  {capabilities?.max_paths_supported
+                    ? `Max ${capabilities.max_paths_supported} paths`
+                    : "Dynamic"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Window</span>
+                <span className="tabular-nums">{Math.round(analyticsWindowSeconds / 60)}m history</span>
+              </div>
             </div>
 
             <Button
@@ -319,23 +389,38 @@ function DesktopShell() {
                   <div className="mt-0.5 text-[var(--text-secondary)]">{error.action_hint}</div>
                 ) : null}
               </div>
-              <button
-                type="button"
-                aria-label="Dismiss error"
-                onClick={clearError}
-                className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {canRetryError ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => void retryLastAction()}
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>Retry</span>
+                  </Button>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label="Dismiss error"
+                  onClick={clearError}
+                  className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           ) : null}
 
           <main className="flex-1 overflow-y-auto p-5">
-            {activeScreen === "overview" ? <OverviewScreen /> : null}
-            {activeScreen === "connections" ? <ConnectionsScreen /> : null}
-            {activeScreen === "analytics" ? <AnalyticsScreen /> : null}
-            {activeScreen === "settings" ? <SettingsScreen /> : null}
-            {activeScreen === "diagnostics" ? <DiagnosticsScreen /> : null}
+            <Suspense fallback={<ScreenLoadingPanel label="Loading screen view..." />}>
+              {activeScreen === "overview" ? <OverviewScreen /> : null}
+              {activeScreen === "connections" ? <ConnectionsScreen /> : null}
+              {activeScreen === "analytics" ? <AnalyticsScreen /> : null}
+              {activeScreen === "settings" ? <SettingsScreen /> : null}
+              {activeScreen === "diagnostics" ? <DiagnosticsScreen /> : null}
+            </Suspense>
           </main>
         </div>
       </div>

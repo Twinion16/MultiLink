@@ -1,18 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type {
-  AdapterClass,
-  AppSettings,
-  BackendCapabilities,
-  ConnectDryRunPlan,
-  ContractError,
-  DashboardSnapshot,
-  DiagnosticBundlePreview,
-  DiscoverySnapshot,
-  DoctorReport,
-  PathPreferencePatch,
-  ProbeReport,
-  ProbeRequest,
+import {
+  type AdapterClass,
+  type AppSettings,
+  type BackendCapabilities,
+  type ConnectDryRunPlan,
+  type ContractError,
+  type DashboardSnapshot,
+  type DiagnosticBundlePreview,
+  type DiagnosticEvent,
+  type DiscoverySnapshot,
+  type DoctorReport,
+  IPC_EVENT_NAMES,
+  type LifecycleEvent,
+  type PathPreferencePatch,
+  type ProbeReport,
+  type ProbeRequest,
 } from "@/contracts/backend";
 import { DEFAULT_DEMO_SETTINGS } from "./demo-data";
 import type { BackendAdapter } from "./types";
@@ -243,25 +246,48 @@ export class TauriIpcAdapter implements BackendAdapter {
   }
 
   subscribeSnapshots(onSnapshot: (snapshot: DashboardSnapshot) => void): () => void {
+    return this.subscribeTauriEvent<DashboardSnapshot>(IPC_EVENT_NAMES.SNAPSHOT, onSnapshot);
+  }
+
+  subscribeLifecycle(onLifecycle: (event: LifecycleEvent) => void): () => void {
+    return this.subscribeTauriEvent<LifecycleEvent>(IPC_EVENT_NAMES.LIFECYCLE, onLifecycle);
+  }
+
+  subscribeLogs(onLog: (event: DiagnosticEvent) => void): () => void {
+    return this.subscribeTauriEvent<DiagnosticEvent>(IPC_EVENT_NAMES.LOG, onLog);
+  }
+
+  private subscribeTauriEvent<T>(eventName: string, handler: (payload: T) => void): () => void {
     if (!isTauriRuntime()) {
       return () => {};
     }
     let active = true;
     let unlistenFn: (() => void) | undefined;
-    void listen<DashboardSnapshot>("multilink://snapshot", (event) => {
+    void listen<T>(eventName, (event) => {
       if (active) {
-        onSnapshot(event.payload);
+        handler(event.payload);
       }
-    }).then((unlisten) => {
-      if (active) {
-        unlistenFn = unlisten;
-      } else {
-        unlisten();
-      }
-    });
+    })
+      .then((unlisten) => {
+        if (active) {
+          unlistenFn = unlisten;
+        } else {
+          // Ensure listeners registered while unmounting are cleaned up once settled.
+          void Promise.resolve(unlisten()).catch(() => {});
+        }
+      })
+      .catch(() => {
+        // Ignore listener setup failure when running without an attached event plugin.
+      });
+
     return () => {
+      if (!active) return;
       active = false;
-      if (unlistenFn) unlistenFn();
+      if (unlistenFn) {
+        const fn = unlistenFn;
+        unlistenFn = undefined;
+        void Promise.resolve(fn()).catch(() => {});
+      }
     };
   }
 
