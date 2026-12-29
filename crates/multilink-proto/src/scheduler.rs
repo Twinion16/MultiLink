@@ -149,6 +149,8 @@ pub struct PathConfig {
     pub path_id: u8,
     /// Configured maximum rate in bits per second (`> 0`).
     pub capacity_bps: u64,
+    /// Speed assumed until the path has been measured; at most `capacity_bps`.
+    pub initial_rate_bps: u64,
     /// Initial/base minimum RTT estimate in microseconds (`> 0`), used for
     /// BDP, token-bucket sizing and the degradation threshold.
     pub base_rtt_us: u64,
@@ -162,6 +164,7 @@ impl PathConfig {
         Self {
             path_id,
             capacity_bps,
+            initial_rate_bps: capacity_bps,
             base_rtt_us,
             backup: false,
         }
@@ -172,9 +175,16 @@ impl PathConfig {
         Self {
             path_id,
             capacity_bps,
+            initial_rate_bps: capacity_bps,
             base_rtt_us,
             backup: true,
         }
+    }
+
+    /// Start below the configured capacity and grow with use.
+    pub const fn with_initial_rate(mut self, initial_rate_bps: u64) -> Self {
+        self.initial_rate_bps = initial_rate_bps;
+        self
     }
 
     /// Override the backup flag.
@@ -466,8 +476,8 @@ impl PathState {
             srtt_us: config.base_rtt_us,
             loss_ppm: 0,
             queue_delay_us: 0,
-            delivery_rate_bps: config.capacity_bps,
-            estimated_rate_bps: config.capacity_bps,
+            delivery_rate_bps: config.initial_rate_bps.min(config.capacity_bps),
+            estimated_rate_bps: config.initial_rate_bps.min(config.capacity_bps),
             rate_limited: false,
             last_overload_us: None,
             before_misses: None,

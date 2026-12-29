@@ -275,7 +275,7 @@ impl ServerEngine {
             }
         };
         let settings = SessionSettings::for_server(&self.config);
-        let core = SessionCore::new(established, settings, &[], now_us)?;
+        let core = SessionCore::new(established, settings, now_us)?;
         self.sessions.insert(
             session_id,
             ServerSession {

@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use multilink_proto::handshake::start_handshake;
 use multilink_proto::{
-    HandshakeInitiator, InitPayload, OuterFrame, PROTOCOL_VERSION_U16, PathConfig, PathSnapshot,
-    ReorderStats, SchedulerStats, SessionCloseReason, TransportStats, decode_outer_frame,
-    encode_outer_frame, random_bytes,
+    HandshakeInitiator, InitPayload, OuterFrame, PROTOCOL_VERSION_U16, PathSnapshot, ReorderStats,
+    SchedulerStats, SessionCloseReason, TransportStats, decode_outer_frame, encode_outer_frame,
+    random_bytes,
 };
 
 use crate::config::ClientConfig;
@@ -163,35 +163,17 @@ impl ClientEngine {
         Ok((pending, frame, datagram))
     }
 
-    fn scheduler_paths(&self) -> Vec<PathConfig> {
-        self.config
-            .paths
-            .iter()
-            .map(|path| {
-                if path.backup {
-                    PathConfig::backup(path.path_id, path.capacity_bps, path.base_rtt_us)
-                } else {
-                    PathConfig::new(path.path_id, path.capacity_bps, path.base_rtt_us)
-                }
-            })
-            .collect()
-    }
-
     fn install_session(
         &self,
         established: multilink_proto::Established,
         now_us: u64,
     ) -> Result<(SessionCore, ClientOutput), EngineError> {
         let settings = SessionSettings::for_client(&self.config, established.accepted_mtu);
-        let mut core = SessionCore::new(established, settings, &self.scheduler_paths(), now_us)?;
+        let mut core = SessionCore::new(established, settings, now_us)?;
         let mut output = ClientOutput::default();
         let session_id = core.session_id();
         for path in &self.config.paths {
-            let outbound = core.send_path_hello(path, now_us)?;
-            output.outbound.push(ClientOutbound {
-                path_id: outbound.path_id,
-                datagram: outbound.datagram,
-            });
+            core.configure_path(path.clone(), now_us);
         }
         let tick = core.tick(now_us)?;
         append_core_output(tick, &mut output);
@@ -376,8 +358,7 @@ impl ClientEngine {
             }
             ClientState::Connected(mut core) => {
                 let core_output = core.tick(now_us)?;
-                let session_lost =
-                    self.config.reconnect_enabled && core.all_registered_paths_dead();
+                let session_lost = self.config.reconnect_enabled && core.has_no_usable_path(now_us);
                 append_core_output(core_output, &mut output);
                 if session_lost {
                     self.on_session_lost(now_us, &mut output);

@@ -266,6 +266,13 @@ Sent by the client on a path after the session is established (and after any reb
 
 The server MUST authenticate the packet via the session AEAD before updating the path endpoint. It records the UDP source address and replies with `PATH_ACK`.
 
+Client rules:
+
+- A path carries data only after a `PATH_ACK` with status `accepted`. A rejected path stays unused for the rest of the session.
+- An unanswered `PATH_HELLO` is repeated after 250 ms, doubling up to 4 s.
+- While a path is `Suspect` or `Dead`, each `PING` is preceded by a `PATH_HELLO`, so that the server learns a changed source address.
+- If no path is accepted within three heartbeat intervals, the client drops the session and reconnects.
+
 ### 6.3 PATH_ACK
 
 ```
