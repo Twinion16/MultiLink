@@ -1,8 +1,8 @@
 //! Sliding replay window with tentative check and post-AEAD commit.
 //!
-//! The window covers the 1024 most recent session sequence numbers,
+//! The window covers the `REPLAY_WINDOW_BITS` most recent sequence numbers,
 //! inclusive of `max_seq`:
-//! `[max_seq - 1023, max_seq]` once initialized. Sequence numbers older than
+//! `(max_seq - REPLAY_WINDOW_BITS, max_seq]` once initialized. Sequence numbers older than
 //! that are rejected as too old. A packet is tentatively checked before
 //! decryption; callers commit only after successful AEAD authentication.
 
@@ -21,7 +21,7 @@ pub enum ReplayDecision {
     TooOld,
 }
 
-/// 1024-bit sliding replay window.
+/// Sliding replay window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayWindow {
     initialized: bool,
@@ -148,6 +148,8 @@ impl ReplayWindow {
 mod tests {
     use super::*;
 
+    const WIDTH: u64 = REPLAY_WINDOW_BITS as u64;
+
     #[test]
     fn empty_window_accepts_any_first_sequence() {
         for seq in [0u64, 1, 42, u64::MAX] {
@@ -160,16 +162,16 @@ mod tests {
     }
 
     #[test]
-    fn boundary_sequences_around_1024_window() {
+    fn boundary_sequences_around_the_window() {
         let mut window = ReplayWindow::new();
         assert_eq!(window.accept(0), ReplayDecision::Accept);
         assert_eq!(window.accept(1), ReplayDecision::Accept);
-        assert_eq!(window.accept(1023), ReplayDecision::Accept);
-        assert_eq!(window.accept(1024), ReplayDecision::Accept);
-        assert_eq!(window.accept(1025), ReplayDecision::Accept);
-        assert_eq!(window.max_seq(), Some(1025));
+        assert_eq!(window.accept(WIDTH - 1), ReplayDecision::Accept);
+        assert_eq!(window.accept(WIDTH), ReplayDecision::Accept);
+        assert_eq!(window.accept(WIDTH + 1), ReplayDecision::Accept);
+        assert_eq!(window.max_seq(), Some(WIDTH + 1));
 
-        // Window is [2, 1025]. Seq 2 is still valid, seq 1 too old.
+        // Window is [2, WIDTH + 1]. Seq 2 is still valid, seq 1 too old.
         assert_eq!(window.check(2), ReplayDecision::Accept);
         assert_eq!(window.accept(2), ReplayDecision::Accept);
         assert_eq!(window.check(1), ReplayDecision::TooOld);
@@ -178,25 +180,28 @@ mod tests {
 
         // Existing entries are duplicates, while never-received seq 3 is
         // still fresh inside the window, then becomes a duplicate.
-        for seq in [2u64, 1023, 1024, 1025] {
+        for seq in [2, WIDTH - 1, WIDTH, WIDTH + 1] {
             assert_eq!(window.check(seq), ReplayDecision::Duplicate);
         }
         assert_eq!(window.accept(3), ReplayDecision::Accept);
         assert_eq!(window.check(3), ReplayDecision::Duplicate);
-        for seq in 4u64..1023 {
+        for seq in 4..WIDTH - 1 {
             assert_eq!(window.check(seq), ReplayDecision::Accept);
         }
     }
 
     #[test]
-    fn age_1023_inside_and_age_1024_outside() {
+    fn last_age_inside_and_first_age_outside() {
         let mut window = ReplayWindow::new();
         assert_eq!(window.accept(10_000), ReplayDecision::Accept);
-        assert_eq!(window.check(10_000 - 1023), ReplayDecision::Accept);
-        assert_eq!(window.check(10_000 - 1024), ReplayDecision::TooOld);
-        assert_eq!(window.check(10_000 - 1025), ReplayDecision::TooOld);
-        assert_eq!(window.accept(10_000 - 1023), ReplayDecision::Accept);
-        assert_eq!(window.accept(10_000 - 1023), ReplayDecision::Duplicate);
+        assert_eq!(window.check(10_000 - (WIDTH - 1)), ReplayDecision::Accept);
+        assert_eq!(window.check(10_000 - WIDTH), ReplayDecision::TooOld);
+        assert_eq!(window.check(10_000 - (WIDTH + 1)), ReplayDecision::TooOld);
+        assert_eq!(window.accept(10_000 - (WIDTH - 1)), ReplayDecision::Accept);
+        assert_eq!(
+            window.accept(10_000 - (WIDTH - 1)),
+            ReplayDecision::Duplicate
+        );
     }
 
     #[test]
@@ -215,8 +220,8 @@ mod tests {
         assert_eq!(window.accept(1023), ReplayDecision::Accept);
         assert_eq!(window.accept(0), ReplayDecision::Accept);
         // Shift by 63 across the 64-bit word boundary.
-        assert_eq!(window.accept(2033), ReplayDecision::Accept);
-        // 1023 is age 1010, still inside.
+        assert_eq!(window.accept(1023 + WIDTH - 14), ReplayDecision::Accept);
+        // 1023 is still inside, 0 is not.
         assert_eq!(window.check(1023), ReplayDecision::Duplicate);
         assert_eq!(window.check(0), ReplayDecision::TooOld);
     }
@@ -234,9 +239,9 @@ mod tests {
         // age cannot.
         assert!(window.commit(5));
         assert_eq!(window.max_seq(), Some(100));
-        assert!(window.commit(2000));
+        assert!(window.commit(1000 + WIDTH));
         assert!(!window.commit(900));
-        assert_eq!(window.max_seq(), Some(2000));
+        assert_eq!(window.max_seq(), Some(1000 + WIDTH));
     }
 
     #[test]

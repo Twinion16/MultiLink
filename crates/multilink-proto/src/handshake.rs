@@ -4,12 +4,22 @@
 //! `"MultiLink v1"`, a pinned peer static key and a required 32-byte PSK.
 //! Handshake and response payloads are authenticated inside the Noise message;
 //! the 4-byte `key_id` is only a lookup hint and is always verified.
+//!
+//! # Key-handling boundary
+//!
+//! Our own [`PrivateKey`] and [`Psk`] values (and the config/keypair types that
+//! contain them) zeroize on drop through `zeroize`. `snow` 0.10.3 owns the
+//! internal handshake and transport cipher state and has no Drop/zeroize API,
+//! so ephemeral/static/derived secrets copied into [`HandshakeState`] and
+//! [`TransportState`] are not wiped by this crate. Do not describe key handling
+//! as fully zeroized.
 
 use std::fmt;
 
 use sha2::{Digest, Sha256};
 use snow::params::NoiseParams;
 use snow::{Builder, HandshakeState, TransportState};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::codec::{
     Capabilities, InitPayload, OuterFrame, ResponsePayload, decode_handshake_init_payload,
@@ -84,7 +94,7 @@ impl fmt::Debug for PublicKey {
     }
 }
 
-/// Static X25519 private key. Debug output is redacted.
+/// Static X25519 private key. Debug output is redacted; memory is zeroized on drop.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PrivateKey([u8; KEY_LEN]);
 
@@ -100,13 +110,27 @@ impl PrivateKey {
     }
 }
 
+impl Zeroize for PrivateKey {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for PrivateKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for PrivateKey {}
+
 impl fmt::Debug for PrivateKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PrivateKey(<redacted>)")
     }
 }
 
-/// Required 32-byte pre-shared key. Debug output is redacted.
+/// Required 32-byte pre-shared key. Debug output is redacted; memory is zeroized on drop.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Psk([u8; PSK_LEN]);
 
@@ -123,9 +147,26 @@ impl Psk {
 
     /// Generate a random PSK from the system RNG.
     pub fn generate() -> Result<Self, HandshakeError> {
-        Ok(Self(random_bytes()?))
+        let mut bytes = random_bytes()?;
+        let psk = Self(bytes);
+        bytes.zeroize();
+        Ok(psk)
     }
 }
+
+impl Zeroize for Psk {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for Psk {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Psk {}
 
 impl fmt::Debug for Psk {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -134,15 +175,27 @@ impl fmt::Debug for Psk {
 }
 
 /// Matching X25519 static keypair.
+///
+/// The private half zeroizes when dropped; the public half is not secret.
 #[derive(Clone, Debug)]
 pub struct StaticKeypair {
-    /// Private key (never logged).
+    /// Private key (never logged; zeroized on drop).
     pub private: PrivateKey,
     /// Public key.
     pub public: PublicKey,
 }
 
+impl Zeroize for StaticKeypair {
+    fn zeroize(&mut self) {
+        self.private.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for StaticKeypair {}
+
 /// Client-side handshake configuration.
+///
+/// Secret fields (`local_private_key`, `psk`) zeroize on drop.
 #[derive(Clone, Debug)]
 pub struct InitiatorConfig {
     /// Client static private key.
@@ -167,7 +220,18 @@ impl InitiatorConfig {
     }
 }
 
+impl Zeroize for InitiatorConfig {
+    fn zeroize(&mut self) {
+        self.local_private_key.zeroize();
+        self.psk.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for InitiatorConfig {}
+
 /// Server-side handshake configuration.
+///
+/// Secret fields (`local_private_key`, `psk`) zeroize on drop.
 #[derive(Clone, Debug)]
 pub struct ResponderConfig {
     /// Server static private key.
@@ -188,6 +252,15 @@ impl ResponderConfig {
         }
     }
 }
+
+impl Zeroize for ResponderConfig {
+    fn zeroize(&mut self) {
+        self.local_private_key.zeroize();
+        self.psk.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for ResponderConfig {}
 
 /// Serialized `HANDSHAKE_INIT` produced by the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +345,7 @@ impl fmt::Debug for HandshakeInitiator {
 pub struct HandshakeResponder {
     state: HandshakeState,
     key_id: KeyId,
+    client_key: PublicKey,
     client_payload: InitPayload,
 }
 
@@ -313,10 +387,11 @@ pub fn random_bytes<const N: usize>() -> Result<[u8; N], HandshakeError> {
 /// Generate a fresh X25519 static keypair using the operating-system RNG.
 pub fn generate_static_keypair() -> Result<StaticKeypair, HandshakeError> {
     let params = noise_params()?;
-    let keypair = Builder::new(params)
+    let mut keypair = Builder::new(params)
         .generate_keypair()
         .map_err(noise_error)?;
     if keypair.private.len() != KEY_LEN || keypair.public.len() != KEY_LEN {
+        keypair.private.zeroize();
         return Err(HandshakeError::Noise(
             "unexpected X25519 key length".to_owned(),
         ));
@@ -325,10 +400,14 @@ pub fn generate_static_keypair() -> Result<StaticKeypair, HandshakeError> {
     let mut public = [0u8; KEY_LEN];
     private.copy_from_slice(&keypair.private);
     public.copy_from_slice(&keypair.public);
-    Ok(StaticKeypair {
+    // `snow::Keypair` stores the private key in a Vec; wipe that temporary copy.
+    keypair.private.zeroize();
+    let result = StaticKeypair {
         private: PrivateKey(private),
         public: PublicKey(public),
-    })
+    };
+    private.zeroize();
+    Ok(result)
 }
 
 /// Begin the client handshake and encode `HANDSHAKE_INIT`.
@@ -376,13 +455,46 @@ fn start_handshake_with_ephemeral(
     Ok((hello, pending))
 }
 
+/// A `HANDSHAKE_RESP` that did not complete the handshake.
+#[derive(Debug)]
+pub struct RejectedReply {
+    pub error: HandshakeError,
+    /// Set when the reply was not authentic. Anyone can send such a reply, so
+    /// the caller should keep waiting for the genuine one.
+    pub pending: Option<Box<HandshakeInitiator>>,
+}
+
 impl HandshakeInitiator {
     /// Consume `HANDSHAKE_RESP`, authenticate the server and derive transport keys.
-    pub fn finish(
-        mut self,
+    pub fn finish(self, response: &OuterFrame, now_us: u64) -> Result<Established, HandshakeError> {
+        Box::new(self)
+            .try_finish(response, now_us)
+            .map_err(|rejected| rejected.error)
+    }
+
+    /// Like [`Self::finish`], but a reply that is not authentic gives the
+    /// pending handshake back.
+    pub fn try_finish(
+        mut self: Box<Self>,
         response: &OuterFrame,
         now_us: u64,
-    ) -> Result<Established, HandshakeError> {
+    ) -> Result<Established, RejectedReply> {
+        match self.authenticate(response) {
+            Ok(payload) => self
+                .complete(&payload, now_us)
+                .map_err(|error| RejectedReply {
+                    error,
+                    pending: None,
+                }),
+            Err(error) => Err(RejectedReply {
+                error,
+                pending: Some(self),
+            }),
+        }
+    }
+
+    /// Decrypt a reply. `snow` restores its state when this fails.
+    fn authenticate(&mut self, response: &OuterFrame) -> Result<Vec<u8>, HandshakeError> {
         let (key_id_value, noise_message) = match response {
             OuterFrame::HandshakeResp {
                 key_id,
@@ -406,8 +518,12 @@ impl HandshakeInitiator {
             .state
             .read_message(noise_message, &mut payload_buf)
             .map_err(noise_error)?;
+        Ok(payload_buf[..payload_len].to_vec())
+    }
+
+    fn complete(self, payload: &[u8], now_us: u64) -> Result<Established, HandshakeError> {
         verify_remote_static(&self.state, &self.expected_remote_static)?;
-        let payload = decode_handshake_response_payload(&payload_buf[..payload_len])?;
+        let payload = decode_handshake_response_payload(payload)?;
         if payload.session_id == 0 {
             return Err(HandshakeError::InvalidSessionId);
         }
@@ -476,11 +592,22 @@ pub fn accept_handshake(
     Ok(HandshakeResponder {
         state,
         key_id: frame_key_id,
+        client_key: allowed,
         client_payload: payload,
     })
 }
 
 impl HandshakeResponder {
+    /// Authenticated static key of the client.
+    pub const fn client_key(&self) -> PublicKey {
+        self.client_key
+    }
+
+    /// Time at which the client created its handshake.
+    pub const fn client_timestamp_us(&self) -> u64 {
+        self.client_payload.timestamp_us
+    }
+
     /// Encode `HANDSHAKE_RESP` and derive both the server's and client's transport state.
     pub fn respond(
         mut self,
@@ -951,6 +1078,42 @@ mod tests {
         assert!(!format!("{:?}", fixture.initiator_config).contains(&secret));
         assert!(!format!("{:?}", fixture.responder_config).contains(&secret));
         assert!(format!("{:?}", fixture.psk).contains("redacted"));
+    }
+
+    #[test]
+    fn own_secret_types_zeroize_and_mark_zeroize_on_drop() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<PrivateKey>();
+        assert_zeroize_on_drop::<Psk>();
+        assert_zeroize_on_drop::<StaticKeypair>();
+        assert_zeroize_on_drop::<InitiatorConfig>();
+        assert_zeroize_on_drop::<ResponderConfig>();
+
+        let mut private = PrivateKey::from_bytes([0x11u8; KEY_LEN]);
+        zeroize::Zeroize::zeroize(&mut private);
+        assert_eq!(private.as_bytes(), &[0u8; KEY_LEN]);
+
+        let mut psk = Psk::from_bytes([0x22u8; PSK_LEN]);
+        zeroize::Zeroize::zeroize(&mut psk);
+        assert_eq!(psk.as_bytes(), &[0u8; PSK_LEN]);
+
+        let mut pair = StaticKeypair {
+            private: PrivateKey::from_bytes([0x33u8; KEY_LEN]),
+            public: PublicKey::from_bytes([0x44u8; KEY_LEN]),
+        };
+        zeroize::Zeroize::zeroize(&mut pair);
+        assert_eq!(pair.private.as_bytes(), &[0u8; KEY_LEN]);
+        assert_eq!(pair.public.as_bytes(), &[0x44u8; KEY_LEN]);
+
+        let fixture = fixture();
+        let mut initiator = fixture.initiator_config.clone();
+        let mut responder = fixture.responder_config.clone();
+        zeroize::Zeroize::zeroize(&mut initiator);
+        zeroize::Zeroize::zeroize(&mut responder);
+        assert_eq!(initiator.local_private_key.as_bytes(), &[0u8; KEY_LEN]);
+        assert_eq!(initiator.psk.as_bytes(), &[0u8; PSK_LEN]);
+        assert_eq!(responder.local_private_key.as_bytes(), &[0u8; KEY_LEN]);
+        assert_eq!(responder.psk.as_bytes(), &[0u8; PSK_LEN]);
     }
 
     #[test]

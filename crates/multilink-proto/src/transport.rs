@@ -197,6 +197,34 @@ impl TransportSession {
         Ok(datagram)
     }
 
+    /// Authenticate another copy of a DATA datagram that was already received.
+    ///
+    /// Returns the payload length. The replay window and statistics do not
+    /// change; the caller must ensure that a copy is not counted twice.
+    pub fn authenticate_copy(&mut self, datagram: &[u8]) -> Option<usize> {
+        let Ok(OuterFrame::Encrypted(frame)) = decode_outer_frame(datagram) else {
+            return None;
+        };
+        if frame.session_id != self.session_id
+            || frame.outer_type != OuterType::Data
+            || frame.seq >= MAX_TRANSPORT_MESSAGES
+            || frame.ciphertext.len() < MIN_CIPHERTEXT_LEN
+            || self.replay.check(frame.seq) != ReplayDecision::Duplicate
+        {
+            return None;
+        }
+        let mut plaintext = vec![0u8; frame.ciphertext.len() - AEAD_TAG_LEN];
+        self.state.set_receiving_nonce(frame.seq);
+        let len = self
+            .state
+            .read_message(&frame.ciphertext, &mut plaintext)
+            .ok()?;
+        match InnerPacket::decode(&plaintext[..len]).ok()?.body {
+            Body::Data(data) => Some(data.len()),
+            _ => None,
+        }
+    }
+
     /// Decode, check replay, authenticate, decrypt and decode one datagram.
     ///
     /// The sequence number is committed to the replay window only after AEAD
@@ -505,11 +533,12 @@ mod tests {
     fn too_old_sequence_is_rejected_without_decrypting() {
         let (mut client, mut server) = established_pair();
         let old = client.send(&data_packet(0, 0)).unwrap();
-        for _ in 1..=1024 {
+        let width = crate::REPLAY_WINDOW_BITS as u64;
+        for _ in 1..=width {
             let _ = client.send(&data_packet(0, 0)).unwrap();
         }
         let newest = client.send(&data_packet(0, 9)).unwrap();
-        assert_eq!(server.receive(&newest).unwrap().seq, 1025);
+        assert_eq!(server.receive(&newest).unwrap().seq, width + 1);
         assert_eq!(
             server.receive(&old).unwrap_err(),
             TransportError::ReplayTooOld(0)

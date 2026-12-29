@@ -11,13 +11,13 @@
 //! when a new packet does not fit, the oldest missing gap is skipped, its
 //! buffered successors are released in order, and the new packet is retried.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use crate::error::ReorderError;
 use crate::{
-    DEFAULT_REORDER_MAX_BYTES, DEFAULT_REORDER_MAX_PACKETS, DEFAULT_REORDER_TIMEOUT_US,
-    MAX_REORDER_TIMEOUT_US,
+    DEFAULT_REORDER_MAX_BYTES, DEFAULT_REORDER_MAX_HOLD_US, DEFAULT_REORDER_MAX_PACKETS,
+    DEFAULT_REORDER_TIMEOUT_US, MAX_REORDER_TIMEOUT_US,
 };
 
 /// Maximum number of future control sequence numbers remembered for skipping.
@@ -32,6 +32,9 @@ pub struct ReorderConfig {
     /// Time to wait for a missing expected DATA sequence (0 = skip promptly),
     /// at most [`MAX_REORDER_TIMEOUT_US`].
     pub timeout_us: u64,
+    /// Longest time any packet may wait, however many gaps precede it. Paths
+    /// that lag further behind than this lose their packets.
+    pub max_hold_us: u64,
     /// Maximum buffered DATA packets (>= 1).
     pub max_packets: usize,
     /// Maximum buffered DATA payload bytes (>= 1). A single packet larger than
@@ -43,6 +46,7 @@ impl Default for ReorderConfig {
     fn default() -> Self {
         Self {
             timeout_us: DEFAULT_REORDER_TIMEOUT_US,
+            max_hold_us: DEFAULT_REORDER_MAX_HOLD_US,
             max_packets: DEFAULT_REORDER_MAX_PACKETS,
             max_bytes: DEFAULT_REORDER_MAX_BYTES,
         }
@@ -58,6 +62,7 @@ impl ReorderConfig {
     ) -> Result<Self, ReorderError> {
         let config = Self {
             timeout_us,
+            max_hold_us: DEFAULT_REORDER_MAX_HOLD_US,
             max_packets,
             max_bytes,
         };
@@ -182,6 +187,9 @@ pub struct ReorderBuffer {
     exhausted: bool,
     buffer: BTreeMap<u64, Vec<u8>>,
     buffered_bytes: usize,
+    /// Arrival time and sequence of buffered packets, oldest first. Entries
+    /// of delivered packets are removed when they reach the front.
+    arrivals: VecDeque<(u64, u64)>,
     control_seqs: BTreeSet<u64>,
     gap_deadline_us: Option<u64>,
     stats: ReorderStats,
@@ -197,6 +205,7 @@ impl ReorderBuffer {
             exhausted: false,
             buffer: BTreeMap::new(),
             buffered_bytes: 0,
+            arrivals: VecDeque::new(),
             control_seqs: BTreeSet::new(),
             gap_deadline_us: None,
             stats: ReorderStats::default(),
@@ -219,9 +228,15 @@ impl ReorderBuffer {
         self.next_expected
     }
 
-    /// Pending timeout deadline for the current missing expected DATA packet.
-    pub const fn gap_deadline_us(&self) -> Option<u64> {
+    /// When the current missing DATA packet is given up: at the gap timeout,
+    /// or earlier if a buffered packet reaches the maximum hold time.
+    pub fn gap_deadline_us(&self) -> Option<u64> {
+        let hold_end = self
+            .arrivals
+            .front()
+            .map(|(arrived, _)| arrived.saturating_add(self.config.max_hold_us));
         self.gap_deadline_us
+            .map(|deadline| hold_end.map_or(deadline, |end| deadline.min(end)))
     }
 
     /// Number of DATA packets currently buffered.
@@ -320,6 +335,7 @@ impl ReorderBuffer {
                     if self.fits(data.len()) {
                         let len = data.len();
                         self.buffer.insert(seq, data);
+                        self.arrivals.push_back((now_us, seq));
                         self.buffered_bytes += len;
                         self.stats.peak_buffered_packets =
                             self.stats.peak_buffered_packets.max(self.buffer.len());
@@ -472,6 +488,16 @@ impl ReorderBuffer {
             break;
         }
 
+        if self.buffer.is_empty() {
+            self.arrivals.clear();
+        }
+        while self
+            .arrivals
+            .front()
+            .is_some_and(|(_, seq)| !self.buffer.contains_key(seq))
+        {
+            self.arrivals.pop_front();
+        }
         if self.exhausted || self.buffer.is_empty() {
             self.gap_deadline_us = None;
         } else if progressed || self.gap_deadline_us.is_none() {
@@ -538,7 +564,7 @@ impl ReorderBuffer {
                 self.gap_deadline_us = None;
                 break;
             }
-            let Some(deadline) = self.gap_deadline_us else {
+            let Some(deadline) = self.gap_deadline_us() else {
                 self.gap_deadline_us = Some(self.deadline_from(now_us));
                 break;
             };
@@ -1223,5 +1249,65 @@ mod tests {
         assert!(buf.stats().data_delivered as usize == delivered.len());
         assert!(buf.stats().peak_buffered_packets <= config.max_packets);
         assert!(buf.stats().peak_buffered_bytes <= config.max_bytes);
+    }
+
+    /// Ten gaps in a row would otherwise wait ten timeouts.
+    #[test]
+    fn no_packet_waits_longer_than_the_maximum_hold() {
+        let config = ReorderConfig {
+            timeout_us: 5_000,
+            max_hold_us: 12_000,
+            ..ReorderConfig::default()
+        };
+        let mut buffer = ReorderBuffer::new(config).unwrap();
+        buffer.push_data(0, payload(0, 1), 0);
+        let mut arrived = BTreeMap::new();
+        let mut last = Vec::new();
+        for now in 0..60_000_u64 {
+            let mut steps = Vec::new();
+            if now % 100 == 0 && now < 20_000 {
+                let seq = 2 + now / 50;
+                arrived.insert(seq, now);
+                steps.extend(buffer.push_data(seq, payload(1, 1), now));
+            }
+            if buffer.gap_deadline_us().is_some_and(|at| now >= at) {
+                steps.extend(buffer.poll(now));
+            }
+            for step in steps {
+                if let ReorderStep::Delivered(delivered) = step {
+                    let held = now - arrived[&delivered.seq];
+                    assert!(held <= 12_000, "seq {} held {held} us", delivered.seq);
+                    last.push(delivered.seq);
+                }
+            }
+        }
+        assert_eq!(last, arrived.into_keys().collect::<Vec<_>>());
+        assert_eq!(buffer.arrivals.len(), 0);
+    }
+
+    /// A late path may fill old gaps while newer packets are waiting.
+    #[test]
+    fn hold_limit_follows_the_oldest_waiting_packet() {
+        let config = ReorderConfig {
+            timeout_us: 5_000,
+            max_hold_us: 7_000,
+            ..ReorderConfig::default()
+        };
+        let mut buffer = ReorderBuffer::new(config).unwrap();
+        buffer.push_data(0, payload(0, 1), 0);
+        buffer.push_data(5, payload(5, 1), 0);
+        buffer.push_data(1, payload(1, 1), 4_000);
+        buffer.push_data(3, payload(3, 1), 4_500);
+        assert_eq!(buffer.gap_deadline_us(), Some(7_000));
+        let delivered: Vec<u64> = buffer
+            .poll(7_000)
+            .into_iter()
+            .filter_map(|step| match step {
+                ReorderStep::Delivered(delivered) => Some(delivered.seq),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(delivered, [3, 5]);
+        assert_eq!(buffer.gap_deadline_us(), None);
     }
 }

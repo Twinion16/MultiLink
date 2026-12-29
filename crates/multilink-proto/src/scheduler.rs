@@ -6,7 +6,7 @@
 //! All state changes are driven by caller-supplied monotonic timestamps in
 //! microseconds; there is no wall-clock access or OS networking here.
 //!
-//! Weighted Deficit Round Robin (WDRR) weights use the measured delivery rate
+//! Weighted Deficit Round Robin (WDRR) weights use the estimated path speed
 //! clamped to `[min_rate_bps, capacity_bps]`, scaled by health (Degraded paths
 //! get half weight and half pacing rate) and by policy (`throughput` squares
 //! the normalized weight to favour higher-capacity paths). Each path's token
@@ -35,6 +35,13 @@ pub const DEGRADED_LOSS_THRESHOLD_PPM: u32 = 200_000;
 pub const DEGRADED_QUEUE_DELAY_US: u64 = 100_000;
 /// How long loss/queue-delay must persist before marking a path Degraded.
 pub const DEGRADED_HOLD_US: u64 = 2_000_000;
+/// Queue delay that marks a path as overloaded when it is also losing or
+/// queueing more than it delivers.
+pub const OVERLOAD_QUEUE_DELAY_US: u64 = 10_000;
+/// Loss that marks a path as overloaded without a measured queue (10%).
+pub const OVERLOAD_LOSS_THRESHOLD_PPM: u32 = 100_000;
+/// How long after an overload the estimate grows cautiously.
+pub const CAUTIOUS_GROWTH_US: u64 = 10_000_000;
 /// Default maximum number of queued packets when no path can accept them.
 pub const DEFAULT_QUEUE_MAX_PACKETS: usize = 256;
 /// Default maximum queued bytes.
@@ -142,6 +149,8 @@ pub struct PathConfig {
     pub path_id: u8,
     /// Configured maximum rate in bits per second (`> 0`).
     pub capacity_bps: u64,
+    /// Speed assumed until the path has been measured; at most `capacity_bps`.
+    pub initial_rate_bps: u64,
     /// Initial/base minimum RTT estimate in microseconds (`> 0`), used for
     /// BDP, token-bucket sizing and the degradation threshold.
     pub base_rtt_us: u64,
@@ -155,6 +164,7 @@ impl PathConfig {
         Self {
             path_id,
             capacity_bps,
+            initial_rate_bps: capacity_bps,
             base_rtt_us,
             backup: false,
         }
@@ -165,9 +175,16 @@ impl PathConfig {
         Self {
             path_id,
             capacity_bps,
+            initial_rate_bps: capacity_bps,
             base_rtt_us,
             backup: true,
         }
+    }
+
+    /// Start below the configured capacity and grow with use.
+    pub const fn with_initial_rate(mut self, initial_rate_bps: u64) -> Self {
+        self.initial_rate_bps = initial_rate_bps;
+        self
     }
 
     /// Override the backup flag.
@@ -427,8 +444,20 @@ struct PathState {
     loss_ppm: u32,
     queue_delay_us: u64,
     delivery_rate_bps: u64,
+    /// Speed the path is believed able to carry; drives pacing and weights.
+    estimated_rate_bps: u64,
+    /// Pacing or the in-flight cap held a packet back since the last update.
+    rate_limited: bool,
+    last_overload_us: Option<u64>,
+    /// Estimate and last overload from before the current run of misses.
+    before_misses: Option<(u64, Option<u64>)>,
+    /// `scheduled_bytes` and time at the previous metric update.
+    sample_scheduled_bytes: u64,
+    sample_at_us: u64,
     degraded_since_us: Option<u64>,
     tokens_bytes: u64,
+    /// Refill below one byte, in units of `1 / RATE_TIME_DIVISOR` bytes.
+    token_remainder: u128,
     last_token_update_us: u64,
     deficit_bytes: u64,
     inflight_bytes: u64,
@@ -447,9 +476,16 @@ impl PathState {
             srtt_us: config.base_rtt_us,
             loss_ppm: 0,
             queue_delay_us: 0,
-            delivery_rate_bps: config.capacity_bps,
+            delivery_rate_bps: config.initial_rate_bps.min(config.capacity_bps),
+            estimated_rate_bps: config.initial_rate_bps.min(config.capacity_bps),
+            rate_limited: false,
+            last_overload_us: None,
+            before_misses: None,
+            sample_scheduled_bytes: 0,
+            sample_at_us: now_us,
             degraded_since_us: None,
             tokens_bytes: 0,
+            token_remainder: 0,
             last_token_update_us: now_us,
             deficit_bytes: 0,
             inflight_bytes: 0,
@@ -584,9 +620,24 @@ impl PathScheduler {
             .ok_or(SchedulerError::UnknownPath(path_id))?;
         path.heartbeat_misses = path.heartbeat_misses.saturating_add(1);
         path.heartbeat_successes = 0;
+        // Heartbeats are lost first when a link is flooded, so without this a
+        // badly overrated path dies before any delivery rate is measured.
+        let loaded = path.rate_limited
+            || sent_since_sample_bps(path, now_us) >= u128::from(path.estimated_rate_bps / 4);
+        if loaded && path.health.is_schedulable() {
+            path.before_misses
+                .get_or_insert((path.estimated_rate_bps, path.last_overload_us));
+            path.estimated_rate_bps =
+                (path.estimated_rate_bps / 2).max(lowest_rate_bps(&cfg, path));
+            path.last_overload_us = Some(now_us);
+            path.rate_limited = false;
+            path.tokens_bytes = path.tokens_bytes.min(token_capacity_bytes(&cfg, path));
+        }
         let was = path.health;
         if path.heartbeat_misses >= 3 {
             path.health = HealthState::Dead;
+            // Also silent without load: an outage, which says nothing about speed.
+            restore_estimate(path);
         } else if path.heartbeat_misses >= 2 && path.health != HealthState::Dead {
             path.health = HealthState::Suspect;
         }
@@ -594,6 +645,23 @@ impl PathScheduler {
             after_health_change(&cfg, path, now_us);
         }
         Ok(path.health)
+    }
+
+    /// Stop scheduling a path whose local socket failed. Heartbeats decide
+    /// about recovery, as after missed heartbeats.
+    pub fn mark_suspect(&mut self, path_id: u8, now_us: u64) -> Result<(), SchedulerError> {
+        let cfg = self.config.clone();
+        let path = self
+            .paths
+            .get_mut(&path_id)
+            .ok_or(SchedulerError::UnknownPath(path_id))?;
+        if path.health.is_schedulable() {
+            path.health = HealthState::Suspect;
+            path.heartbeat_misses = path.heartbeat_misses.max(2);
+            path.heartbeat_successes = 0;
+            after_health_change(&cfg, path, now_us);
+        }
+        Ok(())
     }
 
     /// Record a successful heartbeat for a path. Two consecutive successes
@@ -610,6 +678,11 @@ impl PathScheduler {
             .paths
             .get_mut(&path_id)
             .ok_or(SchedulerError::UnknownPath(path_id))?;
+        if queueing(path) || heavy_loss(path) {
+            path.before_misses = None;
+        } else {
+            restore_estimate(path);
+        }
         path.heartbeat_misses = 0;
         path.heartbeat_successes = path.heartbeat_successes.saturating_add(1);
         let was = path.health;
@@ -654,7 +727,14 @@ impl PathScheduler {
         }
         if let Some(delivery_rate_bps) = update.delivery_rate_bps {
             path.delivery_rate_bps = delivery_rate_bps.min(path.config.capacity_bps);
+            // A sample that spans missed heartbeats averages over the gap.
+            if path.heartbeat_misses == 0 {
+                update_rate_estimate(&cfg, path, now_us);
+            }
         }
+        path.rate_limited = false;
+        path.sample_scheduled_bytes = path.scheduled_bytes;
+        path.sample_at_us = now_us;
         let before = path.health;
         evaluate_degraded(path, now_us);
         if path.health != before {
@@ -811,15 +891,16 @@ impl PathScheduler {
                 reason: DeferReason::NoHealthyPath,
             };
         }
-        let eligible: Vec<u8> = pool
-            .iter()
-            .copied()
-            .filter(|id| {
-                let path = &self.paths[id];
-                let cap = inflight_cap_bytes(&cfg, path);
-                path.tokens_bytes >= len && path.inflight_bytes.saturating_add(len) <= cap
-            })
-            .collect();
+        let mut eligible = Vec::with_capacity(pool.len());
+        for id in pool {
+            let path = self.paths.get_mut(&id).expect("pooled path registered");
+            let cap = inflight_cap_bytes(&cfg, path);
+            if path.tokens_bytes >= len && path.inflight_bytes.saturating_add(len) <= cap {
+                eligible.push(id);
+            } else {
+                path.rate_limited = true;
+            }
+        }
         if eligible.is_empty() {
             return DispatchAttempt::Deferred {
                 packet,
@@ -991,10 +1072,72 @@ fn bdp_bytes(rate_bps: u64, rtt_us: u64) -> u64 {
     ((rate_bps as u128 * rtt_us as u128) / RATE_TIME_DIVISOR).min(u64::MAX as u128) as u64
 }
 
+fn lowest_rate_bps(cfg: &SchedulerConfig, path: &PathState) -> u64 {
+    cfg.min_rate_bps.min(path.config.capacity_bps).max(1)
+}
+
 fn clamped_rate_bps(cfg: &SchedulerConfig, path: &PathState) -> u64 {
     let capacity = path.config.capacity_bps;
-    let low = cfg.min_rate_bps.min(capacity).max(1);
-    path.delivery_rate_bps.clamp(low, capacity.max(low)).max(1)
+    let low = lowest_rate_bps(cfg, path);
+    path.estimated_rate_bps.clamp(low, capacity.max(low)).max(1)
+}
+
+/// Update the speed estimate from the delivery rate just recorded.
+///
+/// A delivery rate only shows what the path carried, so a low rate lowers the
+/// estimate only when the path was given more than it delivered and also
+/// shows a queue or heavy loss. An unloaded path keeps its estimate, and a
+/// path held back by its own estimate is allowed to grow.
+fn update_rate_estimate(cfg: &SchedulerConfig, path: &mut PathState, now_us: u64) {
+    let delivered_bps = path.delivery_rate_bps;
+    let sent_bps = sent_since_sample_bps(path, now_us);
+    let oversent = u128::from(delivered_bps) * 100 < sent_bps * 95;
+    let overloaded = queueing(path) || heavy_loss(path);
+
+    if oversent && overloaded {
+        // Slightly below the delivered rate, so that a standing queue drains.
+        let drained = (delivered_bps / 100 * 95).max(lowest_rate_bps(cfg, path));
+        path.estimated_rate_bps = path.estimated_rate_bps.min(drained);
+        path.last_overload_us = Some(now_us);
+    } else if delivered_bps > path.estimated_rate_bps {
+        path.estimated_rate_bps = delivered_bps;
+    } else if path.rate_limited && !overloaded {
+        let cautious = path
+            .last_overload_us
+            .is_some_and(|at| now_us.saturating_sub(at) < CAUTIOUS_GROWTH_US);
+        let growth = if cautious {
+            path.estimated_rate_bps / 8
+        } else {
+            path.estimated_rate_bps
+        };
+        path.estimated_rate_bps = path
+            .estimated_rate_bps
+            .saturating_add(growth.max(1))
+            .min(path.config.capacity_bps);
+    }
+}
+
+fn queueing(path: &PathState) -> bool {
+    path.queue_delay_us > OVERLOAD_QUEUE_DELAY_US.max(path.min_rtt_us / 4)
+}
+
+fn heavy_loss(path: &PathState) -> bool {
+    path.loss_ppm > OVERLOAD_LOSS_THRESHOLD_PPM
+}
+
+/// Undo the reduction made for missed heartbeats.
+fn restore_estimate(path: &mut PathState) {
+    if let Some((estimate, last_overload_us)) = path.before_misses.take() {
+        path.estimated_rate_bps = estimate;
+        path.last_overload_us = last_overload_us;
+    }
+}
+
+/// Average rate handed to the path since its last metric update.
+fn sent_since_sample_bps(path: &PathState, now_us: u64) -> u128 {
+    let elapsed_us = now_us.saturating_sub(path.sample_at_us).max(1);
+    let sent_bytes = path.scheduled_bytes - path.sample_scheduled_bytes;
+    u128::from(sent_bytes) * RATE_TIME_DIVISOR / u128::from(elapsed_us)
 }
 
 fn pacing_rate_bps(cfg: &SchedulerConfig, path: &PathState) -> u64 {
@@ -1065,8 +1208,9 @@ fn refresh_state(cfg: &SchedulerConfig, path: &mut PathState, now_us: u64) {
         let elapsed = now_us - path.last_token_update_us;
         let rate = pacing_rate_bps(cfg, path);
         let cap = token_capacity_bytes(cfg, path);
-        let added =
-            ((elapsed as u128 * rate as u128) / RATE_TIME_DIVISOR).min(u64::MAX as u128) as u64;
+        let earned = (elapsed as u128 * rate as u128).saturating_add(path.token_remainder);
+        let added = (earned / RATE_TIME_DIVISOR).min(u64::MAX as u128) as u64;
+        path.token_remainder = earned % RATE_TIME_DIVISOR;
         path.tokens_bytes = path.tokens_bytes.saturating_add(added).min(cap);
         path.last_token_update_us = now_us;
     }

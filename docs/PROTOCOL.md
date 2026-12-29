@@ -1,12 +1,12 @@
 # MultiLink Wire Protocol v1 (Draft)
 
-**Status:** Draft v1; direction approved at G0. M2 protocol core (`multilink-proto`) implemented and deterministically simulated (`multilink-sim`); no real UDP transport, client engine or server yet.
+**Status:** Draft v1; direction approved at G0. M2 protocol core (`multilink-proto`) implemented and deterministically simulated (`multilink-sim`); M3 portable session engine (`multilink-engine`) and real UDP loopback transport implemented/tested locally; no Linux TUN/NAT aggregation server, platform interface-bound transport or Wintun yet.
 **Last updated:** 2026-12-29
 **Audience:** Implementers of `multilink-proto`, client and server.
 
 This document specifies the intended v1 protocol. It is deliberately conservative: it uses the Noise Protocol Framework and standard AEAD primitives, avoids custom cryptography, and keeps the data plane unreliable (no tunnel-level retransmission).
 
-**Implementation status (M2, 2026-12-26):** `crates/multilink-proto` implements the wire codec, the `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (79 deterministic unit tests). `crates/multilink-sim` wires that crate into a seeded virtual-clock simulator (12 scenarios, 18 tests). No real UDP sockets, TUN device, client engine, aggregation server or Wintun adapter exist yet. Subsections marked "M2 implementation note" record behavior fixed by the implementation and remaining gaps: no key zeroization on drop, no property or fuzz suite yet, and simulator-only feedback/accounting caveats.
+**Implementation status (M2 2026-12-26; property/zeroization/M3 engine follow-ups 2026-12-29):** `crates/multilink-proto` implements the wire codec, the `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (80 deterministic unit tests + 15 property tests). `crates/multilink-core` adds 2 config property tests; `crates/multilink-sim` wires the protocol crate into a seeded virtual-clock simulator (12 scenarios, 18 tests). `crates/multilink-engine` adds portable client/server session state machines and nonblocking real UDP loopback wrappers/tests (16 tests); no Linux TUN/NAT aggregation server, platform interface-bound sockets, Wintun adapter or client/server binaries exist yet. Subsections marked "M2 implementation note" record behavior fixed by the implementation and remaining gaps: no fuzz suite yet, only partial secret zeroization (our own secret types wipe via `zeroize`; `snow 0.10.3` internal handshake/transport state is not wiped), and simulator-only feedback/accounting caveats. ADR-0042 resolves the v1 protocol scope/requirement questions; ADR-0041 records the M3 engine/UDP slice.
 
 ---
 
@@ -233,7 +233,7 @@ stateDiagram-v2
 - The responder authenticates the Noise message before decoding the INIT payload, requires `proto_version == 1`, and validates the client timestamp. The initiator validates the echoed `key_id`, authenticates the RESP, verifies the pinned server static key, decodes the payload, requires `session_id != 0`, and validates the server timestamp.
 - The ±120 s timestamp tolerance is inclusive on both sides and is checked against a caller-supplied `now_us` (`abs_diff <= 120_000_000`); the library never reads the wall clock.
 - Handshake payloads are bounded by a fixed 512-byte scratch buffer; labels are limited to 64 UTF-8 bytes and control text to 256 UTF-8 bytes. Oversized or malformed payloads fail closed with typed errors.
-- `Debug` implementations for private keys and PSKs redact key material. **Not yet implemented:** no `zeroize`-based wiping on drop exists for private keys, PSKs, handshake state or derived transport keys; this is tracked as M3/M4 hardening and must not be described as complete. The deterministic fixed-ephemeral helper is test-only and must not be used in production handshakes.
+- `Debug` implementations for private keys and PSKs redact key material. **Partial zeroization (ADR-0040):** `PrivateKey` and `Psk` implement `Zeroize`/`Drop`/`ZeroizeOnDrop`; `StaticKeypair`, `InitiatorConfig` and `ResponderConfig` implement `Zeroize`/`ZeroizeOnDrop`, with secret fields zeroized on drop and temporary keygen/PSK buffers wiped. **Not zeroized:** `snow` 0.10.3 owns the internal `HandshakeState`/`TransportState` secret state (ephemeral/static copies, PSK copies, derived cipher keys) and exposes no Drop/zeroize/clear API; those values remain in ordinary memory, and there is no mlock/crash-dump protection or DPAPI/Linux secret storage yet. Do not describe key handling as fully zeroized or production-hardened. The deterministic fixed-ephemeral helper is test-only and must not be used in production handshakes.
 
 ---
 
@@ -242,10 +242,13 @@ stateDiagram-v2
 ### 6.1 Path identity
 
 - A path is identified by `path_id` (0–7) within a session.
-- `path_id` 0 is the initial path used for the handshake.
-- The client chooses path IDs; the server rejects duplicates or IDs ≥ `max_paths`.
+- The handshake starts on the client's first open path. Retries send the same `HANDSHAKE_INIT` on every open path, so one broken path does not prevent a connection.
+- The client chooses path IDs. The server accepts at most `max_paths` registered paths, whatever their IDs.
 - A path is bound to a server-observed source address `(IP, port)` and a client local interface.
-- A path MAY be re-registered with the same `path_id` after a NAT rebind or interface change.
+- A path MAY be re-registered with the same `path_id` after a NAT rebind or interface change. A repeated `path_id` is therefore never an error; status 3 (duplicate) is not used in v1.
+- The server applies a `PATH_HELLO` or `PATH_CLOSE` only if its `seq` is higher than the last one applied to that path. A late one cannot move or reopen the path.
+- DATA is accepted from any registered address of the session and counted for the path it arrived on. In redundant mode each authentic copy counts once per path. `PING`, `PONG`, `PATH_ACK` and `PATH_CLOSE` are accepted only on the path they describe.
+- A relayed `PATH_HELLO` can still register the relay's address; see ADR-0045.
 
 ### 6.2 PATH_HELLO
 
@@ -261,10 +264,17 @@ Sent by the client on a path after the session is established (and after any reb
 
 - `local_ip`: 16 bytes; IPv4-mapped IPv6 format for IPv4 (`::ffff:a.b.c.d`), or the native IPv6 address.
 - `if_index`: Windows interface index (diagnostic only; the server does not trust it).
-- `mtu`: client's current inner MTU for this path.
+- `mtu`: client's current inner MTU for this path, at most the server's `accepted_mtu`.
 - `label`: interface friendly name (diagnostic only, no secrets).
 
 The server MUST authenticate the packet via the session AEAD before updating the path endpoint. It records the UDP source address and replies with `PATH_ACK`.
+
+Client rules:
+
+- A path carries data only after a `PATH_ACK` with status `accepted`. A rejected path stays unused for the rest of the session.
+- An unanswered `PATH_HELLO` is repeated after 250 ms, doubling up to 4 s.
+- While a path is `Suspect` or `Dead`, each `PING` is preceded by a `PATH_HELLO`, so that the server learns a changed source address.
+- If no path is accepted within three heartbeat intervals, the client drops the session and reconnects.
 
 ### 6.3 PATH_ACK
 
@@ -282,29 +292,31 @@ The server MUST authenticate the packet via the session AEAD before updating the
 
 ### 6.4 PATH_CLOSE
 
-Sent when a path is intentionally removed. The server frees the path state after a short grace period (3× heartbeat interval) to allow in-flight packets.
+Sent when a path is intentionally removed. Both sides stop sending on the path at once. The server still accepts packets from its address for a grace period (3× heartbeat interval), then frees the path state. The path returns with a newer `PATH_HELLO`.
+
+If the client receives a `PING` for a path it closed, it answers with `PATH_CLOSE` instead of `PONG`.
 
 ### 6.5 Path health
 
 - `PING` every 1 s on every registered path, regardless of data activity.
 - `PONG` echoes the ping ID and timestamps and carries receiver statistics.
-- A path becomes `Suspect` after 2 missed heartbeats (≈2 s) and is removed from scheduling immediately. It becomes `Dead` after 3 misses (≈3 s) and its path state is released.
+- A path becomes `Suspect` after 2 missed heartbeats (≈2 s) and is removed from scheduling immediately. It becomes `Dead` after 3 misses (≈3 s). Its state is kept so that it can be probed.
 - A `Dead` path is probed every 2 s; it becomes `Ready` after 2 consecutive successful `PONG`s.
 - A path with loss >20% or queue delay > `min_rtt + 100 ms` for 2 s becomes `Degraded` and its weight is reduced.
 - A path marked `Backup` by policy is not used unless all primary paths are unavailable.
 
 ## 7. Replay protection
 
-- Each direction maintains a 1024-bit sliding window.
+- Each direction maintains a 4096-bit sliding window (ADR-0048).
 - Let `max_seq` be the highest accepted sequence number.
 - If `seq > max_seq`: accept, shift the window, set the new bit.
-- If `max_seq - 1024 < seq <= max_seq`: accept only if the bit is not set; set it.
-- If `seq <= max_seq - 1024`: reject as too old.
+- If `max_seq - 4096 < seq <= max_seq`: accept only if the bit is not set; set it.
+- If `seq <= max_seq - 4096`: reject as too old.
 - Duplicates and replays are dropped and counted.
 - The replay check MUST happen before decryption to avoid wasting CPU, but a forged high `seq` must not advance the window until decryption succeeds. Implementation: tentatively check, decrypt, then commit the window update on success.
 - A failed decryption MUST NOT update the window.
 
-**M2 implementation note:** `ReplayWindow` is a 1024-bit sliding window covering `[max_seq - 1023, max_seq]`. The first accepted sequence initializes the window; a duplicate inside the window or a sequence older than `max_seq - 1023` is rejected, and any accepted sequence above `max_seq` shifts the window. `TransportSession` validates the outer header, `session_id`, sequence bound and the tentative replay check before AEAD, commits the sequence to the replay window only after successful AEAD verification, and rejects sequences `>= 2^32` (`MAX_TRANSPORT_MESSAGES`). Because commit precedes inner-header validation, an authenticated packet with a malformed inner payload or a valid outer/inner type mismatch is rejected and counted while its sequence stays consumed and never becomes replayable. A failed AEAD never advances the replay window and does not increment the received-packet counter. The replay window is per direction; duplicate copies from redundant scheduling are dropped by this window.
+**M2 implementation note:** `ReplayWindow` is a 4096-bit sliding window covering `[max_seq - 4095, max_seq]`. The first accepted sequence initializes the window; a duplicate inside the window or a sequence older than `max_seq - 4095` is rejected, and any accepted sequence above `max_seq` shifts the window. `TransportSession` validates the outer header, `session_id`, sequence bound and the tentative replay check before AEAD, commits the sequence to the replay window only after successful AEAD verification, and rejects sequences `>= 2^32` (`MAX_TRANSPORT_MESSAGES`). Because commit precedes inner-header validation, an authenticated packet with a malformed inner payload or a valid outer/inner type mismatch is rejected and counted while its sequence stays consumed and never becomes replayable. A failed AEAD never advances the replay window and does not increment the received-packet counter. The replay window is per direction; duplicate copies from redundant scheduling are dropped by this window.
 
 ---
 
@@ -317,11 +329,12 @@ Sent when a path is intentionally removed. The server frees the path state after
   - If `seq > next_expected`, buffer it (if within the window) and start a timer.
   - If `seq < next_expected`, drop as late (count `late`).
 - If the timer for `next_expected` exceeds `reorder_timeout` (default 5 ms, max 64 ms), skip the gap: advance `next_expected` to the smallest buffered `seq`, deliver contiguous packets, and count `skipped`.
+- No packet waits longer than `max_hold` (default 200 ms) after its arrival, however many gaps precede it: gaps are skipped until the oldest waiting packet is delivered (ADR-0048).
 - Buffer limits: 4096 packets or 32 MB. On overflow, skip the oldest gap and count `overflow`.
 - Control packets are processed immediately after decryption and are not delayed by the data reorder buffer. Their `seq` values are recorded so the data buffer can skip them when advancing (see §9.3).
 - Late packets after a skip are dropped, not reinserted.
 
-**M2 implementation note:** `ReorderBuffer` exposes `push_data(seq, data, now_us)`, `note_control(seq, now_us)` and `poll(now_us)`, each returning `ReorderStep` events. The gap deadline starts when the first gap opens and is reset to a fresh `now + timeout` window after contiguous progress or when a new gap opens; consequently each gap in a burst is waited on sequentially rather than concurrently. This can compound hold latency when many gaps are outstanding (see SIM-007 in `TEST_STRATEGY.md`: the default 5 ms timeout still produced ~2.12 s p95 hold and reached the 4096-packet buffer cap under the eight-path mixed-health scenario). It stays bounded by the buffer limits and is tracked as a tuning caveat, not an M2 correctness failure.
+**M2 implementation note:** `ReorderBuffer` exposes `push_data(seq, data, now_us)`, `note_control(seq, now_us)` and `poll(now_us)`, each returning `ReorderStep` events. The gap deadline starts when the first gap opens and is reset to a fresh `now + timeout` window after contiguous progress or when a new gap opens; consequently each gap in a burst is waited on sequentially rather than concurrently. This can compound hold latency when many gaps are outstanding up to `max_hold`. Before ADR-0048 the hold was limited only by the buffer size (about 2 s in SIM-007 at M2).
 
 - `timeout_us == 0` skips gaps immediately. An incoming packet larger than `max_bytes` is rejected as `oversized_dropped` without being buffered. On buffer overflow the buffer skips the oldest gap (advancing over any recorded controls in that range), increments `gaps_skipped`/`sequences_skipped`/`overflow_skips`, and retries the incoming packet; if it still cannot fit because no buffered packet exists to advance to, it is dropped as oversized.
 - Up to `MAX_TRACKED_CONTROL_SEQS = 4096` future control sequence numbers are remembered. If recording another control exceeds that bound, the highest tracked sequence is evicted and counted (`controls_evicted`), so a control slot far in the future can no longer be skipped implicitly.
@@ -414,9 +427,10 @@ The M2 simulator feeds `PathMetricsUpdate` into the scheduler from PONGs:
 - **RTT** is measured at the client as `now_us - PING.send_time_us` for the matching `ping_id`.
 - **Loss** is interval loss from the cumulative `(path_seq, rx_lost)` counters echoed in PONG: `(rx_lost - previous_rx_lost) / (path_seq - previous_path_seq)`. On the first PONG of a session, or if a counter moves backwards (reset), it falls back to cumulative `rx_lost / path_seq`. A zero denominator yields zero loss. Sample state resets when the session is re-established. Using lifetime loss would leave a recovered path permanently Degraded after an outage.
 - **Delivery rate** is sampled only when the server's echoed `rx_bytes` increased since the previous PONG: `delta_bytes * 8 * 1_000_000 / delta_us` bits per second. A zero delta (idle path or outage) produces no rate sample rather than 0 bps, which would collapse pacing to `min_rate_bps` and starve the path after recovery.
-- **Queue delay** is taken directly from PONG's `queue_delay_us` field.
+- **Queue delay** is the RTT above the minimum RTT of the last 30 to 60 s, measured by the client (ADR-0044). PONG's `queue_delay_us` only echoes the client's own value and is ignored.
+- **Speed estimate:** the delivery rate does not set pacing directly. It lowers the path's speed estimate only when the path is overloaded; see ADR-0044.
 
-These rules are implemented in `crates/multilink-sim/src/engine.rs`; no real client or server feedback loop exists yet. An early simulator pass sampled the delivery rate on every PONG; that caused a path recovering from an outage to stay at the minimum rate and was corrected in M2 (see ADR-0034).
+These rules are implemented in `crates/multilink-engine/src/feedback.rs` and `crates/multilink-proto/src/scheduler.rs`. The simulator (`crates/multilink-sim/src/engine.rs`) feeds the scheduler its modelled queue delay instead. An early simulator pass sampled the delivery rate on every PONG; that caused a path recovering from an outage to stay at the minimum rate and was corrected in M2 (see ADR-0034).
 
 ## 10. MTU and packet size
 
@@ -440,6 +454,7 @@ Path MTU discovery:
 - Send padded `PING` packets with the DF bit set, increasing size until failure.
 - Cache the result per path; re-probe after 10 minutes or on path change.
 - If probing fails repeatedly, fall back to 1280.
+- The effective inner MTU is the smallest value among the server's `accepted_mtu` and the MTUs of all accepted paths. Both ends compute it again whenever a path joins or leaves. A path that is only `Suspect` or `Dead` still counts.
 - Do not fragment inner IP packets. If an inner packet exceeds the effective MTU, drop it and send an ICMPv4 "fragmentation needed" message to the sender if possible (future); v1 documents the drop and counts it.
 
 **M2 implementation note:** The minimum encodable inner MTU is `MIN_INNER_MTU = 576` bytes (the IPv4 minimum reassembly buffer, RFC 791). The codec rejects MTU fields below 576 in handshake payloads, `PATH_HELLO` and `PATH_ACK`; default 1400 and configured fallback 1280 are unchanged. Because effective path MTU subtracts tunnel and UDP/IP overhead, the effective inner MTU is bounded by `min(configured_inner_mtu, path_mtu - 78)` for IPv4 outer paths and `min(configured_inner_mtu, path_mtu - 98)` for IPv6 outer paths. An outer IPv4 path with MTU 1280 therefore yields effective inner MTU **1202** (an outer IPv6 path of 1280 yields 1182), which is above the 576 floor.
@@ -465,7 +480,7 @@ The wire protocol does not mandate a scheduler, but both sides SHOULD implement 
 - Remove `Dead` paths from scheduling; probe them in the background.
 - For `redundant` mode, send the same packet on N paths with the same `seq`; the receiver accepts the first copy and drops duplicates via the replay window. (Note: duplicate `seq` values are allowed only in redundant mode; the replay window treats the second copy as a duplicate.)
 
-**M2 implementation note:** `PathScheduler` implements policies `balanced` (default), `throughput`, `latency`, `failover` and `redundant` (default 2 copies, validated `2..=8`). Weights derive from the measured delivery rate clamped to `[min_rate_bps, capacity_bps]` (`DEFAULT_MIN_RATE_BPS = 1_000`), scaled by health (Ready 100%, Degraded 50% weight and pacing rate). `throughput` squares the normalized weight; `latency` selects the lowest-SRTT eligible path; `failover` selects the lowest-id eligible primary; `redundant` selects up to `redundant_copies` eligible paths. Backup paths enter the eligible pool only when no primary path is schedulable. Each path's token bucket holds one BDP at the effective pacing rate (floor `2 × MSS`) and in-flight bytes are capped at `max(2 × MSS, 2 × BDP)`; `mss_bytes` defaults to 1400. A path becomes Degraded after loss strictly above 20% (`200_000` ppm) or queue delay above `min_rtt + 100 ms` continuously for 2 s, and clears when the condition clears. `Suspect` and `Dead` paths are not schedulable. When no eligible path can accept a packet, it is queued FIFO up to 256 packets / 512 KiB with drop-oldest overflow. The scheduler is deterministic given caller-supplied timestamps and metrics; it performs no I/O.
+**M2 implementation note:** `PathScheduler` implements policies `balanced` (default), `throughput`, `latency`, `failover` and `redundant` (default 2 copies, validated `2..=8`). Weights derive from the path speed estimate (ADR-0044) clamped to `[min_rate_bps, capacity_bps]` (`DEFAULT_MIN_RATE_BPS = 1_000`), scaled by health (Ready 100%, Degraded 50% weight and pacing rate). `throughput` squares the normalized weight; `latency` selects the lowest-SRTT eligible path; `failover` selects the lowest-id eligible primary; `redundant` selects up to `redundant_copies` eligible paths. Backup paths enter the eligible pool only when no primary path is schedulable. Each path's token bucket holds one BDP at the effective pacing rate (floor `2 × MSS`) and in-flight bytes are capped at `max(2 × MSS, 2 × BDP)`; `mss_bytes` defaults to 1400. A path becomes Degraded after loss strictly above 20% (`200_000` ppm) or queue delay above `min_rtt + 100 ms` continuously for 2 s, and clears when the condition clears. `Suspect` and `Dead` paths are not schedulable. When no eligible path can accept a packet, it is queued FIFO up to 256 packets / 512 KiB with drop-oldest overflow. The scheduler is deterministic given caller-supplied timestamps and metrics; it performs no I/O.
 
 ## 12. Session and path limits
 
@@ -494,27 +509,28 @@ The wire protocol does not mandate a scheduler, but both sides SHOULD implement 
 
 ## 14. Test vectors and interoperability
 
-**M2 implementation status (2026-12-26, including property-test follow-up):** deterministic unit tests in `crates/multilink-proto` cover codec round trips and malformed inputs, Noise handshake success/failure/timestamp boundaries, replay boundaries, out-of-order transport decrypt and tamper rejection, reorder gaps/timeouts/overflow/control interleaving, and scheduler distribution/health/pacing/redundant behavior (79 tests). Fixed deterministic handshake tests use a test-only fixed ephemeral key helper. `crates/multilink-proto/tests/property.rs` adds 15 property tests (fixed seed `0x4D756C74694C696E`, 64 cases, bounded inputs: arbitrary/mutated handshake and transport datagrams, codec/handshake round trips, canonical re-encoding, replay, reorder and scheduler properties), and `crates/multilink-core/tests/config_property.rs` adds 2 config properties; workspace total is **160 tests**. `crates/multilink-sim` exercises the real `multilink-proto` handshake, transport, replay, reorder and scheduler in a seeded virtual-clock simulator (12 scenarios, 18 tests); `cargo bench -p multilink-proto` records codec/crypto/reorder/scheduler baselines (see `TEST_STRATEGY.md` §0.1 and §0.1.1). **Still pending:** fuzz targets and smoke runs, independent-implementation interop, key zeroization, and execution of the M2 tests on Linux/WSL2 (only Windows was run for M2).
+**M2 implementation status (2026-12-29, including property-test and partial-zeroization follow-ups):** deterministic unit tests in `crates/multilink-proto` cover codec round trips and malformed inputs, Noise handshake success/failure/timestamp boundaries, replay boundaries, out-of-order transport decrypt and tamper rejection, reorder gaps/timeouts/overflow/control interleaving, scheduler distribution/health/pacing/redundant behavior, and partial secret zeroization (80 tests). Fixed deterministic handshake tests use a test-only fixed ephemeral key helper. `crates/multilink-proto/tests/property.rs` adds 15 property tests (fixed seed `0x4D756C74694C696E`, 64 cases, bounded inputs: arbitrary/mutated handshake and transport datagrams, codec/handshake round trips, canonical re-encoding, replay, reorder and scheduler properties), and `crates/multilink-core/tests/config_property.rs` adds 2 config properties; workspace total is **178 tests** (including 16 in `multilink-engine`: portable client/server session engine + real `127.0.0.1` UDP loopback tests, and 1 independent Noise cipher-suite vector test). `crates/multilink-sim` exercises the real `multilink-proto` handshake, transport, replay, reorder and scheduler in a seeded virtual-clock simulator (12 scenarios, 18 tests); `cargo bench -p multilink-proto` records codec/crypto/reorder/scheduler baselines (see `TEST_STRATEGY.md` §0.1–§0.1.3). **Still pending:** fuzz targets and smoke runs, independent-implementation interop, full zeroization of `snow` internal state, Linux TUN/NAT aggregation server, platform interface-bound transport/Wintun, and execution of the M2/M3 tests on Linux/WSL2 (only Windows was run).
 
 Intended checks:
 
 - Handshake: use `snow`'s Noise test vectors for the chosen pattern; add a fixed-seed test for deterministic messages.
 - Packet codec: property tests for round-trip, truncated input, invalid lengths, unknown types.
-- Replay window: boundary tests (0, 1, 1023, 1024, 1025, wraparound, duplicates, out-of-order).
+- Replay window: boundary tests (0, 1, width - 1, width, width + 1, wraparound, duplicates, out-of-order).
 - Reorder buffer: in-order, single gap, multiple gaps, timeout, overflow, late packets, control packets interleaved.
 - Scheduler: statistical distribution tests with fixed seeds; no flakiness.
 - MTU: size calculations for IPv4/IPv6 outer headers; PMTU fallback.
 - Interop: client and server built from the same crate; a future independent implementation should be able to interoperate.
 
-## 15. Open protocol questions
+## 15. Open protocol questions (resolved interpretations per ADR-0042)
 
-1. Should control packets use a separate sequence space/key to avoid coupling with data reordering?
-2. Is a 1024-packet replay window sufficient for high-BDP paths?
-3. Should redundant mode use a separate "copy ID" instead of duplicate `seq`?
-4. Is a 5 ms default reorder timeout too aggressive for 5G paths (50–150 ms RTT)?
-5. Should the handshake include a stateless cookie from day one?
-6. Should the server assign path IDs instead of the client to avoid collisions?
-7. Should the protocol carry IPv6 in v1 or defer it?
-8. Should the server support multiple clients with per-client PSKs in v1?
-9. Where and when should key material be wiped on drop (`zeroize`/secret wrappers are not yet dependencies; `PrivateKey`/`Psk` only redact `Debug` output today) — M3 client/server engine or M4 service hardening?
-10. Does NFR-003's ≤5% byte-overhead target count outer IPv4+UDP headers? At inner MTU 1400 the MultiLink protocol overhead is 34,482 ppm (3.45%) but the outer IPv4+UDP+MultiLink wire overhead is 52,774 ppm (5.28%); at effective inner MTU 1202 they are 39,936 ppm and 60,937 ppm (ADR-0036).
+1. **Control sequence space:** keep global session sequence for control+data in v1; controls bypass data reorder and recorded control seq slots are skipped. Separate control space/key deferred.
+2. **Replay window:** raised from 1024 to 4096 bits by ADR-0048; revisit after M5 high-BDP measurements.
+3. **Redundant mode:** one encrypted datagram with a single session `seq` is sent on N paths; first authenticated copy is delivered and duplicate copies are dropped by the replay window. No separate copy ID in v1; inner `path_id` is the primary selected path and receivers accept authenticated copies from any registered session endpoint.
+4. **Reorder timeout:** v1 default 5 ms/max 64 ms with a single sequential gap deadline; total hold limited to 200 ms by ADR-0048 (no ≤10 ms p95 claim); concurrent/adaptive tuning deferred until M3/M5 measurements.
+5. **Stateless cookie:** deferred to v1.1; current timestamp + Noise IKpsk2 + rate limits are v1 controls.
+6. **Path ID assignment:** client chooses `path_id` 0–7 in v1; server validates configure cap/duplicates. Product path set remains dynamic (no new fixed device cap); >8 paths requires protocol extension.
+7. **IPv6:** v1 carries IPv4 inner packets only with explicit IPv6 leak-blocking policy; IPv6 inner carriage deferred; outer IPv6 may carry tunneled IPv4 with effective MTU 1182 at outer 1280.
+8. **Multi-user / per-client PSK:** single-tenant v1 server with client static-key allowlist + one deployment PSK; multi-tenant/per-client PSK deferred.
+9. **Full key-state zeroization:** our `PrivateKey`/`Psk`/config types wipe on drop (ADR-0040), but `snow 0.10.3` internal `HandshakeState`/`TransportState` state is opaque with no Drop/zeroize API and remains in memory; upstream/fork/wrapper approach and secret storage (DPAPI/Linux permissions) remain open M3/M4 work.
+10. **NFR-003 overhead denominator:** resolved ADR-0042 — ≤5% target applies to MultiLink 50-byte protocol overhead (34,482 ppm at 1400; 39,936 ppm at 1202); wire overhead including outer IPv4+UDP is 52,774/60,937 ppm and always reported alongside with >5% warning.
+11. **NFR-004 failover reference:** resolved ADR-0042 — operational target measures outage start to Suspect/removal from scheduling (SIM-003: 2,000,000 us); last-successful-PONG-to-Suspect (2,979,222 us) is a separate diagnostic warning.

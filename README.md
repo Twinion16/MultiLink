@@ -4,8 +4,8 @@
 
 MultiLink combines multiple independent internet connections — Wi-Fi, Ethernet, and Android USB tethering — into one logical virtual network interface. Normal Windows applications use the bonded connection without modification.
 
-> **Project status: Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified; M2 protocol core and deterministic simulator implemented and locally verified; two-phone field characterization pending.**
-> A read-only M1 discovery, diagnostics and interface-bound probe CLI exists, and an M2 protocol library (`multilink-proto`: codec, Noise handshake wrapper, replay/reorder, scheduler) plus seeded virtual-clock simulator (`multilink-sim`) are implemented and tested on Windows. **All throughput/behavior results so far are simulated, not internet measurements.** No real UDP client engine, TUN/NAT aggregation server, Wintun adapter or service has been built or verified yet. Nothing in this repository has been verified as a working bonding product.
+> **Project status: Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified; M2 protocol core, deterministic simulator and property tests implemented and locally verified; partial secret zeroization added (our secret types wipe on drop; `snow` internal state does not); M3 first slice (`multilink-engine` portable session engine + real UDP loopback) implemented and locally verified; two-phone field characterization pending.**
+> A read-only M1 discovery, diagnostics and interface-bound probe CLI exists, an M2 protocol library (`multilink-proto`: codec, Noise handshake wrapper, replay/reorder, scheduler) plus seeded virtual-clock simulator (`multilink-sim`) are implemented and tested on Windows, and an M3 portable client/server session engine (`multilink-engine`) now passes real UDP loopback tests. **All throughput/behavior results so far are simulated or local-loopback, not internet measurements.** No Linux TUN/NAT aggregation server, Windows interface-bound transport, Wintun adapter or service has been built or verified yet. Nothing in this repository has been verified as a working bonding product.
 
 ---
 
@@ -83,24 +83,26 @@ Refreshed by M1 read-only verification on **2026-12-22** (full log in [PROJECT_S
 | USB tethering | Not connected; two-phone characterization **pending** |
 | Wintun / MultiLink adapter | None installed or created |
 
-## What is implemented today (M1 + M2)
+## What is implemented today (M1 + M2 + M3 first slice)
 
-**M2 protocol core and deterministic simulator (simulated only):**
+**M2 protocol core, deterministic simulator, and M3 portable engine/real UDP loopback:**
 
 ```powershell
 cargo test --workspace
 cargo test -p multilink-proto --test property
 cargo test -p multilink-core --test config_property
+cargo test -p multilink-engine
 cargo run -q -p multilink-sim -- list
 cargo run -q -p multilink-sim -- run-all
 cargo run -q -p multilink-sim -- run-all --json
 cargo bench -p multilink-proto --bench proto_bench
 ```
 
-- `multilink-proto`: wire codec, Noise `IKpsk2` handshake wrapper via `snow` 0.10.3, 1024-bit replay window, session transport, bounded reorder buffer and WDRR scheduler (79 unit tests + 15 property tests).
+- `multilink-proto`: wire codec, Noise `IKpsk2` handshake wrapper via `snow` 0.10.3, 1024-bit replay window, session transport, bounded reorder buffer and WDRR scheduler (80 unit tests + 15 property tests; partial secret zeroization via `zeroize` 1.9.2 with `snow` internal-state limitation).
 - `multilink-sim`: seeded virtual-clock simulator with delay/loss/bandwidth/reordering/outages and 12 scenarios (18 tests). Default seed `0x4D756C74694C696E` and seeds `1..=12` pass **12/12 scenarios, 92/92 checks**; every report is labeled **simulated** (`simulated=true`, "not an internet measurement").
-- **160 workspace tests pass** (46 M1 + 2 config property + 79 proto unit + 15 proto property + 18 sim); `cargo fmt --all -- --check`, strict `clippy`, `cargo test --workspace`, `scripts/check-licenses.ps1` and simulator `run-all` exit `0`; **94 resolved packages / 90 third-party** are allowlisted and listed in `THIRD_PARTY_NOTICES.md` (M2 baseline commit: 143 tests, 87/83 packages). Property tests use dev-only `proptest` 1.12.0 with fixed seed `0x4D756C74694C696E`, 64 cases, bounded inputs and `failure_persistence = None`; `PROPTEST_CASES`/`PROPTEST_RNG_SEED` override for longer runs. 12 Criterion microbenchmark baselines are recorded in [TEST_STRATEGY.md](TEST_STRATEGY.md) §0.1. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4/§9.4.1 and ADR-0033–0039 in [DECISIONS.md](DECISIONS.md). Hosted GitHub Actions CI (Windows fmt/clippy/test + license script/`cargo-deny`) passes on commit `def2ad7` (run `52515115405`) in the private repository `Twinion16/MultiLink`; `cargo-deny` is still not installed locally.
-- Known caveats: SIM-003 last-PONG-to-Suspect is 2,979,222 us (outage-to-Suspect 2,000,000 us); SIM-006 protocol overhead 39,936 ppm but wire overhead including outer IPv4+UDP 60,937 ppm (>5% pending NFR-003 denominator); SIM-002/SIM-010 throughput ratios slightly >100% due to accounting; SIM-007 reorder hold p95 ~2.12 s. Property tests are bounded/sampled; no fuzz smoke, key zeroization or Linux/WSL2 run yet.
+- `multilink-engine` (M3 first slice): portable client/server session state machines (handshake orchestration, session/path management, `PATH_HELLO`/`PATH_ACK`, heartbeat PING/PONG feedback, scheduler/reorder integration, reconnect, limits/rate-limiting, redundant copies) plus nonblocking real UDP wrappers (`UdpClient`/`UdpServer`) and **real UDP loopback tests** (16 tests: 3 unit + 11 engine + 2 UDP loopback). An independent Noise cipher-suite vector test (`crates/multilink-proto/tests/noise_vector.rs`) checks the published Cacophony `IKpsk2/ChaChaPoly/BLAKE2s` vector. Results are **local loopback only**.
+- **178 workspace tests pass** (46 M1 + 2 config property + 80 proto unit + 15 proto property + 18 sim + 16 engine + 1 Noise vector); `cargo fmt --all -- --check`, strict `clippy`, `cargo test --workspace`, `scripts/check-licenses.ps1` and simulator `run-all` exit `0`; **96 resolved packages / 91 third-party** are allowlisted and listed in `THIRD_PARTY_NOTICES.md` (M2 baseline commit: 143 tests, 87/83 packages). Property tests use dev-only `proptest` 1.12.0 with fixed seed `0x4D756C74694C696E`, 64 cases, bounded inputs and `failure_persistence = None`; `PROPTEST_CASES`/`PROPTEST_RNG_SEED` override for longer runs. 12 Criterion microbenchmark baselines are recorded in [TEST_STRATEGY.md](TEST_STRATEGY.md) §0.1. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4–§9.5 and ADR-0033–0043 in [DECISIONS.md](DECISIONS.md). Hosted GitHub Actions CI (Windows fmt/clippy/test + license script/`cargo-deny`) passes on `main` commit `def2ad7` (run `52515115405`) and on draft PR #1 for `agent/opencode-core` at `52a10ed` (run `52535872854`, 178 tests); `cargo-deny` is still not installed locally. Backend work continues on branch `agent/opencode-core`; UI branch `agent/antigravity-ui` in `MultiLink-UI` has the desktop shell/contract baseline (shared baseline `c4ebfe9`). Environment setup plans (WSL2 Kali toolchain, nightly/cargo-fuzz) are prepared in [docs/APPROVAL_PLANS.md](docs/APPROVAL_PLANS.md) but **not executed** pending approval.
+- Known caveats: SIM-003 last-PONG-to-Suspect is 2,979,222 us (outage-to-Suspect 2,000,000 us); SIM-006 protocol overhead 39,936 ppm but wire overhead including outer IPv4+UDP 60,937 ppm (>5% per ADR-0042 reporting rule); SIM-002/SIM-010 throughput ratios slightly >100% due to accounting; SIM-007 reorder hold p95 ~2.12 s. Property tests are bounded/sampled; no fuzz smoke, full `snow` key-state zeroization, Linux/WSL2 run or TUN/NAT/Wintun integration yet.
 
 **M1 read-only, standard-user commands:**
 
@@ -119,11 +121,11 @@ cargo run -p multilink-cli -- probe --interface WiFi --timeout-ms 3000 --json
 
 ## What is not true yet
 
-- No real UDP transport, client engine with connectivity/NAT traversal, Linux TUN/NAT aggregation server, Windows service or installer has been implemented. M2 only models paths in a simulator.
+- Real UDP transport exists only as nonblocking `std::net::UdpSocket` wrappers tested on `127.0.0.1` loopback with virtual timestamps. No Linux TUN/NAT aggregation server, platform interface-bound sockets, Tokio/async runtime, Windows service or installer has been implemented. M2 simulator and M3 loopback are not internet measurements.
 - No Wintun adapter has been created on this machine; no routes, DNS, firewall or proxy changes have been made.
 - No real internet aggregation, failover or throughput has been measured; no simulation number in these documents is an internet measurement.
 - Two Android phones have not been connected or characterized. The field test plan is pending ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)); simultaneous USB tethering and duplicate-subnet behavior remain unverified.
-- Key material is not zeroized on drop (`zeroize`/`secrecy` not yet dependencies); property tests exist (17 tests, bounded/fixed-seed defaults) but fuzz targets are not implemented; no security audit or independent-implementation interop test has occurred.
+- Secret handling is only **partially** zeroized: our `PrivateKey`/`Psk`/config types wipe on drop via `zeroize`, but `snow 0.10.3` internal handshake/transport state is opaque with no Drop/zeroize API and remains in memory; no mlock/crash-dump protection or DPAPI/Linux secret storage yet. Property tests exist (17 tests, bounded/fixed-seed defaults) and an independent Noise cipher-suite vector test exists, but fuzz targets and full independent MultiLink protocol/wire interop are not implemented; no security audit has occurred.
 
 ## Milestone status
 
@@ -131,8 +133,8 @@ cargo run -p multilink-cli -- probe --interface WiFi --timeout-ms 3000 --json
 2. **G2 (complete 2026-11-24):** read-only network discovery and limited reachability probes recorded.
 3. **M1 implementation (complete and locally verified 2026-12-22):** native Win32 `discover`/`doctor`, interface-bound `probe`, PnP evidence + manual overrides, 46 tests, CI/license tooling and documentation. Changes are committed on `main`.
 4. **M1 open field item (pending):** connect the two Android phones and execute [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md); record the results or explicitly accept the unverified gap at M1 closure. No real USB-tether or simultaneous-path behavior is claimed yet.
-5. **M2 (implementation, deterministic simulation and property tests locally verified 2026-12-26; hosted CI green on `def2ad7` 2026-12-29; not formally closed):** `multilink-proto` and `multilink-sim` (79 proto unit + 15 proto property + 2 config property + 18 sim tests = 160 total; 12/12 scenarios, 92/92 checks simulated for default seed and seeds 1–12; 12 benchmarks; 94 packages / 90 third-party). Remaining M2 gaps: fuzz targets/smoke run, key zeroization, Linux/WSL2 run. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4/§9.4.1/§9.4.2 and §10.5. Repository (private): https://github.com/Twinion16/MultiLink.
-6. **Next:** close or explicitly waive the M2 gaps, then start M3 local Linux server integration (`multilink-server`, real UDP client/server paths, TUN/NAT, local integration harness). Route, DNS, firewall and adapter changes remain blocked until **G3** at M4; VPS/field tests require **G4**. Exact commands and safety rules are in [HANDOVER.md](HANDOVER.md); privileged commands have **not** been executed.
+5. **M2 (implementation, deterministic simulation, property tests and partial secret zeroization locally verified 2026-12-29; hosted CI green on `def2ad7`; not formally closed):** `multilink-proto` and `multilink-sim` (80 proto unit + 15 proto property + 2 config property + 18 sim tests = 161 total; 12/12 scenarios, 92/92 checks simulated for default seed and seeds 1–12; 12 benchmarks; 96 packages / 91 third-party; our secret types wipe on drop, `snow` internal state does not; independent Noise cipher-suite vector passes). Remaining M2 gaps: fuzz targets/smoke run, full key-state zeroization/secret storage, Linux/WSL2 run, full independent MultiLink protocol/wire interop. See [PROJECT_STATE.md](PROJECT_STATE.md) §9.4–§9.4.3 and §10.5. Repository (private): https://github.com/Twinion16/MultiLink; backend branch `agent/opencode-core`.
+6. **M3 (in progress, first slice locally verified 2026-12-29):** `multilink-engine` portable client/server session engine + real UDP loopback transport (16 tests; plus 1 independent Noise vector; total **178 tests**), covering handshake, multi-path registration, encrypted data both directions, heartbeats/feedback, redundant same-seq copies, reconnect, limits and disconnect over real loopback UDP. **Not yet:** Linux TUN/nftables server, WSL2/interface-bound sockets, Windows Wintun/service, Tokio/config/JSON diagnostics, route/DNS/firewall changes (blocked until **G3** at M4), VPS/field tests (**G4**). Environment plans (`docs/APPROVAL_PLANS.md`) await approval. Exact commands/safety rules: [HANDOVER.md](HANDOVER.md).
 
 ## License
 
