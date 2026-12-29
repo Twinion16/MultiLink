@@ -21,9 +21,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 
 | PR | Contents | Status |
 |---|---|---|
-| #1 | Backend engine | Draft; receives BE-1 to BE-6 |
+| #1 | Backend engine | Draft; receives BE-1 to BE-7 |
 | #2 | Desktop UI | Draft; receives PR #3 |
-| #3 | UI polish | Draft; receives UI-1 to UI-4 |
+| #3 | UI polish | Draft; receives UI-1 to UI-5 |
 | #4 | This file | Draft |
 | #5 | BE-1 speed estimate | Draft; merges into #1 |
 | #6 | UI-1 desktop CI | Draft; merges into #3 |
@@ -35,6 +35,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #14 | UI-4 accessibility and permissions | Draft; stacked on #13 |
 | #11 | BE-5 addresses and MTU | Draft; stacked on #9 |
 | #12 | BE-6 UDP and tuning | Draft; stacked on #11 |
+| #15 | BE-7 client recovery | Draft; stacked on #12 |
+| #16 | UI-5 saved theme | Draft; stacked on #14 |
 
 ## Backend bugs
 
@@ -54,12 +56,15 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | B11 | High | One failed socket or vanished client stops all UDP traffic | BE-6 (PR #12) | Fixed, not merged (local test) |
 | B12 | Medium | Datagrams above the read limit are thrown away | BE-6 (PR #12) | Fixed, not merged (local test) |
 | B13 | Medium | Lagging paths lose packets, and waits add up under loss | BE-6 (PR #12) | Fixed, not merged (simulated) |
+| B14 | High | A forged login reply ends the client's login | BE-7 (PR #15) | Fixed, not merged (local test) |
+| B15 | Low | An internal error during a login leaves the client idle | BE-7 (PR #15) | Fixed, not merged (local test) |
+| B16 | Medium | The next timer ignores packets that wait for link capacity | BE-7 (PR #15) | Fixed, not merged (simulated) |
 
 Known limits, not fixed:
 
 - With 5% loss the typical delay is still about 200 ms (simulated).
 - With 20% loss on both links the sender slows down to about 3 of 20 Mbps (simulated).
-- A forged handshake reply can end a connection attempt. The client then tries again.
+- The caller must pass wall-clock time to both engines, because logins compare it (limit 120 s).
 
 ## Desktop bugs
 
@@ -75,12 +80,15 @@ Known limits, not fixed:
 | U8 | Medium | Data cap is applied on every keystroke | UI-3 (PR #13) | In review, not merged |
 | U9 | Medium | Connect is enabled in the wrong states | UI-2 (PR #10) | In review, not merged |
 | U10 | Low | Unsaved or invalid settings are not caught | UI-3 (PR #13) | In review, not merged |
+| U11 | Low | The saved theme is ignored at startup | UI-5 (PR #16) | In review, not merged |
 | CI | High | GitHub checks do not test the desktop app | UI-1 (PR #6) | In review, not merged |
 
 ## Log
 
 ### 2026-12-30
 
+- Full read-through of the combined code before merging. It found B14 to B16 and U11, fixed in PR #15 and PR #16. The reviewer also wrote the fixes, so a second person should still look at them.
+- Trial merge repeated with PR #15 and PR #16: no conflicts. 237 Rust, 66 unit, 53 browser and 2 bundle tests pass, and the simulator passes 92 of 92 checks.
 - BE-2 finished in PR #7 (simulated): refused paths carry no data, lost hellos are repeated, a changed address keeps the session, and downloads are no longer capped at 10 Mbps.
 - BE-3 finished in PR #8 (simulated): paths can be closed and reopened, late messages cannot move a path, and redundant mode keeps sending copies.
 - BE-4 finished in PR #9 (simulated): one session per client key, and one failing session no longer affects others. Every device now needs its own key.
