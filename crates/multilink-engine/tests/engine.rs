@@ -619,12 +619,14 @@ fn malformed_unknown_session_and_rate_limit_are_rejected_safely() {
 fn session_limit_and_unknown_allowlist_fail_closed() {
     let (client_config, mut server_config, keys) = test_configs(1);
     server_config.max_sessions = 1;
+    let second = generate_static_keypair().expect("second client");
+    server_config.responder.allowed_clients.push(second.public);
     let mut harness = Harness::new(client_config, server_config);
     harness.connect();
     assert_eq!(harness.server.session_count(), 1);
 
     // A second client is rejected by the session cap.
-    let initiator2 = InitiatorConfig::new(&keys.client, keys.server.public, keys.psk.clone());
+    let initiator2 = InitiatorConfig::new(&second, keys.server.public, keys.psk.clone());
     let mut client2_config = ClientConfig::new(initiator2, "second-client", vec![test_path(0)]);
     client2_config.heartbeat_interval_us = 100_000;
     let mut client2 = ClientEngine::new(client2_config).expect("client2");

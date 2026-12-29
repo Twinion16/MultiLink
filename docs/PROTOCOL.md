@@ -242,7 +242,7 @@ stateDiagram-v2
 ### 6.1 Path identity
 
 - A path is identified by `path_id` (0–7) within a session.
-- `path_id` 0 is the initial path used for the handshake.
+- The handshake starts on the client's first open path. Retries send the same `HANDSHAKE_INIT` on every open path, so one broken path does not prevent a connection.
 - The client chooses path IDs. The server accepts at most `max_paths` registered paths, whatever their IDs.
 - A path is bound to a server-observed source address `(IP, port)` and a client local interface.
 - A path MAY be re-registered with the same `path_id` after a NAT rebind or interface change. A repeated `path_id` is therefore never an error; status 3 (duplicate) is not used in v1.

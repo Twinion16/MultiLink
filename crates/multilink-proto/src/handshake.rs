@@ -345,6 +345,7 @@ impl fmt::Debug for HandshakeInitiator {
 pub struct HandshakeResponder {
     state: HandshakeState,
     key_id: KeyId,
+    client_key: PublicKey,
     client_payload: InitPayload,
 }
 
@@ -554,11 +555,22 @@ pub fn accept_handshake(
     Ok(HandshakeResponder {
         state,
         key_id: frame_key_id,
+        client_key: allowed,
         client_payload: payload,
     })
 }
 
 impl HandshakeResponder {
+    /// Authenticated static key of the client.
+    pub const fn client_key(&self) -> PublicKey {
+        self.client_key
+    }
+
+    /// Time at which the client created its handshake.
+    pub const fn client_timestamp_us(&self) -> u64 {
+        self.client_payload.timestamp_us
+    }
+
     /// Encode `HANDSHAKE_RESP` and derive both the server's and client's transport state.
     pub fn respond(
         mut self,

@@ -1,12 +1,12 @@
 //! Portable server aggregation engine state machine.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 
 use multilink_proto::handshake::accept_handshake;
 use multilink_proto::{
-    OuterFrame, PathSnapshot, ReorderStats, ResponsePayload, SchedulerStats, TransportStats,
-    decode_outer_frame, encode_outer_frame, random_bytes,
+    OuterFrame, PathSnapshot, PublicKey, ReorderStats, ResponsePayload, SchedulerStats,
+    TransportStats, decode_outer_frame, encode_outer_frame, random_bytes,
 };
 
 use crate::config::ServerConfig;
@@ -15,6 +15,8 @@ use crate::session::{Arrival, CoreEvent, CoreOutput, SessionCore, SessionSetting
 
 const RATE_WINDOW_US: u64 = 1_000_000;
 const MAX_TRACKED_RATE_IPS: usize = 4096;
+/// How long a login may stay without its first packet.
+const UNCONFIRMED_TIMEOUT_US: u64 = 10_000_000;
 
 /// Outbound datagram addressed to a peer endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,15 +36,39 @@ pub struct ServerDelivery {
 /// Server event emitted by engine operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerEvent {
-    SessionEstablished { session_id: u64 },
-    SessionClosed { session_id: u64 },
-    SessionExpired { session_id: u64 },
-    HandshakeRejected { reason: String },
-    RateLimited { source: IpAddr },
+    SessionEstablished {
+        session_id: u64,
+    },
+    SessionClosed {
+        session_id: u64,
+    },
+    SessionExpired {
+        session_id: u64,
+    },
+    /// The same client logged in again and uses a newer session.
+    SessionReplaced {
+        session_id: u64,
+    },
+    /// An internal error ended this session.
+    SessionFailed {
+        session_id: u64,
+        reason: String,
+    },
+    HandshakeRejected {
+        reason: String,
+    },
+    RateLimited {
+        source: IpAddr,
+    },
     SessionLimitReached,
     MalformedDatagram,
-    UnknownSession { session_id: u64 },
-    Core { session_id: u64, event: CoreEvent },
+    UnknownSession {
+        session_id: u64,
+    },
+    Core {
+        session_id: u64,
+        event: CoreEvent,
+    },
 }
 
 /// Output of one server engine operation.
@@ -76,8 +102,19 @@ pub struct ServerMetrics {
     pub unknown_session_drops: u64,
 }
 
+/// Latest accepted login of one client.
+struct Login {
+    timestamp_us: u64,
+    init: Vec<u8>,
+    response: Vec<u8>,
+    session_id: u64,
+}
+
 struct ServerSession {
     core: SessionCore,
+    client_key: PublicKey,
+    /// The client has used this session.
+    confirmed: bool,
     last_activity_us: u64,
 }
 
@@ -135,6 +172,8 @@ impl HandshakeRateLimiter {
 pub struct ServerEngine {
     config: ServerConfig,
     sessions: BTreeMap<u64, ServerSession>,
+    /// One entry per allowlisted client at most.
+    logins: HashMap<PublicKey, Login>,
     rate_limiter: HandshakeRateLimiter,
     malformed_datagrams: u64,
     handshake_accepts: u64,
@@ -151,6 +190,7 @@ impl ServerEngine {
         Ok(Self {
             config,
             sessions: BTreeMap::new(),
+            logins: HashMap::new(),
             rate_limiter: HandshakeRateLimiter::default(),
             malformed_datagrams: 0,
             handshake_accepts: 0,
@@ -189,7 +229,7 @@ impl ServerEngine {
         };
         match frame {
             OuterFrame::HandshakeInit { .. } => {
-                self.handle_handshake(source, &frame, now_us, &mut output)?;
+                self.handle_handshake(source, &frame, datagram, now_us, &mut output)?;
             }
             OuterFrame::HandshakeResp { .. } => {
                 self.handshake_rejections = self.handshake_rejections.saturating_add(1);
@@ -206,12 +246,29 @@ impl ServerEngine {
                         .push(ServerEvent::UnknownSession { session_id });
                     return Ok(output);
                 };
-                let core_output =
+                let result =
                     session
                         .core
-                        .handle_datagram(Arrival::Address(source), datagram, now_us)?;
-                session.last_activity_us = now_us;
+                        .handle_datagram(Arrival::Address(source), datagram, now_us);
+                let core_output = match result {
+                    Ok(core_output) => core_output,
+                    Err(error) => {
+                        self.fail_session(session_id, &error, &mut output);
+                        return Ok(output);
+                    }
+                };
+                let mut first_use = None;
+                if core_output.peer_active {
+                    session.last_activity_us = now_us;
+                    if !session.confirmed {
+                        session.confirmed = true;
+                        first_use = Some(session.client_key);
+                    }
+                }
                 let closed = append_core_output(session_id, core_output, &mut output);
+                if let Some(client_key) = first_use {
+                    self.replace_sessions(client_key, session_id, &mut output);
+                }
                 if closed {
                     self.sessions.remove(&session_id);
                     output
@@ -223,10 +280,45 @@ impl ServerEngine {
         Ok(output)
     }
 
+    fn fail_session(&mut self, session_id: u64, error: &EngineError, output: &mut ServerOutput) {
+        self.sessions.remove(&session_id);
+        output.events.push(ServerEvent::SessionFailed {
+            session_id,
+            reason: error.to_string(),
+        });
+    }
+
+    /// Remove every session of a client except `keep`.
+    fn replace_sessions(&mut self, client_key: PublicKey, keep: u64, output: &mut ServerOutput) {
+        self.sessions.retain(|&session_id, session| {
+            let replaced = session.client_key == client_key && session_id != keep;
+            if replaced {
+                output
+                    .events
+                    .push(ServerEvent::SessionReplaced { session_id });
+            }
+            !replaced
+        });
+    }
+
+    /// Whether a client without a session may still get one.
+    fn has_free_slot(&self, client_key: PublicKey) -> bool {
+        let clients: HashSet<PublicKey> = self.sessions.values().map(|s| s.client_key).collect();
+        clients.contains(&client_key) || clients.len() < self.config.max_sessions
+    }
+
+    fn reject_handshake(&mut self, reason: String, output: &mut ServerOutput) {
+        self.handshake_rejections = self.handshake_rejections.saturating_add(1);
+        output
+            .events
+            .push(ServerEvent::HandshakeRejected { reason });
+    }
+
     fn handle_handshake(
         &mut self,
         source: SocketAddr,
         frame: &OuterFrame,
+        datagram: &[u8],
         now_us: u64,
         output: &mut ServerOutput,
     ) -> Result<(), EngineError> {
@@ -242,9 +334,16 @@ impl ServerEngine {
             });
             return Ok(());
         }
-        if self.sessions.len() >= self.config.max_sessions {
-            self.session_limit_hits = self.session_limit_hits.saturating_add(1);
-            output.events.push(ServerEvent::SessionLimitReached);
+        // The client repeats one INIT until it gets a reply, possibly on
+        // several paths. All copies get the same answer.
+        if let Some(login) = self.logins.values().find(|login| login.init == datagram) {
+            if self.sessions.contains_key(&login.session_id) {
+                output.outbound.push(ServerOutbound {
+                    destination: source,
+                    path_id: None,
+                    datagram: login.response.clone(),
+                });
+            }
             return Ok(());
         }
         let responder = match accept_handshake(&self.config.responder, frame, now_us) {
@@ -257,6 +356,21 @@ impl ServerEngine {
                 return Ok(());
             }
         };
+        let client_key = responder.client_key();
+        let timestamp_us = responder.client_timestamp_us();
+        if self
+            .logins
+            .get(&client_key)
+            .is_some_and(|login| timestamp_us <= login.timestamp_us)
+        {
+            self.reject_handshake("older than the last login".to_owned(), output);
+            return Ok(());
+        }
+        if !self.has_free_slot(client_key) {
+            self.session_limit_hits = self.session_limit_hits.saturating_add(1);
+            output.events.push(ServerEvent::SessionLimitReached);
+            return Ok(());
+        }
         let session_id = self.generate_session_id()?;
         let payload = ResponsePayload {
             session_id,
@@ -277,19 +391,34 @@ impl ServerEngine {
         };
         let settings = SessionSettings::for_server(&self.config);
         let core = SessionCore::new(established, settings, now_us)?;
+        // Keep a session in use until the new one has been used, but only one
+        // login at a time that has not.
+        self.sessions
+            .retain(|_, session| session.confirmed || session.client_key != client_key);
         self.sessions.insert(
             session_id,
             ServerSession {
                 core,
+                client_key,
+                confirmed: false,
                 last_activity_us: now_us,
             },
         );
         self.handshake_accepts = self.handshake_accepts.saturating_add(1);
-        let datagram = encode_outer_frame(&server_hello.frame)?;
+        let response = encode_outer_frame(&server_hello.frame)?;
+        self.logins.insert(
+            client_key,
+            Login {
+                timestamp_us,
+                init: datagram.to_vec(),
+                response: response.clone(),
+                session_id,
+            },
+        );
         output.outbound.push(ServerOutbound {
             destination: source,
             path_id: None,
-            datagram,
+            datagram: response,
         });
         output
             .events
@@ -322,7 +451,6 @@ impl ServerEngine {
             return Err(EngineError::UnknownSession(session_id));
         };
         let core_output = session.core.submit_data(payload, now_us)?;
-        session.last_activity_us = now_us;
         let mut output = ServerOutput::default();
         let closed = append_core_output(session_id, core_output, &mut output);
         if closed {
@@ -344,12 +472,22 @@ impl ServerEngine {
             let Some(session) = self.sessions.get_mut(&session_id) else {
                 continue;
             };
-            let core_output = session.core.tick(now_us)?;
+            let core_output = match session.core.tick(now_us) {
+                Ok(core_output) => core_output,
+                Err(error) => {
+                    self.fail_session(session_id, &error, &mut output);
+                    continue;
+                }
+            };
+            let timeout_us = if session.confirmed {
+                self.config.idle_timeout_us
+            } else {
+                self.config.idle_timeout_us.min(UNCONFIRMED_TIMEOUT_US)
+            };
             let session_closed = append_core_output(session_id, core_output, &mut output);
             if session_closed {
                 closed.push(session_id);
-            } else if now_us.saturating_sub(session.last_activity_us) >= self.config.idle_timeout_us
-            {
+            } else if now_us.saturating_sub(session.last_activity_us) >= timeout_us {
                 expired.push(session_id);
             }
         }
@@ -417,4 +555,48 @@ fn append_core_output(session_id: u64, core_output: CoreOutput, output: &mut Ser
         output.events.push(ServerEvent::Core { session_id, event });
     }
     closed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ClientConfig, ClientEngine, ClientPathConfig};
+    use multilink_proto::{InitiatorConfig, Psk, ResponderConfig, generate_static_keypair};
+
+    #[test]
+    fn error_in_one_session_does_not_stop_the_others() {
+        let server_key = generate_static_keypair().unwrap();
+        let clients: Vec<_> = (0..3).map(|_| generate_static_keypair().unwrap()).collect();
+        let psk = Psk::from_bytes([7; 32]);
+        let allowed = clients.iter().map(|key| key.public).collect();
+        let responder = ResponderConfig::new(&server_key, allowed, psk.clone());
+        let mut server = ServerEngine::new(ServerConfig::new(responder, "server")).unwrap();
+        let now = 1_000_000_000;
+        for (index, key) in clients.iter().enumerate() {
+            let initiator = InitiatorConfig::new(key, server_key.public, psk.clone());
+            let path = ClientPathConfig::new(0, 1_000_000, 10_000);
+            let mut client =
+                ClientEngine::new(ClientConfig::new(initiator, "client", vec![path])).unwrap();
+            let source = SocketAddr::from(([10, 0, 0, 1], 1_000 + index as u16));
+            let init = client.start(now).unwrap().outbound.remove(0).datagram;
+            let reply = server.handle_datagram(source, &init, now).unwrap();
+            let hello = client
+                .handle_datagram(0, &reply.outbound[0].datagram, now)
+                .unwrap()
+                .outbound
+                .remove(0);
+            server
+                .handle_datagram(source, &hello.datagram, now)
+                .unwrap();
+        }
+        let failing = server.session_ids()[0];
+        server.sessions.get_mut(&failing).unwrap().core.fail_tick = true;
+        let output = server.tick(now + 1_000_000).unwrap();
+        assert_eq!(output.outbound.len(), 2, "heartbeats of the others");
+        assert_eq!(server.session_count(), 2);
+        assert!(output.events.iter().any(|event| matches!(
+            event,
+            ServerEvent::SessionFailed { session_id, .. } if *session_id == failing
+        )));
+    }
 }

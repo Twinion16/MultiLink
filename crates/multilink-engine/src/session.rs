@@ -93,6 +93,8 @@ pub(crate) struct CoreOutput {
     pub outbound: Vec<CoreOutbound>,
     pub delivered: Vec<Vec<u8>>,
     pub events: Vec<CoreEvent>,
+    /// The peer sent an authentic packet from an accepted address.
+    pub peer_active: bool,
 }
 
 /// Settings shared by client and server session cores.
@@ -249,6 +251,8 @@ pub(crate) struct SessionCore {
     /// By when at least one path must have been registered.
     setup_deadline_us: u64,
     inflight: VecDeque<InflightEntry>,
+    #[cfg(test)]
+    pub(crate) fail_tick: bool,
 }
 
 impl SessionCore {
@@ -271,6 +275,8 @@ impl SessionCore {
             next_heartbeat_at_us: now_us,
             setup_deadline_us: now_us.saturating_add(setup_time),
             inflight: VecDeque::new(),
+            #[cfg(test)]
+            fail_tick: false,
         })
     }
 
@@ -393,8 +399,17 @@ impl SessionCore {
         self.add_path(config, now_us)
     }
 
-    pub(crate) fn has_registered_path(&self, path_id: u8) -> bool {
-        self.paths.get(&path_id).is_some_and(|rt| rt.registered)
+    /// The registered path most likely to work, preferring healthy ones.
+    pub(crate) fn best_path(&self) -> Option<u8> {
+        let registered = || self.paths.iter().filter(|(_, runtime)| runtime.registered);
+        registered()
+            .find(|(id, _)| {
+                self.scheduler
+                    .health(**id)
+                    .is_some_and(HealthState::is_schedulable)
+            })
+            .or_else(|| registered().next())
+            .map(|(&id, _)| id)
     }
 
     /// Build and encrypt a control message on a path. Used by the client
@@ -514,6 +529,10 @@ impl SessionCore {
     }
 
     pub(crate) fn tick(&mut self, now_us: u64) -> Result<CoreOutput, EngineError> {
+        #[cfg(test)]
+        if self.fail_tick {
+            return Err(EngineError::NotConnected);
+        }
         let mut output = CoreOutput::default();
         self.release_due_inflight(now_us)?;
         self.release_closed_paths(now_us);
@@ -610,6 +629,7 @@ impl SessionCore {
         if !accepted {
             return Ok(output);
         }
+        output.peer_active = true;
         let arrival_path = arrival_path.unwrap_or(path_id);
         if !matches!(body, Body::Data(_) | Body::PathHello(_)) {
             self.paths.entry(arrival_path).or_default().rx_datagrams += 1;

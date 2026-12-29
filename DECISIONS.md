@@ -818,6 +818,24 @@ Status values:
 
 ---
 
+## ADR-0046 — One session per client key
+
+**Status:** Proposed (2026-12-30)
+**Context:** Every `HANDSHAKE_INIT` created a session. One client, or one captured handshake sent again, could fill `max_sessions` and lock out other clients. Any packet carrying a valid session ID kept a session alive, even one that failed authentication. The session ID is sent in clear.
+**Decision:**
+- The server keeps the last accepted login of each allowlisted key: its timestamp, `HANDSHAKE_INIT`, reply and session ID. An identical INIT gets the same reply. An INIT that is not newer than the last login is rejected.
+- A new login replaces the client's old session after the first authentic packet on the new one. Until then the old session keeps working. A login without such a packet is dropped after 10 s.
+- `max_sessions` counts clients. A client that already has a session can always log in again.
+- Only authentic packets from a registered address keep a session alive. Return traffic from the server does not.
+- An internal error ends only the session it occurred in.
+**Consequences:**
+- Two devices cannot share one key: each login ends the other's session. Every device needs its own key.
+- If a client's clock moves back within the 120 s tolerance, its logins are rejected until the clock passes the last login. This takes at most about four minutes.
+- The login record is kept in memory only. After a server restart, a captured INIT less than 120 s old can create a session, which is dropped after 10 s.
+**Alternatives:** Reject a second login (rejected; a client that lost its session would wait up to 120 s), replace at once on INIT (rejected; a replayed handshake after a restart could end a working session).
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -849,6 +867,7 @@ Status values:
 | 2026-12-29 | Independent Noise cipher-suite vector test | Accepted | ADR-0043; cacophony IKpsk2 BLAKE2s vector passes; full MultiLink interop still pending |
 | 2026-12-29 | Path speed estimate separate from delivery rate | Proposed | ADR-0044; amends ADR-0034; simulated evidence only |
 | 2026-12-30 | Validate a new path address before using it | Proposed | ADR-0045; protocol change, not implemented |
+| 2026-12-30 | One session per client key | Proposed | ADR-0046; replayed or repeated logins cannot use up sessions |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |
