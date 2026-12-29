@@ -36,6 +36,11 @@ test.describe("connection safety", () => {
     await expect.poll(() => backend.count("ml_disconnect")).toBe(1);
   });
 
+  test("UT-1 a read-only backend does not offer Disconnect", async ({ page }) => {
+    await openWithFakeBackend(page, { readOnly: true });
+    await expect(button(page, "Disconnect")).toBeDisabled();
+  });
+
   test("UT-2 Retry after a failed connect shows a new plan", async ({ page }) => {
     const backend = await openWithFakeBackend(page, { lifecycle: "disconnected", connectFails: true });
     await confirmPlan(page);

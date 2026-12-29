@@ -6,6 +6,8 @@ export interface FakeBackendOptions {
   lifecycle?: ConnectionLifecycleState;
   evidence?: EvidenceSource;
   connectFails?: boolean;
+  /** The backend reports a session but does not offer tunnel control. */
+  readOnly?: boolean;
   /** Milliseconds each command takes, keyed by command name. */
   delays?: Record<string, number>;
 }
@@ -75,6 +77,11 @@ export async function openWithFakeBackend(page: Page, options: FakeBackendOption
       switch (cmd) {
         case "ml_get_snapshot":
           return early;
+        case "ml_get_capabilities": {
+          const caps = (await base(cmd)) as { features: Record<string, boolean> };
+          if (opts.readOnly) caps.features.tunnel_control = false;
+          return caps;
+        }
         case "ml_plan_connect":
           issuedPlans += 1;
           openPlan = `plan-${issuedPlans}`;

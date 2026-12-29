@@ -230,8 +230,11 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const tunnelControl = Boolean(capabilities?.features.tunnel_control);
   const canConnect =
     !loading && tunnelControl && lifecycle === "disconnected" && !connecting && !sessionPossible;
+  // Lost contact also clears the capabilities, but Disconnect must stay available then.
+  const contactLost = !capabilities || capabilities.evidence_source === "unavailable";
   const canDisconnect =
     (connecting || sessionPossible) &&
+    (tunnelControl || contactLost) &&
     lifecycle !== "disconnecting" &&
     actionPending !== "disconnect";
   const sessionLocked = adapterMode !== "demo" && (connecting || sessionPossible);
