@@ -4,10 +4,12 @@ use crate::apply::tests::fixture;
 struct Temp(std::path::PathBuf);
 impl Temp {
     fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "multilink-journal-{}-{:?}",
+            "multilink-journal-{}-{}",
             std::process::id(),
-            std::thread::current().id()
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&dir).unwrap();
         Self(dir)
@@ -95,6 +97,131 @@ fn failed_recovery_is_retryable_across_restarts() {
     s.system.failures.push(Fault::Undo(3));
     assert_eq!(s.cleanup(), Err(Failure::Rollback));
     assert_eq!(s.apply(&plan), Err(Failure::RecoveryRequired));
+    let recovered = Session::open(s.system, &dir.0).unwrap();
+    assert_eq!(recovered.system.snapshot(), &initial);
+}
+
+#[test]
+fn recovery_cannot_promote_a_value_only_snapshot_to_owned_state() {
+    let (initial, plan) = fixture();
+    let backup = Temp::new();
+    let target = Temp::new();
+    let mut s = Session::open(FakeSystem::new(initial), &backup.0).unwrap();
+    s.apply(&plan).unwrap();
+    let values_only = FakeSystem::new(s.system.snapshot().clone());
+    assert!(matches!(
+        Session::repair_from_backup(values_only, &backup.0, &target.0),
+        Err(Failure::MissingIntent)
+    ));
+    assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0);
+}
+
+#[test]
+fn operator_recovery_uses_checked_backup_and_preserves_original_evidence() {
+    let (initial, plan) = fixture();
+    let dir = Temp::new();
+    let copy = Temp::new();
+    let target = Temp::new();
+    let mut s = Session::open(FakeSystem::new(initial.clone()), &dir.0).unwrap();
+    s.apply(&plan).unwrap();
+    for item in std::fs::read_dir(&dir.0).unwrap() {
+        let file = item.unwrap();
+        std::fs::copy(file.path(), copy.0.join(file.file_name())).unwrap();
+    }
+    let corrupt = dir.0.join("00000000000000000007.json");
+    std::fs::write(&corrupt, b"torn record").unwrap();
+    let dns = Key::Dns(101);
+    s.system
+        .user_set(dns, Some(Value::Servers(vec![[192, 0, 2, 96].into()])));
+    assert!(Session::open(s.system.clone(), &dir.0).is_err());
+    assert!(Session::repair_from_backup(s.system.clone(), &dir.0, &target.0).is_err());
+    assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0);
+    let mut expected = initial;
+    expected.insert(dns, s.system.state[&dns].clone());
+    let recovered = Session::repair_from_backup(s.system, &copy.0, &target.0).unwrap();
+    assert_eq!(recovered.system.snapshot(), &expected);
+    assert_eq!(std::fs::read(&corrupt).unwrap(), b"torn record");
+    assert_eq!(
+        std::fs::read_dir(&copy.0).unwrap().count(),
+        plan.steps().len()
+    );
+    assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0);
+}
+
+#[test]
+fn unrelated_backup_or_nonempty_destination_is_rejected() {
+    let (initial, plan) = fixture();
+    let dir = Temp::new();
+    let backup = Temp::new();
+    let target = Temp::new();
+    let mut live = Session::open(FakeSystem::new(initial.clone()), &dir.0).unwrap();
+    live.apply(&plan).unwrap();
+    let mut other = initial;
+    other.insert(Key::Mtu(101), Value::Mtu(1600));
+    let mut wrong = Session::open(FakeSystem::new(other.clone()), &backup.0).unwrap();
+    wrong
+        .apply(&Plan::connect(&crate::plan::tests::config(), &other).unwrap())
+        .unwrap();
+    assert!(Session::repair_from_backup(live.system.clone(), &backup.0, &target.0).is_err());
+    assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0);
+    std::fs::write(target.0.join("unrelated"), b"keep").unwrap();
+    assert!(Session::repair_from_backup(live.system, &dir.0, &target.0).is_err());
+    assert_eq!(std::fs::read(target.0.join("unrelated")).unwrap(), b"keep");
+}
+
+#[test]
+fn absent_predecessor_of_owned_mtu_blocks_startup() {
+    let (initial, plan) = fixture();
+    let dir = Temp::new();
+    let mut s = Session::open(FakeSystem::new(initial), &dir.0).unwrap();
+    s.apply(&plan).unwrap();
+    let delta = Plan::change_mtu(101, s.system.snapshot(), 1190).unwrap();
+    s.apply(&delta).unwrap();
+    std::fs::remove_file(dir.0.join("00000000000000000002.json")).unwrap();
+    assert!(matches!(
+        Session::open(s.system, &dir.0),
+        Err(Failure::MissingIntent)
+    ));
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 8);
+}
+
+#[test]
+fn missing_user_replaced_intent_does_not_establish_ownership() {
+    let (initial, plan) = fixture();
+    let dir = Temp::new();
+    let mut s = Session::open(FakeSystem::new(initial), &dir.0).unwrap();
+    s.apply(&plan).unwrap();
+    let user = &plan.steps()[2];
+    s.system.user_set(user.key, user.after.clone());
+    std::fs::remove_file(dir.0.join("00000000000000000003.json")).unwrap();
+    let recovered = Session::open(s.system, &dir.0).unwrap();
+    assert_eq!(recovered.system.state.get(&user.key), user.after.as_ref());
+}
+
+#[test]
+fn missing_intents_prevent_any_replay_even_for_an_empty_directory() {
+    let (initial, plan) = fixture();
+    let dir = Temp::new();
+    let mut s = Session::open(FakeSystem::new(initial), &dir.0).unwrap();
+    s.apply(&plan).unwrap();
+    let os = s.system;
+    for id in [7, 3, 6, 8, 2, 1, 4, 5] {
+        std::fs::remove_file(dir.0.join(format!("{id:020}.json"))).unwrap();
+        let before = std::fs::read_dir(&dir.0).unwrap().count();
+        assert!(Session::open(os.clone(), &dir.0).is_err());
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), before);
+    }
+}
+
+#[test]
+fn capture_failure_keeps_durable_dependencies_for_retry() {
+    let (initial, plan) = fixture();
+    let dir = Temp::new();
+    let mut s = Session::open(FakeSystem::new(initial.clone()), &dir.0).unwrap();
+    s.apply(&plan).unwrap();
+    s.system.failures.push(Fault::Undo(7));
+    assert_eq!(s.cleanup(), Err(Failure::Rollback));
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 7);
     let recovered = Session::open(s.system, &dir.0).unwrap();
     assert_eq!(recovered.system.snapshot(), &initial);
 }

@@ -61,8 +61,10 @@ pub trait PacketDevice: Send {
     /// (None for indefinite), or sticky shutdown. Shutdown wins, including
     /// immediately after shutdown(). An expired deadline needs no sleep.
     /// Unread packets remain ready even after a partial drain. Poll both
-    /// directions fairly on Activity: readiness can be stale. Include any
-    /// send retry timer in the deadline because ring space has no event.
+    /// directions fairly on Activity because readiness can be stale.
+    /// Check timers after every Activity wake, even if input stays ready.
+    /// A busy device or socket can otherwise starve an expired timer.
+    /// Include the send retry timer because ring space has no event.
     /// Supply nonblocking sockets with exclusive notification use during
     /// this call. Every wait error is fatal.
     fn wait(&mut self, sockets: &[&UdpSocket], deadline: Option<Instant>)

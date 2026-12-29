@@ -101,3 +101,69 @@ fn stale_plans_do_not_overwrite_new_dns() {
     assert!(session.apply(&plan).is_err());
     assert_eq!(session.system().snapshot(), &expected);
 }
+
+#[test]
+fn failed_capture_undo_holds_dependencies_until_ordered_retry() {
+    for failed in [6, 7] {
+        let (initial, plan) = fixture();
+        let mut s = Session::new(FakeSystem::new(initial.clone()));
+        s.apply(&plan).unwrap();
+        s.system.failures.push(Fault::Undo(failed));
+        assert_eq!(s.cleanup(), Err(Failure::Rollback));
+        let mut protected = s.system.snapshot().clone();
+        for step in &plan.steps()[..6] {
+            assert_eq!(
+                protected.get(&step.key),
+                step.after.as_ref(),
+                "{:?}",
+                step.key
+            );
+        }
+        assert_eq!(s.pending(), 7);
+        assert_eq!(
+            protected.remove(&plan.steps()[failed].key),
+            Some(Value::Metric(1))
+        );
+        assert!(!protected.contains_key(&plan.steps()[13 - failed].key));
+        let start = s.system.writes.len();
+        s.cleanup().unwrap();
+        let mut expected = vec![plan.steps()[failed].undo()];
+        expected.extend(plan.steps()[..6].iter().rev().map(Change::undo));
+        assert_eq!(s.system.writes[start..], expected);
+        assert_eq!(s.system.snapshot(), &initial);
+    }
+}
+
+#[test]
+fn endpoint_updates_stay_bypassed_during_capture_failure() {
+    let (initial, plan) = fixture();
+    let mut s = Session::new(FakeSystem::new(initial.clone()));
+    s.apply(&plan).unwrap();
+    let mut cfg = config();
+    cfg.server = [203, 0, 113, 77].into();
+    let delta = Plan::replace_server(&cfg, s.system.snapshot(), &plan).unwrap();
+    s.apply(&delta).unwrap();
+    s.system.failures.push(Fault::Undo(6));
+    assert_eq!(s.cleanup(), Err(Failure::Rollback));
+    for change in delta.steps() {
+        assert_eq!(s.system.state.get(&change.key), change.after.as_ref());
+    }
+    s.cleanup().unwrap();
+    assert_eq!(s.system.snapshot(), &initial);
+}
+
+#[test]
+fn identical_user_capture_is_never_removed_or_left_without_dependencies() {
+    let (initial, plan) = fixture();
+    let mut s = Session::new(FakeSystem::new(initial.clone()));
+    s.apply(&plan).unwrap();
+    let route = &plan.steps()[7];
+    s.system.user_set(route.key, route.after.clone());
+    assert_eq!(s.cleanup(), Err(Failure::Rollback));
+    assert_eq!(s.system.state.get(&route.key), route.after.as_ref());
+    assert_eq!(s.pending(), 7);
+    assert_eq!(s.cleanup(), Err(Failure::Rollback));
+    s.system.user_set(route.key, None);
+    s.cleanup().unwrap();
+    assert_eq!(s.system.snapshot(), &initial);
+}

@@ -77,3 +77,35 @@ fn simulated_session_event_after_probe_wakes_native_wait() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn offline_cache_gaps_and_all_nonzero_trust_results_block_loading() {
+    use super::TrustCheck::*;
+    let decide = |status, revocation, close| check_trust(status, || revocation, || close);
+    assert!(decide(0, Current, 0).is_ok());
+    for verdict in [Unavailable, Revoked] {
+        let err = decide(0, verdict, 0).unwrap_err();
+        assert_eq!(err.kind(), PermissionDenied);
+        assert!(err.to_string().contains("revocation"));
+    }
+    for status in [1, -1, 0x80092013u32 as i32, 0x800B010Eu32 as i32] {
+        assert!(check_trust(status, || panic!("no signer on failed trust"), || 0).is_err());
+    }
+    assert!(decide(0, Current, 1).is_err());
+}
+
+#[test]
+fn missing_cache_still_closes_the_verification_state() {
+    let closed = Cell::new(false);
+    let e = check_trust(
+        0,
+        || TrustCheck::Unavailable,
+        || {
+            closed.set(true);
+            0
+        },
+    )
+    .unwrap_err();
+    assert!(closed.get());
+    assert!(e.to_string().contains("cache"));
+}

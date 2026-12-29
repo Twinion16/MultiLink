@@ -142,3 +142,32 @@ fn preview_prints_forward_and_inverse_in_execution_order() {
             .is_err()
     );
 }
+
+#[test]
+fn competing_half_defaults_conflict_regardless_of_interface_or_metric() {
+    let cfg = config();
+    for first in [0, 128] {
+        for (id, gw) in [
+            (999, Ip::UNSPECIFIED),
+            (cfg.adapter, Ip::new(192, 0, 2, 77)),
+        ] {
+            let mut snapshot = Snapshot::new();
+            let foreign = Key::Route(id, Ip::new(first, 0, 0, 0), 1, gw);
+            snapshot.insert(foreign, Value::Metric(9999));
+            assert_eq!(
+                Plan::connect(&cfg, &snapshot).unwrap_err(),
+                PlanError::CompetingCapture(foreign)
+            );
+        }
+    }
+    let mut snapshot = Snapshot::new();
+    snapshot.insert(
+        Key::Route(999, Ip::UNSPECIFIED, 0, Ip::UNSPECIFIED),
+        Value::Metric(1),
+    );
+    snapshot.insert(
+        Key::Route(999, cfg.server, 32, Ip::UNSPECIFIED),
+        Value::Metric(1),
+    );
+    assert!(Plan::connect(&cfg, &snapshot).is_ok());
+}

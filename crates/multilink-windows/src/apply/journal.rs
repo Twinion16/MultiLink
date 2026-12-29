@@ -1,6 +1,10 @@
-//! One immutable, synced intent per write. The directory must be private,
+//! One immutable intent per simulated write. The directory must be private,
 //! local, and exclusively held by the caller. Contains configuration data.
 //! The checksum detects corruption, not a malicious privileged writer.
+//! File contents are synced before publication. Unix also syncs the directory.
+//! Windows has no directory sync here. Process restart is tested. Power loss
+//! may lose a published filename or resurrect a retired one. Startup checks
+//! independent simulated ownership evidence before processing any entry.
 use super::{Entry, Failure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,6 +16,20 @@ use std::{
 pub(super) struct Journal(PathBuf);
 
 impl Journal {
+    pub fn empty(dir: &Path) -> Result<Self, Failure> {
+        if !fs::symlink_metadata(dir)
+            .map_err(|_| Failure::Journal)?
+            .is_dir()
+            || fs::read_dir(dir)
+                .map_err(|_| Failure::Journal)?
+                .next()
+                .is_some()
+        {
+            return Err(Failure::Journal);
+        }
+        Ok(Self(dir.to_owned()))
+    }
+
     pub fn load(dir: &Path) -> Result<(Self, Vec<Entry>), Failure> {
         let journal = Self(dir.to_owned());
         let mut entries = Vec::new();
@@ -78,15 +96,15 @@ impl Journal {
         // Publish atomically without overwriting an existing intent.
         fs::hard_link(&staging, &path).map_err(|_| Failure::Journal)?;
         remove_if_present(&staging)?;
-        self.flush()
+        self.sync_directory_if_supported()
     }
 
     pub fn retire(&self, owner: u64) -> Result<(), Failure> {
         remove_if_present(&self.path(owner))?;
-        self.flush()
+        self.sync_directory_if_supported()
     }
 
-    fn flush(&self) -> Result<(), Failure> {
+    fn sync_directory_if_supported(&self) -> Result<(), Failure> {
         #[cfg(unix)]
         File::open(&self.0)
             .and_then(|dir| dir.sync_all())
@@ -102,7 +120,7 @@ fn remove_if_present(path: &Path) -> Result<(), Failure> {
     }
 }
 
-fn checksum(entry: &Entry) -> Result<[u8; 32], Failure> {
+pub(super) fn checksum(entry: &Entry) -> Result<[u8; 32], Failure> {
     let bytes = serde_json::to_vec(entry).map_err(|_| Failure::Journal)?;
     Ok(Sha256::digest(bytes).into())
 }

@@ -53,6 +53,12 @@ pub enum Key {
     BlockIpv6(Interface),
 }
 
+impl Key {
+    pub(crate) fn is_capture(self) -> bool {
+        matches!(self, Self::Route(_, _, 1, _))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Value {
     Prefix(u8),
@@ -88,6 +94,9 @@ impl Change {
 pub enum PlanError {
     InvalidConfig,
     MissingConsent,
+    /// A half-default can outrank either half of our capture. Include
+    /// the exact row so the local caller can identify the conflict.
+    CompetingCapture(Key),
     Conflict(Key),
 }
 
@@ -138,10 +147,15 @@ impl Plan {
         &self.0
     }
 
+    /// Supply all interfaces' IPv4 routes, including other VPNs. No /1
+    /// can be adopted during initial connection without prior ownership.
     /// Snapshot must cover all affected resources. Existing equal entries
     /// require no mutation and never become owned by this plan.
     pub fn connect(cfg: &Config, initial: &Snapshot) -> Result<Self, PlanError> {
         cfg.validate()?;
+        if let Some(&key) = initial.keys().find(|key| key.is_capture()) {
+            return Err(PlanError::CompetingCapture(key));
+        }
         let mut plan = Self::default();
         let id = cfg.adapter;
         plan.add(

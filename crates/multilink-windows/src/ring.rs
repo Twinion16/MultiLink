@@ -50,3 +50,34 @@ pub(super) fn verify_image(
     }
     trust()
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum TrustCheck {
+    Current,
+    Unavailable,
+    Revoked,
+}
+
+/// Keep the decision independent of Win32 so tests can exercise missing
+/// evidence without executing a trust provider or loading a DLL.
+pub(super) fn check_trust(
+    signature: i32,
+    cached: impl FnOnce() -> TrustCheck,
+    close: impl FnOnce() -> i32,
+) -> io::Result<()> {
+    let verdict = if signature == 0 { Some(cached()) } else { None };
+    let closed = close();
+    let reason = match verdict {
+        Some(TrustCheck::Current) if closed == 0 => return Ok(()),
+        Some(TrustCheck::Current) => "Wintun trust cleanup failed",
+        Some(TrustCheck::Unavailable) => "Wintun revocation evidence missing or expired in cache",
+        Some(TrustCheck::Revoked) => "Wintun certificate revocation confirmed",
+        None => {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                format!("Wintun Authenticode or revocation check failed ({signature:#010x})"),
+            ));
+        }
+    };
+    Err(io::Error::new(ErrorKind::PermissionDenied, reason))
+}

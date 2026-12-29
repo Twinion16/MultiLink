@@ -1,5 +1,10 @@
 # G3 owner review for the Windows packet layer
 
+**Blocked.** The manual adapter harness and native network executor do
+not exist yet. These are future experiments. They require separate review
+of the actual harness, executor, checkpoint, and owner-approved commands.
+Compilation and synthetic trust decisions are the only current DLL evidence.
+
 **Pending explicit approval.** Use a spare Windows 11 x64 VM with a local
 console, a clean powered-off checkpoint and two isolated virtual switches.
 Detach production NICs. Expect a possible driver install, temporary loss of
@@ -22,6 +27,43 @@ Only the last command compiles the optional wrapper. The build has no
 installer or runtime entrypoint. On Linux use
 `cargo +stable test --locked -p multilink-windows` from the workspace root
 with a current Linux toolchain. The test sockets use loopback.
+
+## Cache-only trust matrix for a future approved harness
+
+Run this before permitting any adapter call. Start from a clean offline VM
+checkpoint with isolated switches and a local console. Use the fixed path
+and approved image from the staging plan below. Hold the network disconnected
+for every verification. Do not clear the host's certificate cache, disable
+revocation, install a test root or allow a network fallback. A clean VM can
+already have cached material, so establish cache state independently for
+the exact execution identity and Windows build. Keep results local.
+
+The harness must expose a verification-only entry with a recording loader
+and counters for module loads, adapter calls and network writes. Record the
+WinVerifyTrust result, close result, signer type, failing chain index,
+revocation result and cache condition. State close must run on failure too.
+The expected load, adapter and network write counts in this matrix are zero.
+
+| Checkpoint | Required result |
+| --- | --- |
+| Clean OS without a trusted root or available intermediate | Deny. Record the actual chain or trust error. |
+| Trusted chain with no cached revocation evidence, online-capable but isolated | Deny, including if Authenticode succeeds on its own. |
+| Offline with missing, expired or partial evidence for either the code signer or timestamp authority | Deny. Record any offline, unknown or unsupported revocation status. |
+| Offline with a revoked certificate in either chain | Deny. Verify with synthetic provider evidence if an approved revoked fixture is unavailable. |
+| Offline with a valid timestamp, trusted root, complete cached current evidence and the pinned file | Only a successful signature, affirmative cache checks for every non-root certificate, and successful state close can pass the trust gate. |
+
+From the clean checkpoint repeat on each supported VM build. The actual
+Windows error can vary with the chain, local policy, timestamp and cache.
+Record it rather than assuming a specific HRESULT. Explicitly check that
+the cache did not fetch data and the driver inventory matches baseline.
+If the timestamp chain is missing, an expired signer lacks adequate
+evidence, or the trust provider cannot supply details, stop before load.
+Record the compatibility failure for the owners. Never retry with weaker
+flags. Revert the VM to its clean checkpoint after each case.
+
+See Microsoft's [WinVerifyTrust](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/nf-wintrust-winverifytrust),
+[trust flags](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data)
+and [CertVerifyRevocation](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certverifyrevocation).
 
 ## Proposed adapter-only experiment after separate approval
 

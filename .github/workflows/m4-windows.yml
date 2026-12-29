@@ -1,0 +1,37 @@
+name: M4 packet layer
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  m4-linux:
+    name: M4 portable device and recovery tests on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+      - run: cargo test --locked -p multilink-windows
+
+  m4-wintun-compile:
+    name: M4 Wintun x64 build and Clippy only
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy
+      # Compile the library only. No execution, adapter, or staged binaries.
+      - run: cargo build --locked -p multilink-windows --lib --features wintun
+      - run: cargo clippy --locked -p multilink-windows --lib --features wintun -- -D warnings

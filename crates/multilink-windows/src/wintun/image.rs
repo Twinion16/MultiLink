@@ -1,6 +1,6 @@
 //! Wintun 0.14.1 amd64. Pinned from PROJECT_STATE.md's M0 evidence.
 //! No PATH search, binary downloads, dev overrides or unsigned fallback.
-use crate::ring::verify_image;
+use crate::ring::{TrustCheck, check_trust, verify_image};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Seek},
@@ -112,13 +112,117 @@ fn trust(file: &File, path: &[u16]) -> io::Result<()> {
         )
     };
     let status = call(&mut data, &mut action);
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    let close = call(&mut data, &mut action);
-    if status != 0 || close != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Wintun signature verification failed",
-        ));
+    let state = data.hWVTStateData;
+    // SAFETY: check_trust queries only on success and before closing state.
+    check_trust(
+        status,
+        || unsafe { cached_revocation(state) },
+        || {
+            data.dwStateAction = WTD_STATEACTION_CLOSE;
+            call(&mut data, &mut action)
+        },
+    )
+}
+
+/// Requires live state from a successful WinVerifyTrust call, before CLOSE.
+/// The pinned image must supply a signing chain and a timestamp chain.
+unsafe fn cached_revocation(state: windows_sys::Win32::Foundation::HANDLE) -> TrustCheck {
+    if state.is_null() {
+        return TrustCheck::Unavailable;
     }
-    Ok(())
+    // SAFETY: provider data and signer pointers belong to this live trust
+    // state. Check all nullable results and never free the borrowed chains.
+    let provider = unsafe { WTHelperProvDataFromStateData(state) };
+    if provider.is_null() {
+        return TrustCheck::Unavailable;
+    }
+    // SAFETY: first primary signer in this provider, checked before use.
+    let primary = unsafe { WTHelperGetProvSignerFromChain(provider, 0, 0, 0) };
+    // SAFETY: as above, require a timestamp and its evidence as well.
+    let Some(signer) = (unsafe { primary.as_ref() }) else {
+        return TrustCheck::Unavailable;
+    };
+    if signer.csCounterSigners == 0 {
+        return TrustCheck::Unavailable;
+    }
+    // SAFETY: the primary and all countersigners live until state close.
+    let result = unsafe { check_chain(primary) };
+    if !matches!(result, TrustCheck::Current) {
+        return result;
+    }
+    for i in 0..signer.csCounterSigners {
+        // SAFETY: checked provider and bounded countersigner index.
+        let result = unsafe { check_chain(WTHelperGetProvSignerFromChain(provider, 0, 1, i)) };
+        if !matches!(result, TrustCheck::Current) {
+            return result;
+        }
+    }
+    TrustCheck::Current
+}
+
+/// Requires an optional signer borrowed from the open verification state.
+unsafe fn check_chain(signer: *mut CRYPT_PROVIDER_SGNR) -> TrustCheck {
+    use windows_sys::Win32::{
+        Foundation::CRYPT_E_REVOKED,
+        Security::Cryptography::{
+            CERT_CONTEXT_REVOCATION_TYPE, CERT_REVOCATION_PARA, CERT_REVOCATION_STATUS,
+            CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION, CertVerifyRevocation, X509_ASN_ENCODING,
+        },
+    };
+    // SAFETY: provider owns the input pointer through CLOSE. Missing provider
+    // details are insufficient evidence even if Authenticode returned zero.
+    let Some(chain) = (unsafe { signer.as_ref() }) else {
+        return TrustCheck::Unavailable;
+    };
+    if chain.csCertChain < 2 {
+        return TrustCheck::Unavailable;
+    }
+    for i in 0..chain.csCertChain - 1 {
+        // SAFETY: the provider lends a leaf-first chain. Both indices are
+        // below csCertChain. No pointer survives the open trust state.
+        let (Some(subject), Some(issuer)) = (unsafe {
+            (
+                WTHelperGetProvCertFromChain(signer, i).as_ref(),
+                WTHelperGetProvCertFromChain(signer, i + 1).as_ref(),
+            )
+        }) else {
+            return TrustCheck::Unavailable;
+        };
+        if subject.pCert.is_null()
+            || issuer.pCert.is_null()
+            || (i + 2 == chain.csCertChain && issuer.fTrustedRoot == 0)
+        {
+            return TrustCheck::Unavailable;
+        }
+        let context = subject.pCert.cast::<std::ffi::c_void>();
+        let params = CERT_REVOCATION_PARA {
+            cbSize: size_of::<CERT_REVOCATION_PARA>() as u32,
+            pIssuerCert: issuer.pCert,
+            ..Default::default()
+        };
+        let mut status = CERT_REVOCATION_STATUS {
+            cbSize: size_of::<CERT_REVOCATION_STATUS>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: one borrowed certificate, its immediate issuer and a
+        // writable status buffer. Null time requests a current-time check.
+        let ok = unsafe {
+            CertVerifyRevocation(
+                X509_ASN_ENCODING,
+                CERT_CONTEXT_REVOCATION_TYPE,
+                1,
+                &context,
+                CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION,
+                &params,
+                &mut status,
+            )
+        };
+        if status.dwError as i32 == CRYPT_E_REVOKED {
+            return TrustCheck::Revoked;
+        }
+        if ok == 0 || status.dwError != 0 {
+            return TrustCheck::Unavailable;
+        }
+    }
+    TrustCheck::Current
 }
