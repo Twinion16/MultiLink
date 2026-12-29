@@ -26,13 +26,14 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #3 | UI polish | Draft; receives UI-1 to UI-4 |
 | #4 | This file | Draft |
 | #5 | BE-1 speed estimate | Draft; merges into #1 |
+| #6 | BE-2 path setup | Draft; stacked on #5 |
 
 ## Backend bugs
 
 | ID | Severity | Problem | Fixed in | Status |
 |---|---|---|---|---|
 | B1 | Critical | After a link fails, the other link stays at its old speed | BE-1 (PR #5) | Fixed, not merged (simulated) |
-| B2 | High | Client keeps sending on a path the server refused | BE-2 | Open |
+| B2 | High | Client keeps sending on a path the server refused | BE-2 (PR #6) | Fixed, not merged (simulated) |
 | B3 | High | PATH_CLOSE does not close the path | BE-3 | Open |
 | B4 | High | A late PATH_HELLO moves a path back to an old address | BE-3 | Open |
 | B4b | High | A relayed PATH_HELLO can redirect a path | Needs a protocol decision before any public server | Open |
@@ -59,9 +60,13 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 
 ## Log
 
+### 2026-12-30
+
+- BE-2 finished in PR #6 (simulated): refused paths carry no data, lost hellos are repeated, a changed address keeps the session, and downloads are no longer capped at 10 Mbps.
+- Next: BE-3 (path lifecycle) and UI-1 (desktop checks in CI).
+
 ### 2026-12-29
 
 - Independent review of PR #1 and PR #2 finished. All reported UI test results were reproduced.
 - Fix plan agreed: small PRs on top of PR #1 and PR #3.
 - BE-1 finished in PR #5 (simulated): the surviving link now carries at least 1.9 of 2 Mbps, up from 0.79. Known cost: about 6% less throughput in the 5% random loss scenario.
-- Next: BE-2 (path setup) and UI-1 (desktop checks in CI).
