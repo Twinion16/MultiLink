@@ -28,16 +28,20 @@ const AMD64: [u8; 32] = [
     0x03, 0xDE, 0x8C, 0x11, 0x84, 0x81, 0xF6, 0x83, 0x64, 0x3C, 0xAC, 0xC3, 0x22, 0x0D, 0xAF, 0xCE,
 ];
 
-/// Load the pinned image. It is never unloaded: after closing an adapter,
-/// Wintun still runs a cleanup routine on a system thread, and unloading its
-/// code then would crash the process. Loading it again is harmless.
-///
-/// `warn` receives a message that must be logged before the image runs.
-/// Caller guarantees installer-managed ACLs on every path component.
-pub(super) fn load(warn: &mut dyn FnMut(&str)) -> io::Result<HMODULE> {
+/// The pinned image, locked against changes until it is loaded.
+pub(super) struct Verified {
+    path: Vec<u16>,
+    _file: File,
+    _dirs: Vec<File>,
+}
+
+/// Check the installed image. A returned message must be logged before the
+/// image runs. Caller guarantees installer-managed ACLs on every path
+/// component.
+pub(super) fn verify() -> io::Result<(Verified, Option<&'static str>)> {
     let dir = program_files()?.join("MultiLink");
     // Hold every folder below the drive root until the image is loaded.
-    let _dirs = dir
+    let dirs = dir
         .ancestors()
         .filter(|path| path.parent().is_some())
         .map(|path| locked(path, true))
@@ -51,16 +55,28 @@ pub(super) fn load(warn: &mut dyn FnMut(&str)) -> io::Result<HMODULE> {
             Err(_) => Pass::run(-1, || TrustCheck::Invalid, || 0),
         })
     })?;
-    if let Some(warning) = warning {
-        warn(warning);
+    let verified = Verified {
+        path,
+        _file: file,
+        _dirs: dirs,
+    };
+    Ok((verified, warning))
+}
+
+impl Verified {
+    /// Load the image. It is never unloaded: after closing an adapter,
+    /// Wintun still runs a cleanup routine on a system thread, and unloading
+    /// its code then would crash the process. Loading it again is harmless.
+    pub(super) fn load(self) -> io::Result<HMODULE> {
+        // SAFETY: absolute UTF-16 path remains live. Deny write/delete on
+        // the image until load completes. Resolve dependencies in System32.
+        let module =
+            unsafe { LoadLibraryExW(self.path.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if module.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(module)
     }
-    // SAFETY: absolute UTF-16 path remains live. Deny write/delete on
-    // the image until load completes. Resolve dependencies in System32.
-    let module = unsafe { LoadLibraryExW(path.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    if module.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(module)
 }
 
 fn locked(path: &Path, directory: bool) -> io::Result<File> {

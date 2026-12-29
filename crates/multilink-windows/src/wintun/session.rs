@@ -2,7 +2,7 @@
 //! ABI: https://git.zx2c4.com/wintun/plain/api/wintun.h?h=0.14.1
 use super::image;
 use crate::{
-    guard::{Surroundings, confirm_removed},
+    guard::{Surroundings, confirm_removed, create_in_order},
     system,
 };
 use std::{
@@ -59,8 +59,8 @@ struct Api {
 }
 
 impl Api {
-    fn load(warn: &mut dyn FnMut(&str)) -> io::Result<Self> {
-        let module = image::load(warn)?;
+    fn load(image: image::Verified) -> io::Result<Self> {
+        let module = image.load()?;
         macro_rules! export {
             ($name:literal, $ty:ty) => {{
                 // SAFETY: pinned module, static NUL-terminated ASCII name.
@@ -112,8 +112,7 @@ pub(super) struct Adapter {
 unsafe impl Send for Adapter {}
 
 impl Adapter {
-    /// Another program can still add an adapter between the check and the
-    /// creation. Windows offers no way to rule that out.
+    /// See [`create_in_order`] for the small gap that remains.
     pub(super) fn create(
         guid: u128,
         known_driver: Option<&str>,
@@ -122,24 +121,29 @@ impl Adapter {
         if guid == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        // Before loading: the DLL already removes old-style adapters then.
-        Surroundings::read()?.check(guid, known_driver)?;
-        let api = Box::new(Api::load(warn)?);
-        let id = GUID::from_u128(guid);
-        // SAFETY: static terminated strings and a valid GUID for the
-        // duration of the synchronous call. Only newly created adapters.
-        let raw = unsafe {
-            (api.create)(
-                windows_sys::core::w!("MultiLink"),
-                windows_sys::core::w!("MultiLink"),
-                &id,
-            )
-        };
-        Ok(Self {
-            api,
-            handle: NonNull::new(raw).ok_or_else(io::Error::last_os_error)?,
-            guid,
-        })
+        create_in_order(
+            || Surroundings::read()?.check(guid, known_driver),
+            image::verify,
+            warn,
+            |image| Api::load(image).map(Box::new),
+            |api| {
+                let id = GUID::from_u128(guid);
+                // SAFETY: static terminated strings and a valid GUID for the
+                // duration of the synchronous call. Only new adapters.
+                let raw = unsafe {
+                    (api.create)(
+                        windows_sys::core::w!("MultiLink"),
+                        windows_sys::core::w!("MultiLink"),
+                        &id,
+                    )
+                };
+                Ok(Self {
+                    api,
+                    handle: NonNull::new(raw).ok_or_else(io::Error::last_os_error)?,
+                    guid,
+                })
+            },
+        )
     }
 
     /// Close the adapter and check that Windows removed it.

@@ -52,6 +52,33 @@ impl Surroundings {
     }
 }
 
+/// Create an adapter in the only allowed order. `check` compares the
+/// [`Surroundings`]. The first check avoids needless work. Verifying and
+/// logging take time, so it is repeated right before loading, because the DLL
+/// then already removes old-style adapters, and right before creating.
+///
+/// Another program can still add an adapter or a driver in the moment after
+/// a check. Windows offers no way to rule that out.
+///
+/// `verify` returns the locked image and an optional warning for the log.
+pub(super) fn create_in_order<Image, Library, Adapter>(
+    mut check: impl FnMut() -> io::Result<()>,
+    verify: impl FnOnce() -> io::Result<(Image, Option<&'static str>)>,
+    warn: &mut dyn FnMut(&str),
+    load: impl FnOnce(Image) -> io::Result<Library>,
+    create: impl FnOnce(Library) -> io::Result<Adapter>,
+) -> io::Result<Adapter> {
+    check()?;
+    let (image, warning) = verify()?;
+    if let Some(warning) = warning {
+        warn(warning);
+    }
+    check()?;
+    let library = load(image)?;
+    check()?;
+    create(library)
+}
+
 fn instance_id(guid: u128) -> String {
     format!(
         r"SWD\WINTUN\{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}",
