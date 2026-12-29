@@ -35,8 +35,8 @@ pub const DEGRADED_LOSS_THRESHOLD_PPM: u32 = 200_000;
 pub const DEGRADED_QUEUE_DELAY_US: u64 = 100_000;
 /// How long loss/queue-delay must persist before marking a path Degraded.
 pub const DEGRADED_HOLD_US: u64 = 2_000_000;
-/// Queue delay that marks a path as overloaded when it is also losing or
-/// queueing more than it delivers.
+/// Queue delay that marks a path as overloaded, if the path is also given more
+/// than it delivers or the queue stays.
 pub const OVERLOAD_QUEUE_DELAY_US: u64 = 10_000;
 /// Loss that marks a path as overloaded without a measured queue (10%).
 pub const OVERLOAD_LOSS_THRESHOLD_PPM: u32 = 100_000;
@@ -449,6 +449,8 @@ struct PathState {
     /// Pacing or the in-flight cap held a packet back since the last update.
     rate_limited: bool,
     last_overload_us: Option<u64>,
+    /// The previous metric update showed a queue.
+    was_queueing: bool,
     /// Estimate and last overload from before the current run of misses.
     before_misses: Option<(u64, Option<u64>)>,
     /// `scheduled_bytes` and time at the previous metric update.
@@ -480,6 +482,7 @@ impl PathState {
             estimated_rate_bps: config.initial_rate_bps.min(config.capacity_bps),
             rate_limited: false,
             last_overload_us: None,
+            was_queueing: false,
             before_misses: None,
             sample_scheduled_bytes: 0,
             sample_at_us: now_us,
@@ -1084,17 +1087,22 @@ fn clamped_rate_bps(cfg: &SchedulerConfig, path: &PathState) -> u64 {
 
 /// Update the speed estimate from the delivery rate just recorded.
 ///
-/// A delivery rate only shows what the path carried, so a low rate lowers the
-/// estimate only when the path was given more than it delivered and also
-/// shows a queue or heavy loss. An unloaded path keeps its estimate, and a
-/// path held back by its own estimate is allowed to grow.
+/// A delivery rate only shows what the path carried, so a queue or heavy loss
+/// lowers the estimate only when the path was clearly given more than it
+/// delivered, or was well used and the queue stays. The second case matters
+/// for TCP, which slows down to what the path delivers. An unloaded path keeps
+/// its estimate, and a path held back by its own estimate is allowed to grow.
 fn update_rate_estimate(cfg: &SchedulerConfig, path: &mut PathState, now_us: u64) {
     let delivered_bps = path.delivery_rate_bps;
     let sent_bps = sent_since_sample_bps(path, now_us);
-    let oversent = u128::from(delivered_bps) * 100 < sent_bps * 95;
-    let overloaded = queueing(path) || heavy_loss(path);
+    let oversent = u128::from(delivered_bps) * 100 < sent_bps * 80;
+    let well_used = u128::from(delivered_bps) * 100 >= u128::from(path.estimated_rate_bps) * 40;
+    let queueing = queueing(path);
+    let lasting = queueing && path.was_queueing || heavy_loss(path);
+    let overloaded = queueing || heavy_loss(path);
+    path.was_queueing = queueing;
 
-    if oversent && overloaded {
+    if overloaded && (oversent || well_used && lasting) {
         // Slightly below the delivered rate, so that a standing queue drains.
         let drained = (delivered_bps / 100 * 95).max(lowest_rate_bps(cfg, path));
         path.estimated_rate_bps = path.estimated_rate_bps.min(drained);

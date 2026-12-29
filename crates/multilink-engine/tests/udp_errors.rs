@@ -96,6 +96,10 @@ fn a_client_keeps_trying_while_the_server_is_down() {
 
 /// More datagrams wait than one poll handles. The reply is the last one.
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "the default socket buffer holds fewer packets than one poll reads"
+)]
 fn a_burst_is_read_over_several_polls_without_losing_any() {
     let (client, server) = configs(vec![path(0, 10, 20)]);
     let mut server = ServerEngine::new(server).unwrap();
@@ -137,4 +141,29 @@ fn a_failing_path_stops_carrying_data_at_once() {
     net.run(5 * common::SECOND);
     let health = net.client.metrics(net.now).paths[1].health;
     assert_eq!(health, HealthState::Ready, "recovers by heartbeats");
+}
+
+#[test]
+fn a_datagram_can_be_noticed_on_the_socket_of_every_path() {
+    let (client, _) = configs(vec![path(0, 10, 20), path(1, 10, 20), path(5, 10, 20)]);
+    let sender = UdpSocket::bind(LOCAL).unwrap();
+    let engine = ClientEngine::new(client).unwrap();
+    let client = UdpClient::bind_loopback(engine, sender.local_addr().unwrap()).unwrap();
+    let addresses = client.local_addrs();
+    assert_eq!(addresses.len(), 3);
+    for (target, address) in &addresses {
+        sender.send_to(&[1], address).unwrap();
+        let limit = std::time::Instant::now() + Duration::from_secs(2);
+        let mut buffer = [0; 1];
+        while client
+            .sockets()
+            .find(|(path_id, _)| path_id == target)
+            .is_none_or(|(_, socket)| socket.peek(&mut buffer).is_err())
+        {
+            assert!(std::time::Instant::now() < limit, "path {target}");
+            wait();
+        }
+    }
+    let ids: Vec<u8> = client.sockets().map(|(path_id, _)| path_id).collect();
+    assert_eq!(ids, [0, 1, 5]);
 }

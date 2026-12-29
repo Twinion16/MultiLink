@@ -119,8 +119,23 @@ cargo run -p multilink-cli -- probe --interface WiFi --timeout-ms 3000 --json
 - Interface-bound TCP probes using `IP_UNICAST_IF` (IPv4, network byte order) and `IPV6_UNICAST_IF` (IPv6, host byte order), literal IP targets only and no DNS resolution. No system configuration is changed.
 - `.github/workflows/ci.yml`, `deny.toml`, `THIRD_PARTY_NOTICES.md` and the license check script are in place; hosted CI (including `cargo-deny`) passes on `def2ad7`, while the `cargo-deny` binary is still not installed locally. See [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md).
 
+### Linux server (M3)
+
+`multilink-server` accepts the client's paths, reassembles the traffic and forwards it to the internet through a TUN device. It has been tested only locally, with emulated links: [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md).
+
+```sh
+multilink-server new-key server.key    # prints the public key for the client
+multilink-server new-psk psk.key
+multilink-server check server.toml     # start from crates/multilink-server/server.example.toml
+scripts/linux/server-network.sh show --wan eth0    # "apply" asks before changing anything
+multilink-server run server.toml       # needs CAP_NET_ADMIN
+```
+
+Do not run it on a public address before ADR-0045 is decided.
+
 ## What is not true yet
 
+- **Update 2026-12-30:** the Linux server exists (see above). The next point describes 2026-12-29.
 - Real UDP transport exists only as nonblocking `std::net::UdpSocket` wrappers tested on `127.0.0.1` loopback with virtual timestamps. No Linux TUN/NAT aggregation server, platform interface-bound sockets, Tokio/async runtime, Windows service or installer has been implemented. M2 simulator and M3 loopback are not internet measurements.
 - No Wintun adapter has been created on this machine; no routes, DNS, firewall or proxy changes have been made.
 - No real internet aggregation, failover or throughput has been measured; no simulation number in these documents is an internet measurement.

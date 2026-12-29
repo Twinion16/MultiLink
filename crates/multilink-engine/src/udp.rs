@@ -109,6 +109,14 @@ impl UdpClient {
         Self::from_sockets(engine, server_addr, sockets)
     }
 
+    /// The socket of every path, for waiting until a datagram arrives.
+    /// Only `poll` may read from them.
+    pub fn sockets(&self) -> impl Iterator<Item = (u8, &UdpSocket)> {
+        self.sockets
+            .iter()
+            .map(|(&path_id, socket)| (path_id, socket))
+    }
+
     /// Local bound address per path.
     pub fn local_addrs(&self) -> BTreeMap<u8, SocketAddr> {
         self.sockets
@@ -244,6 +252,11 @@ impl UdpClient {
         self.engine.connection_state()
     }
 
+    /// Largest inner packet that fits every path in use, while connected.
+    pub fn mtu(&self) -> Option<u16> {
+        self.engine.mtu()
+    }
+
     /// Next client timer deadline in microseconds, if any.
     pub fn next_timer_us(&self) -> Option<u64> {
         self.engine.next_timer_us()
@@ -348,6 +361,24 @@ impl UdpServer {
             }
         }
         Ok(())
+    }
+
+    /// The socket, for waiting until a datagram arrives.
+    pub fn socket(&self) -> &UdpSocket {
+        &self.socket
+    }
+
+    /// When `poll` has work to do next, unless a datagram arrives earlier.
+    pub fn next_timer_us(&self) -> Option<u64> {
+        self.engine.next_timer_us()
+    }
+
+    /// Say goodbye to every client and end all sessions.
+    pub fn shutdown(&mut self, now_us: u64) -> ServerUdpPoll {
+        let mut poll = ServerUdpPoll::default();
+        let out = self.engine.shutdown(now_us);
+        self.send_output(out, &mut poll);
+        poll
     }
 
     /// Number of active sessions.

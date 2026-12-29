@@ -1,6 +1,6 @@
 # Environment Setup Approval Plans
 
-**Status:** Prepared 2026-12-29; **NOT EXECUTED** — awaiting explicit user approval.
+**Status:** Plan A approved and carried out on 2026-12-30, with Debian 13 (`multilink-dev`) on drive E: instead of Kali; see the update in [PROJECT_STATE.md](../PROJECT_STATE.md). Plan B: **not executed**, waiting for approval.
 **Scope:** local development environment only (WSL2 Kali toolchain/networking tools; Rust nightly + `cargo-fuzz`). No Windows network/system changes, no Wintun/routes/DNS/firewall/service changes, no VPS/public exposure.
 
 Per `AGENTS.md` §6, these environment changes pause at the approval boundary. Platform-independent work continues while waiting.
@@ -111,4 +111,4 @@ Record nightly version, cargo-fuzz version, exact commands, run duration, result
 
 ## Approval request
 
-Please approve **Plan A**, **Plan B**, both, or neither. Until approved, no WSL start/package install, no nightly/cargo-fuzz install, and no fuzz/network service changes will be executed. Platform-independent M3 implementation continues in the meantime.
+Please approve or decline **Plan B**. Until approved, no nightly/cargo-fuzz install, and no fuzz/network service changes will be executed. Platform-independent M3 implementation continues in the meantime.

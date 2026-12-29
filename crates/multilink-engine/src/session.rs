@@ -429,6 +429,7 @@ impl SessionCore {
         let runtime = self.paths.entry(path_id).or_default();
         runtime.registered = true;
         runtime.last_health = health;
+        self.reorder.expect_new_path();
         Ok(())
     }
 
@@ -575,6 +576,25 @@ impl SessionCore {
             text: text.to_owned(),
         });
         self.send_control(path_id, body, now_us)
+    }
+
+    /// `SESSION_CLOSE` on every registered path: any single copy may be lost.
+    pub(crate) fn close_session(
+        &mut self,
+        reason: SessionCloseReason,
+        text: &str,
+        now_us: u64,
+    ) -> Vec<CoreOutbound> {
+        let registered: Vec<u8> = self
+            .paths
+            .iter()
+            .filter(|(_, runtime)| runtime.registered)
+            .map(|(&path_id, _)| path_id)
+            .collect();
+        registered
+            .into_iter()
+            .filter_map(|path_id| self.send_session_close(path_id, reason, text, now_us).ok())
+            .collect()
     }
 
     pub(crate) fn tick(&mut self, now_us: u64) -> Result<CoreOutput, EngineError> {
