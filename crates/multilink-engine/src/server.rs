@@ -84,6 +84,8 @@ pub struct ServerOutput {
 #[derive(Debug, Clone)]
 pub struct SessionMetrics {
     pub session_id: u64,
+    /// The client's address inside the tunnel, if addresses are assigned.
+    pub inner_address: Option<Ipv4Addr>,
     /// Largest inner packet that fits every path in use.
     pub mtu: u16,
     /// Packets dropped because the client does not own their source address.
@@ -591,6 +593,7 @@ impl ServerEngine {
         for (&session_id, session) in &mut self.sessions {
             sessions.push(SessionMetrics {
                 session_id,
+                inner_address: session.inner_address,
                 mtu: session.core.mtu(),
                 oversized_drops: session.core.oversized_drops(),
                 invalid_source_drops: session.invalid_source_drops,

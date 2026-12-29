@@ -1,0 +1,36 @@
+# MultiLink server configuration.
+#
+# Create the two secret files first; never put a secret into this file:
+#   multilink-server new-key server.key     (prints the server's public key)
+#   multilink-server new-psk psk.key        (copy it to the client securely)
+
+version = 1
+
+# With several addresses on this machine, name the one that clients use.
+listen = "0.0.0.0:51820"
+
+# Relative paths start at the folder of this file.
+private_key_file = "server.key"
+psk_file = "psk.key"
+
+# Rewritten every second. Leave it out if you don't need it.
+status_file = "status.json"
+
+[tunnel]
+interface = "multilink0"
+address = "10.77.0.1/24"
+mtu = 1400
+
+# Every setting in this section is optional.
+[limits]
+max_sessions = 16
+max_paths = 8
+handshakes_per_ip_per_second = 5
+handshakes_per_second = 100
+idle_timeout_seconds = 120
+
+# One section per client that may connect.
+[[client]]
+name = "laptop"
+public_key = "REPLACE_WITH_CLIENT_PUBLIC_KEY"
+address = "10.77.0.2"
