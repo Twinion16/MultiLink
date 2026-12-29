@@ -1,7 +1,7 @@
 use super::*;
 use std::net::Ipv4Addr as Ip;
 
-pub(super) fn config() -> Config {
+pub(crate) fn config() -> Config {
     Config {
         adapter: 101,
         client: Ip::new(192, 0, 2, 13),
