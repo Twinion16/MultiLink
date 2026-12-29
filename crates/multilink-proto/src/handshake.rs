@@ -455,13 +455,46 @@ fn start_handshake_with_ephemeral(
     Ok((hello, pending))
 }
 
+/// A `HANDSHAKE_RESP` that did not complete the handshake.
+#[derive(Debug)]
+pub struct RejectedReply {
+    pub error: HandshakeError,
+    /// Set when the reply was not authentic. Anyone can send such a reply, so
+    /// the caller should keep waiting for the genuine one.
+    pub pending: Option<Box<HandshakeInitiator>>,
+}
+
 impl HandshakeInitiator {
     /// Consume `HANDSHAKE_RESP`, authenticate the server and derive transport keys.
-    pub fn finish(
-        mut self,
+    pub fn finish(self, response: &OuterFrame, now_us: u64) -> Result<Established, HandshakeError> {
+        Box::new(self)
+            .try_finish(response, now_us)
+            .map_err(|rejected| rejected.error)
+    }
+
+    /// Like [`Self::finish`], but a reply that is not authentic gives the
+    /// pending handshake back.
+    pub fn try_finish(
+        mut self: Box<Self>,
         response: &OuterFrame,
         now_us: u64,
-    ) -> Result<Established, HandshakeError> {
+    ) -> Result<Established, RejectedReply> {
+        match self.authenticate(response) {
+            Ok(payload) => self
+                .complete(&payload, now_us)
+                .map_err(|error| RejectedReply {
+                    error,
+                    pending: None,
+                }),
+            Err(error) => Err(RejectedReply {
+                error,
+                pending: Some(self),
+            }),
+        }
+    }
+
+    /// Decrypt a reply. `snow` restores its state when this fails.
+    fn authenticate(&mut self, response: &OuterFrame) -> Result<Vec<u8>, HandshakeError> {
         let (key_id_value, noise_message) = match response {
             OuterFrame::HandshakeResp {
                 key_id,
@@ -485,8 +518,12 @@ impl HandshakeInitiator {
             .state
             .read_message(noise_message, &mut payload_buf)
             .map_err(noise_error)?;
+        Ok(payload_buf[..payload_len].to_vec())
+    }
+
+    fn complete(self, payload: &[u8], now_us: u64) -> Result<Established, HandshakeError> {
         verify_remote_static(&self.state, &self.expected_remote_static)?;
-        let payload = decode_handshake_response_payload(&payload_buf[..payload_len])?;
+        let payload = decode_handshake_response_payload(payload)?;
         if payload.session_id == 0 {
             return Err(HandshakeError::InvalidSessionId);
         }

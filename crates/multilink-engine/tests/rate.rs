@@ -119,3 +119,26 @@ fn path_returns_at_full_speed_after_an_outage() {
     let delivered = net.upload(2 * SECOND, 16_000, 1_400);
     assert!(delivered >= 15.0, "delivered {delivered:.1} of 16 Mbps");
 }
+
+#[test]
+fn next_timer_covers_packets_waiting_for_the_link() {
+    let (client, server) = configs(vec![path(0, 1, 20)]);
+    let mut net = Net::new(client, server, vec![Link::new(0, 10)]);
+    net.connect();
+    net.run(SECOND / 10);
+    let mut sent = 0;
+    for _ in 0..100 {
+        sent += net
+            .client
+            .send_data(vec![0; 1_400], net.now)
+            .unwrap()
+            .outbound
+            .len();
+    }
+    assert!(sent < 100, "some packets must wait");
+    let timer = net.client.next_timer_us().unwrap();
+    assert!(
+        timer > net.now && timer <= net.now + 20_000,
+        "waits {timer}"
+    );
+}

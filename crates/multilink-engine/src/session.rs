@@ -22,6 +22,8 @@ use crate::feedback::PathFeedback;
 /// First delay before an unanswered `PATH_HELLO` is repeated; it doubles.
 const HELLO_RETRY_INITIAL_US: u64 = 250_000;
 const HELLO_RETRY_MAX_US: u64 = 4_000_000;
+/// How soon to try again when packets wait for link capacity.
+const QUEUE_RETRY_US: u64 = 1_000;
 
 /// Which side of the session this engine instance represents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +254,8 @@ pub(crate) struct SessionCore {
     /// By when at least one path must have been registered.
     setup_deadline_us: u64,
     inflight: VecDeque<InflightEntry>,
+    /// When to try again to send packets that wait for link capacity.
+    queue_retry_at_us: Option<u64>,
     /// MTU last reported by an event.
     reported_mtu: u16,
     oversized_drops: u64,
@@ -280,6 +284,7 @@ impl SessionCore {
             next_heartbeat_at_us: now_us,
             setup_deadline_us: now_us.saturating_add(setup_time),
             inflight: VecDeque::new(),
+            queue_retry_at_us: None,
             reported_mtu,
             oversized_drops: 0,
             #[cfg(test)]
@@ -1092,6 +1097,14 @@ impl SessionCore {
                 }
             }
         }
+        // Without a healthy path, only a heartbeat can help.
+        let waiting = self.scheduler.queue_len() > 0
+            && self.paths.keys().any(|&path_id| {
+                self.scheduler
+                    .health(path_id)
+                    .is_some_and(HealthState::is_schedulable)
+            });
+        self.queue_retry_at_us = waiting.then(|| now_us.saturating_add(QUEUE_RETRY_US));
         Ok(())
     }
 
@@ -1150,6 +1163,7 @@ impl SessionCore {
             })
             .flatten()
             .chain(self.reorder.gap_deadline_us())
+            .chain(self.queue_retry_at_us)
             .chain([self.next_heartbeat_at_us])
             .min()
     }
