@@ -1,0 +1,416 @@
+import { useMemo, useState } from "react";
+import { AlertTriangle, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
+import { AdapterClassIcon, PathStateBadge } from "@/components/shared/StatusHelpers";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input, SelectField } from "@/components/ui/input";
+import { Panel, PanelBody } from "@/components/ui/panel";
+import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAppState } from "@/context/AppStateContext";
+import type { AdapterClass } from "@/contracts/backend";
+import {
+  adapterClassLabel,
+  formatBytes,
+  formatLatencyMs,
+  formatMbps,
+  formatPercent,
+} from "@/lib/format";
+
+type FilterKind = "all" | "active" | "usb_tether" | "wifi" | "ethernet" | "excluded";
+
+const OVERRIDE_CLASSES: AdapterClass[] = [
+  "usb_tether",
+  "wifi",
+  "ethernet",
+  "bluetooth",
+  "virtual",
+  "tunnel",
+  "loopback",
+  "other",
+];
+
+export function ConnectionsScreen() {
+  const {
+    snapshot,
+    settings,
+    capabilities,
+    actionPending,
+    refreshDiscovery,
+    updatePathPreference,
+  } = useAppState();
+  const [filter, setFilter] = useState<FilterKind>("all");
+  const [search, setSearch] = useState("");
+  const [overrideTarget, setOverrideTarget] = useState<string | null>(null);
+  const [overrideClass, setOverrideClass] = useState<AdapterClass>("usb_tether");
+
+  const paths = snapshot?.paths ?? [];
+  const canDiscovery = Boolean(capabilities?.features.discovery);
+  const isUnavailable = snapshot?.connection.lifecycle === "unavailable";
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return paths.filter((p) => {
+      if (filter === "active" && p.bonding_state !== "ready" && p.bonding_state !== "degraded") {
+        return false;
+      }
+      if (filter === "usb_tether" && p.adapter_class !== "usb_tether") return false;
+      if (filter === "wifi" && p.adapter_class !== "wifi") return false;
+      if (filter === "ethernet" && p.adapter_class !== "ethernet") return false;
+      if (filter === "excluded" && p.bonding_state !== "excluded") return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        (p.network_identity?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [paths, filter, search]);
+
+  const applyManualOverride = async (name: string, nextClass: AdapterClass) => {
+    await refreshDiscovery({ ...(settings?.adapter_overrides ?? {}), [name]: nextClass });
+    setOverrideTarget(null);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Toolbar */}
+      <Panel>
+        <PanelBody className="flex flex-wrap items-center justify-between gap-3 py-3">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter adapters">
+            {(
+              [
+                ["all", "All"],
+                ["active", "Active"],
+                ["usb_tether", "USB Tether"],
+                ["wifi", "Wi-Fi"],
+                ["ethernet", "Ethernet"],
+                ["excluded", "System / Excluded"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                  filter === key
+                    ? "bg-[var(--accent-soft)] text-[var(--accent-primary)] border border-[color-mix(in_srgb,var(--accent-primary)_35%,transparent)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative w-56">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--text-muted)]"
+                aria-hidden="true"
+              />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search interface or IP..."
+                aria-label="Search interfaces"
+                className="pl-8 h-8 text-xs"
+              />
+            </div>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!canDiscovery || actionPending === "discover"}
+              onClick={() => void refreshDiscovery()}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${actionPending === "discover" ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              <span>Refresh Discovery</span>
+            </Button>
+          </div>
+        </PanelBody>
+      </Panel>
+
+      {/* Discovery warnings (e.g., duplicate subnets) */}
+      {snapshot?.discovery?.warnings.length ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-[color-mix(in_srgb,var(--status-warn)_45%,transparent)] bg-[var(--status-warn-soft)] px-4 py-3 text-xs text-[var(--text-primary)]"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--status-warn)] mt-0.5" aria-hidden="true" />
+          <div className="space-y-1">
+            {snapshot.discovery.warnings.map((w, idx) => (
+              <p key={idx}>{w}</p>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Empty / Unavailable states */}
+      {isUnavailable ? (
+        <Panel>
+          <PanelBody className="py-10 text-center space-y-2">
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              Interface discovery unavailable
+            </p>
+            <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+              Connect the Rust backend (`multilink-core`) via Tauri IPC or switch to Demo Data mode to inspect interface cards.
+            </p>
+          </PanelBody>
+        </Panel>
+      ) : filtered.length === 0 ? (
+        <Panel>
+          <PanelBody className="py-10 text-center space-y-2">
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              No interfaces match the current filter
+            </p>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Clear search text or switch adapter filters to view discovered devices.
+            </p>
+          </PanelBody>
+        </Panel>
+      ) : (
+        <div
+          className="grid gap-4"
+          style={{ gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))" }}
+        >
+          {filtered.map((path) => {
+            const totalData =
+              path.rx_bytes !== null && path.tx_bytes !== null
+                ? path.rx_bytes + path.tx_bytes
+                : null;
+            const limitPct =
+              totalData !== null && path.data_limit_bytes
+                ? Math.min(100, Math.round((totalData / path.data_limit_bytes) * 100))
+                : null;
+            const isSystemClass =
+              path.adapter_class === "loopback" ||
+              path.adapter_class === "virtual" ||
+              path.adapter_class === "tunnel";
+
+            return (
+              <Panel
+                key={path.adapter_luid}
+                data-testid={`connection-card-${path.adapter_if_index}`}
+                className="flex flex-col"
+              >
+                <PanelBody className="flex flex-1 flex-col justify-between gap-3.5">
+                  <div className="space-y-3.5">
+                  {/* Card Header */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--text-primary)]">
+                        <AdapterClassIcon adapterClass={path.adapter_class} className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                            {path.name}
+                          </h3>
+                          <Badge tone="neutral">{adapterClassLabel(path.adapter_class)}</Badge>
+                        </div>
+                        <p className="truncate text-xs text-[var(--text-secondary)]" title={path.description}>
+                          {path.description}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <PathStateBadge state={path.bonding_state} />
+                      <span className="text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
+                        Link {path.interface_status}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Identity & Endpoint */}
+                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--text-muted)]">Identity</span>
+                      <span className="font-mono text-[var(--text-primary)] truncate">
+                        {path.network_identity ?? "No IP / identity"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--text-muted)]">Observed Peer</span>
+                      <span className="font-mono text-[var(--text-secondary)] truncate">
+                        {path.observed_endpoint ?? "—"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--text-muted)]">ifIndex / Priority</span>
+                      <span className="tabular-nums text-[var(--text-secondary)]">
+                        #{path.adapter_if_index} · Priority {path.priority}
+                        {path.backup ? " (Backup)" : ""}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Key Metrics Grid */}
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded border border-[var(--border-subtle)] p-2.5">
+                      <div className="text-[var(--text-muted)]">Speed (Down / Up)</div>
+                      <div className="mt-1 font-medium tabular-nums text-[var(--text-primary)]">
+                        {formatMbps(path.download_bps)} / {formatMbps(path.upload_bps)}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                        Link cap: {formatMbps(path.link_speed_bps, 0)}
+                      </div>
+                    </div>
+
+                    <div className="rounded border border-[var(--border-subtle)] p-2.5">
+                      <div className="text-[var(--text-muted)]">Latency &amp; Loss</div>
+                      <div className="mt-1 font-medium tabular-nums text-[var(--text-primary)]">
+                        {formatLatencyMs(path.srtt_ms)} · {formatPercent(path.loss_pct)}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                        Min RTT: {formatLatencyMs(path.min_rtt_ms)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Data Consumption */}
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--text-secondary)]">Data Consumption</span>
+                      <span className="tabular-nums font-medium text-[var(--text-primary)]">
+                        {formatBytes(totalData)}
+                        {path.data_limit_bytes ? ` / ${formatBytes(path.data_limit_bytes)}` : ""}
+                      </span>
+                    </div>
+                    {limitPct !== null ? (
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-recessed)]">
+                        <div
+                          className={`h-full rounded-full ${
+                            limitPct >= 85 ? "bg-[var(--status-warn)]" : "bg-[var(--accent-primary)]"
+                          }`}
+                          style={{ width: `${limitPct}%` }}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Warnings if any */}
+                  {path.warnings.length > 0 ? (
+                    <div className="rounded border border-[color-mix(in_srgb,var(--status-warn)_40%,transparent)] bg-[var(--status-warn-soft)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)]">
+                      {path.warnings[0]}
+                    </div>
+                  ) : null}
+                  </div>
+
+                  {/* Controls: Enable toggle, Backup toggle, Priority +/- , Manual class override */}
+                  <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
+                    <div className="flex items-center gap-3">
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <Switch
+                          checked={path.enabled}
+                          disabled={isSystemClass || actionPending === "preference"}
+                          aria-label={`Include ${path.name} in bonding`}
+                          onCheckedChange={(checked) =>
+                            void updatePathPreference({
+                              selector: path.adapter_luid,
+                              enabled: checked,
+                            })
+                          }
+                        />
+                        <span className="text-[var(--text-secondary)]">Use path</span>
+                      </label>
+
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={path.backup}
+                              disabled={isSystemClass || !path.enabled}
+                              onChange={(e) =>
+                                void updatePathPreference({
+                                  selector: path.adapter_luid,
+                                  backup: e.target.checked,
+                                })
+                              }
+                              className="rounded border-[var(--border-strong)] accent-[var(--accent-primary)]"
+                            />
+                            <span className="text-[var(--text-secondary)]">Backup</span>
+                          </label>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          Backup paths stay idle until all primary paths are unavailable.
+                        </TooltipContent>
+                      </Tooltip>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <SelectField
+                        aria-label={`Priority for ${path.name}`}
+                        value={String(path.priority)}
+                        disabled={isSystemClass}
+                        className="h-7 px-1.5 text-xs tabular-nums"
+                        onChange={(e) =>
+                          void updatePathPreference({
+                            selector: path.adapter_luid,
+                            priority: Number(e.target.value),
+                          })
+                        }
+                      >
+                        {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                          <option key={n} value={n}>
+                            P{n}
+                          </option>
+                        ))}
+                      </SelectField>
+
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => {
+                          setOverrideTarget(
+                            overrideTarget === path.adapter_luid ? null : path.adapter_luid,
+                          );
+                          setOverrideClass(path.adapter_class);
+                        }}
+                      >
+                        <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                        <span>Class</span>
+                      </Button>
+                    </div>
+                  </div>
+
+                  {overrideTarget === path.adapter_luid ? (
+                    <div className="flex items-center gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2">
+                      <SelectField
+                        aria-label={`Override class for ${path.name}`}
+                        value={overrideClass}
+                        onChange={(e) => setOverrideClass(e.target.value as AdapterClass)}
+                        className="h-7 flex-1 text-xs"
+                      >
+                        {OVERRIDE_CLASSES.map((cls) => (
+                          <option key={cls} value={cls}>
+                            {adapterClassLabel(cls)} ({cls})
+                          </option>
+                        ))}
+                      </SelectField>
+                      <Button
+                        size="sm"
+                        className="h-7 text-xs"
+                        onClick={() => void applyManualOverride(path.name, overrideClass)}
+                      >
+                        Apply
+                      </Button>
+                    </div>
+                  ) : null}
+                  </div>
+                </PanelBody>
+              </Panel>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

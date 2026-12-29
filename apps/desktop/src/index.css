@@ -1,0 +1,103 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #f4f6f9;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eaeff5;
+  --bg-recessed: #e3e9f0;
+  --border-subtle: #d0d7e2;
+  --border-strong: #b4bfd0;
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+  --accent-primary: #0969da;
+  --accent-primary-fg: #ffffff;
+  --accent-soft: rgba(9, 105, 218, 0.1);
+  --status-ok: #1a7f37;
+  --status-ok-soft: rgba(26, 127, 55, 0.11);
+  --status-warn: #9a6700;
+  --status-warn-soft: rgba(154, 103, 0, 0.12);
+  --status-error: #cf222e;
+  --status-error-soft: rgba(207, 34, 46, 0.11);
+  --status-muted: #656d76;
+  --status-muted-soft: rgba(101, 109, 118, 0.12);
+  --font-sans: "IBM Plex Sans", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+
+.dark {
+  --bg-canvas: #0d1117;
+  --bg-surface: #141920;
+  --bg-elevated: #1b222c;
+  --bg-recessed: #090d12;
+  --border-subtle: #252e3a;
+  --border-strong: #344050;
+  --text-primary: #e6edf3;
+  --text-secondary: #9ba7b4;
+  --text-muted: #768390;
+  --accent-primary: #2f81f7;
+  --accent-primary-fg: #ffffff;
+  --accent-soft: rgba(47, 129, 247, 0.14);
+  --status-ok: #2ea043;
+  --status-ok-soft: rgba(46, 160, 67, 0.14);
+  --status-warn: #d29922;
+  --status-warn-soft: rgba(210, 153, 34, 0.15);
+  --status-error: #f85149;
+  --status-error-soft: rgba(248, 81, 73, 0.14);
+  --status-muted: #8b949e;
+  --status-muted-soft: rgba(139, 148, 158, 0.14);
+}
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+@layer base {
+  * {
+    border-color: var(--border-subtle);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  [role="button"],
+  input,
+  select,
+  textarea,
+  a {
+    outline-color: var(--accent-primary);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

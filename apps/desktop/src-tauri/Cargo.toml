@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "multilink-desktop"
+version = "0.1.0"
+description = "MultiLink desktop UI Tauri 2 shell (frontend-owned IPC scaffold)"
+authors = ["MultiLink contributors"]
+license = "MIT OR Apache-2.0"
+edition = "2024"
+
+[lib]
+name = "multilink_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+
+# Integration note for OpenCode (M3/M4/M6):
+# Add `multilink-core = { path = "../../../crates/multilink-core", version = "0.1.0" }`
+# and the future `multilinkd` IPC client here once backend discovery/service
+# integration is ready. Keep root Cargo.lock and THIRD_PARTY_NOTICES.md in sync.

@@ -1,0 +1,482 @@
+import { useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  Cable,
+  Copy,
+  Download,
+  LayoutDashboard,
+  Moon,
+  Power,
+  PowerOff,
+  Settings,
+  Sun,
+  X,
+} from "lucide-react";
+import { DEMO_SCENARIOS } from "@/adapters/demo-data";
+import type { DemoScenarioId } from "@/adapters/types";
+import { EvidenceSourceBadge, LifecycleBadge } from "@/components/shared/StatusHelpers";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { SelectField } from "@/components/ui/input";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { AppStateProvider, useAppState } from "@/context/AppStateContext";
+import { AnalyticsScreen } from "@/screens/AnalyticsScreen";
+import { ConnectionsScreen } from "@/screens/ConnectionsScreen";
+import { DiagnosticsScreen } from "@/screens/DiagnosticsScreen";
+import { OverviewScreen } from "@/screens/OverviewScreen";
+import { SettingsScreen } from "@/screens/SettingsScreen";
+
+type ScreenId = "overview" | "connections" | "analytics" | "settings" | "diagnostics";
+
+const NAV_ITEMS: Array<{
+  id: ScreenId;
+  label: string;
+  subtitle: string;
+  icon: typeof LayoutDashboard;
+}> = [
+  {
+    id: "overview",
+    label: "Overview",
+    subtitle: "Combined throughput, active path pool, server state, and recent events.",
+    icon: LayoutDashboard,
+  },
+  {
+    id: "connections",
+    label: "Connections",
+    subtitle: "Discovered physical and virtual interfaces, priorities, and manual overrides.",
+    icon: Cable,
+  },
+  {
+    id: "analytics",
+    label: "Analytics",
+    subtitle: "Bandwidth history, per-network throughput, latency, loss, and availability.",
+    icon: BarChart3,
+  },
+  {
+    id: "settings",
+    label: "Settings",
+    subtitle: "Bonding policy, MTU, data caps, server configuration, and preferences.",
+    icon: Settings,
+  },
+  {
+    id: "diagnostics",
+    label: "Diagnostics",
+    subtitle: "Adapter discovery, doctor checks, interface probes, logs, and bundle export.",
+    icon: Activity,
+  },
+];
+
+function DesktopShell() {
+  const [activeScreen, setActiveScreen] = useState<ScreenId>("overview");
+  const {
+    adapterMode,
+    demoScenario,
+    capabilities,
+    snapshot,
+    actionPending,
+    error,
+    theme,
+    connectPlan,
+    diagnosticsPreview,
+    switchAdapterMode,
+    switchDemoScenario,
+    requestConnectPlan,
+    cancelConnectPlan,
+    confirmConnect,
+    disconnect,
+    closeDiagnosticsPreview,
+    setTheme,
+    clearError,
+  } = useAppState();
+
+  const currentNav = NAV_ITEMS.find((n) => n.id === activeScreen) ?? NAV_ITEMS[0];
+  const lifecycle = snapshot?.connection.lifecycle ?? "unavailable";
+  const isConnected = lifecycle === "connected" || lifecycle === "degraded";
+  const tunnelEnabled = Boolean(capabilities?.features.tunnel_control);
+  const canConnectAction =
+    tunnelEnabled &&
+    lifecycle !== "unavailable" &&
+    actionPending !== "connect" &&
+    actionPending !== "disconnect";
+
+  const handleDownloadDiagnostics = () => {
+    if (!diagnosticsPreview) return;
+    const blob = new Blob([diagnosticsPreview.json_preview], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = diagnosticsPreview.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Unmistakable Truth / Evidence Mode Banner */}
+      <div
+        role="region"
+        aria-label="Backend data source status"
+        className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs ${
+          adapterMode === "demo"
+            ? "border-[color-mix(in_srgb,var(--status-warn)_40%,transparent)] bg-[var(--status-warn-soft)]"
+            : "border-[color-mix(in_srgb,var(--status-error)_40%,transparent)] bg-[var(--status-error-soft)]"
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <AlertTriangle
+            className={`h-3.5 w-3.5 shrink-0 ${
+              adapterMode === "demo" ? "text-[var(--status-warn)]" : "text-[var(--status-error)]"
+            }`}
+            aria-hidden="true"
+          />
+          {adapterMode === "demo" ? (
+            <span className="truncate font-medium">
+              <strong>DEMO DATA:</strong> Simulated telemetry only — does not reflect or modify real Windows network interfaces.
+            </span>
+          ) : (
+            <span className="truncate font-medium">
+              <strong>BACKEND UNAVAILABLE:</strong> Rust service / Tauri IPC not connected — real adapter controls are disabled.
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {adapterMode === "demo" ? (
+            <SelectField
+              aria-label="Demo scenario"
+              value={demoScenario}
+              onChange={(e) => void switchDemoScenario(e.target.value as DemoScenarioId)}
+              className="h-7 text-xs bg-[var(--bg-surface)]"
+            >
+              {DEMO_SCENARIOS.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.label}
+                </option>
+              ))}
+            </SelectField>
+          ) : null}
+
+          <SelectField
+            aria-label="Backend data adapter"
+            value={adapterMode}
+            onChange={(e) => void switchAdapterMode(e.target.value as "demo" | "tauri-ipc")}
+            className="h-7 text-xs bg-[var(--bg-surface)]"
+          >
+            <option value="demo">Demo Data Adapter</option>
+            <option value="tauri-ipc">Tauri IPC (Rust Service)</option>
+          </SelectField>
+        </div>
+      </div>
+
+      {/* Main Split: Sidebar Rail + Content */}
+      <div className="flex flex-1 min-h-0">
+        <aside
+          aria-label="Primary navigation"
+          className="flex w-16 md:w-56 shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+        >
+          <div>
+            <div className="flex h-14 items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 md:px-4">
+              <img src="/icon.svg" alt="" className="h-7 w-7 shrink-0 rounded" />
+              <div className="hidden md:block min-w-0">
+                <div className="text-sm font-semibold tracking-tight leading-tight">
+                  MultiLink
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  Windows Bonding Shell
+                </div>
+              </div>
+            </div>
+
+            <nav className="p-2 space-y-1">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = activeScreen === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => setActiveScreen(item.id)}
+                    className={`flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm font-medium cursor-pointer ${
+                      active
+                        ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                    }`}
+                    title={item.label}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="hidden md:inline truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="border-t border-[var(--border-subtle)] p-2.5 space-y-2">
+            <div className="hidden md:flex items-center justify-between px-1.5 text-[11px] text-[var(--text-muted)]">
+              <span>Protocol v{capabilities?.protocol_version ?? 1}</span>
+              <span>
+                {capabilities?.max_paths_supported
+                  ? `Max ${capabilities.max_paths_supported} paths`
+                  : "Dynamic"}
+              </span>
+            </div>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full justify-center md:justify-start"
+              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            >
+              {theme === "dark" ? (
+                <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
+              <span className="hidden md:inline">
+                {theme === "dark" ? "Light Theme" : "Dark Theme"}
+              </span>
+            </Button>
+          </div>
+        </aside>
+
+        {/* Right Workspace */}
+        <div className="flex flex-1 min-w-0 flex-col">
+          <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5">
+            <div className="min-w-0">
+              <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)] truncate">
+                {currentNav.label}
+              </h1>
+              <p className="hidden sm:block text-xs text-[var(--text-secondary)] truncate">
+                {currentNav.subtitle}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              {snapshot ? (
+                <>
+                  <EvidenceSourceBadge source={snapshot.evidence_source} />
+                  <LifecycleBadge state={snapshot.connection.lifecycle} />
+                </>
+              ) : null}
+
+              {isConnected ? (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={!canConnectAction}
+                  onClick={() => void disconnect()}
+                >
+                  <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{actionPending === "disconnect" ? "Disconnecting..." : "Disconnect"}</span>
+                </Button>
+              ) : (
+                <Button
+                  variant="default"
+                  size="sm"
+                  disabled={!canConnectAction}
+                  title={
+                    tunnelEnabled
+                      ? "Review connection dry-run plan and connect"
+                      : "Connect is disabled until Rust backend is connected"
+                  }
+                  onClick={() => void requestConnectPlan()}
+                >
+                  <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {!tunnelEnabled
+                      ? "Connect Unavailable"
+                      : actionPending === "plan"
+                        ? "Preparing..."
+                        : "Connect"}
+                  </span>
+                </Button>
+              )}
+            </div>
+          </header>
+
+          {/* Error Alert Banner */}
+          {error ? (
+            <div
+              role="alert"
+              className="mx-5 mt-4 flex items-start justify-between gap-3 rounded-lg border border-[color-mix(in_srgb,var(--status-error)_45%,transparent)] bg-[var(--status-error-soft)] px-4 py-3 text-xs"
+            >
+              <div>
+                <div className="font-semibold text-[var(--text-primary)]">
+                  [{error.code}] {error.message}
+                </div>
+                {error.action_hint ? (
+                  <div className="mt-0.5 text-[var(--text-secondary)]">{error.action_hint}</div>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={clearError}
+                className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null}
+
+          <main className="flex-1 overflow-y-auto p-5">
+            {activeScreen === "overview" ? <OverviewScreen /> : null}
+            {activeScreen === "connections" ? <ConnectionsScreen /> : null}
+            {activeScreen === "analytics" ? <AnalyticsScreen /> : null}
+            {activeScreen === "settings" ? <SettingsScreen /> : null}
+            {activeScreen === "diagnostics" ? <DiagnosticsScreen /> : null}
+          </main>
+        </div>
+      </div>
+
+      {/* Connect Confirmation Dialog (Dry-Run Preview FR-049/FR-064) */}
+      <Dialog open={Boolean(connectPlan)} onOpenChange={(open) => !open && cancelConnectPlan()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Multi-WAN Tunnel Connection</DialogTitle>
+            <DialogDescription>
+              Review the planned network changes and selected interfaces before starting the tunnel.
+            </DialogDescription>
+          </DialogHeader>
+
+          {connectPlan ? (
+            <div className="space-y-3 text-xs">
+              {connectPlan.warnings.map((w, idx) => (
+                <div
+                  key={idx}
+                  className="rounded border border-[color-mix(in_srgb,var(--status-warn)_45%,transparent)] bg-[var(--status-warn-soft)] p-2.5 text-[var(--text-primary)]"
+                >
+                  {w}
+                </div>
+              ))}
+
+              <div>
+                <div className="mb-1.5 font-medium text-[var(--text-primary)]">
+                  Selected Interfaces ({connectPlan.selected_paths.length})
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {connectPlan.selected_paths.map((p) => (
+                    <span
+                      key={p.if_index}
+                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px]"
+                    >
+                      {p.name} (P{p.priority}
+                      {p.backup ? ", backup" : ""})
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1.5 font-medium text-[var(--text-primary)]">Planned Actions</div>
+                <ul className="space-y-1.5">
+                  {connectPlan.planned_actions.map((act, idx) => (
+                    <li
+                      key={idx}
+                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1.5"
+                    >
+                      <span className="font-mono text-[10px] uppercase text-[var(--accent-primary)] mr-2">
+                        [{act.category}]
+                      </span>
+                      <span>{act.description}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Rollback: {connectPlan.rollback_summary}
+              </p>
+            </div>
+          ) : null}
+
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={cancelConnectPlan}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={actionPending === "connect"}
+              onClick={() => void confirmConnect()}
+            >
+              {actionPending === "connect" ? "Connecting..." : "Confirm & Start"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Redacted Diagnostic Bundle Preview Modal (FR-072) */}
+      <Dialog
+        open={Boolean(diagnosticsPreview)}
+        onOpenChange={(open) => !open && closeDiagnosticsPreview()}
+      >
+        <DialogContent className="w-[min(94vw,680px)]">
+          <DialogHeader>
+            <DialogTitle>Redacted Diagnostic Bundle Preview</DialogTitle>
+            <DialogDescription>
+              Review the exact contents below before saving. Private keys, PSKs, MAC addresses, and raw PnP serials are excluded.
+            </DialogDescription>
+          </DialogHeader>
+
+          {diagnosticsPreview ? (
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-wrap gap-1.5">
+                {diagnosticsPreview.redacted_fields.map((field) => (
+                  <span
+                    key={field}
+                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
+                  >
+                    redacted: {field}
+                  </span>
+                ))}
+              </div>
+              <pre className="max-h-72 overflow-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3 font-mono text-[11px] text-[var(--text-primary)]">
+                {diagnosticsPreview.json_preview}
+              </pre>
+            </div>
+          ) : null}
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (diagnosticsPreview) {
+                  void navigator.clipboard?.writeText(diagnosticsPreview.json_preview);
+                }
+              }}
+            >
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Copy JSON</span>
+            </Button>
+            <Button size="sm" onClick={handleDownloadDiagnostics}>
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Download JSON</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <TooltipProvider delayDuration={250}>
+      <AppStateProvider>
+        <DesktopShell />
+      </AppStateProvider>
+    </TooltipProvider>
+  );
+}
