@@ -1,6 +1,7 @@
 import type {
   AdapterClass,
   AppSettings,
+  AppSettingsPatch,
   BackendCapabilities,
   ConnectDryRunPlan,
   DashboardSnapshot,
@@ -45,7 +46,7 @@ export interface BackendAdapter {
   connect(planId: string): Promise<DashboardSnapshot>;
   disconnect(): Promise<DashboardSnapshot>;
   getSettings(): Promise<AppSettings>;
-  updateSettings(settings: AppSettings): Promise<AppSettings>;
+  updateSettings(patch: AppSettingsPatch): Promise<AppSettings>;
   setPathPreference(patch: PathPreferencePatch): Promise<DashboardSnapshot>;
   exportDiagnosticsPreview(): Promise<DiagnosticBundlePreview>;
   subscribeSnapshots?(onSnapshot: (snapshot: DashboardSnapshot) => void): () => void;

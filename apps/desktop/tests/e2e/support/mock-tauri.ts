@@ -362,8 +362,9 @@ export function buildMockTauriInitScript() {
               retryable: true,
             };
           }
-          if (typeof args?.windowSeconds === "number") {
-            currentWindowSeconds = args.windowSeconds;
+          const request = args?.request as { window_seconds?: number } | undefined;
+          if (typeof request?.window_seconds === "number") {
+            currentWindowSeconds = request.window_seconds;
           }
           return baseSnapshot(currentWindowSeconds);
         }

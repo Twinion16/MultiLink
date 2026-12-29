@@ -1,6 +1,7 @@
 import type {
   AdapterClass,
   AppSettings,
+  AppSettingsPatch,
   BackendCapabilities,
   ConnectDryRunPlan,
   DashboardSnapshot,
@@ -14,6 +15,7 @@ import type {
   ProbeRequest,
 } from "@/contracts/backend";
 import { buildDemoSnapshot, DEFAULT_DEMO_SETTINGS, DEMO_SCENARIOS } from "./demo-data";
+import { applySettingsPatch } from "@/lib/settings";
 import type { BackendAdapter, DemoScenarioId, DemoScenarioMeta } from "./types";
 
 function cloneSettings(settings: AppSettings): AppSettings {
@@ -267,7 +269,8 @@ export class DemoBackendAdapter implements BackendAdapter {
     return cloneSettings(this.settings);
   }
 
-  async updateSettings(next: AppSettings): Promise<AppSettings> {
+  async updateSettings(patch: AppSettingsPatch): Promise<AppSettings> {
+    const next = applySettingsPatch(this.settings, patch);
     if (next.configured_inner_mtu < 576 || next.configured_inner_mtu > 1400) {
       throw {
         code: "VALIDATION_ERROR",

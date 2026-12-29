@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
+import requests from "../contract/ipc-requests.json" with { type: "json" };
 
 // Drives the compiled Tauri executable through WebView2's DevTools port, so the
 // real Rust commands, CSP and capability file are exercised instead of a mock.
@@ -63,18 +64,33 @@ test("built Tauri app reaches the Rust stubs and reports them as not connected",
   await expect(banner.getByTitle(/Tauri IPC host shell is ready/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Connect Unavailable" })).toBeDisabled();
 
-  const disconnectError = await page.evaluate(() =>
-    (
-      window as unknown as {
-        __TAURI_INTERNALS__: { invoke: (cmd: string) => Promise<unknown> };
-      }
-    ).__TAURI_INTERNALS__
-      .invoke("ml_disconnect")
-      .then(
-        () => null,
-        (err: unknown) => err,
-      ),
+  const send = (command: string, args: object) =>
+    page.evaluate(
+      ([cmd, payload]) =>
+        (
+          window as unknown as {
+            __TAURI_INTERNALS__: { invoke: (cmd: string, args: object) => Promise<unknown> };
+          }
+        ).__TAURI_INTERNALS__
+          .invoke(cmd, payload)
+          .then(
+            () => null,
+            (err: unknown) => err,
+          ),
+      [command, args] as const,
+    );
+
+  // UT-10: every argument the frontend sends is accepted by the real command.
+  for (const { command, args } of requests.filter((r) => r.command !== "ml_get_capabilities")) {
+    expect(await send(command, args), command).toMatchObject({ code: "BACKEND_NOT_CONNECTED" });
+  }
+  // UT-10: a wrong name is an error, not a silently ignored argument.
+  expect(await send("ml_get_snapshot", { windowSeconds: 60 })).toContain("request");
+  expect(await send("ml_get_snapshot", { request: { windowSeconds: 60 } })).toContain(
+    "windowSeconds",
   );
-  expect(disconnectError).toMatchObject({ code: "BACKEND_NOT_CONNECTED" });
+  expect(
+    await send("ml_connect", { request: { plan_id: "plan-1", confirmed: false } }),
+  ).toMatchObject({ code: "VALIDATION_ERROR" });
   await browser.close();
 });

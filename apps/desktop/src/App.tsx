@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { isTauriRuntime } from "@/adapters/tauri-ipc";
 import type { DemoScenarioId } from "@/adapters/types";
+import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
 import {
   EvidenceSourceBadge,
   LifecycleBadge,
@@ -37,6 +38,7 @@ import { SelectField } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AppStateProvider, useAppState } from "@/context/AppStateContext";
 import type { EvidenceSource } from "@/contracts/backend";
+import { hasEdits } from "@/lib/settings";
 import { getTruthBannerState } from "@/lib/telemetry";
 import { OverviewScreen } from "@/screens/OverviewScreen";
 
@@ -110,6 +112,7 @@ function DesktopShell() {
     theme,
     connectPlan,
     diagnosticsPreview,
+    settingsEdits,
     sessionPossible,
     connecting,
     canConnect,
@@ -271,12 +274,13 @@ function DesktopShell() {
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = activeScreen === item.id;
+                const unsaved = item.id === "settings" && hasEdits(settingsEdits);
                 return (
                   <Tooltip key={item.id}>
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        aria-label={item.label}
+                        aria-label={unsaved ? `${item.label}, unsaved changes` : item.label}
                         aria-current={active ? "page" : undefined}
                         onClick={() => setActiveScreen(item.id)}
                         className={`relative flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer ${
@@ -287,6 +291,12 @@ function DesktopShell() {
                       >
                         <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span className="hidden md:inline truncate">{item.label}</span>
+                        {unsaved ? (
+                          <span
+                            aria-hidden="true"
+                            className="ml-auto h-2 w-2 shrink-0 rounded-full bg-[var(--status-warn)]"
+                          />
+                        ) : null}
                       </button>
                     </TooltipTrigger>
                     <TooltipContent side="right">
@@ -448,15 +458,21 @@ function DesktopShell() {
           ) : null}
 
           <main className="flex-1 overflow-y-auto p-5">
-            <Suspense fallback={<ScreenLoadingPanel label="Loading screen view..." />}>
-              {activeScreen === "overview" ? <OverviewScreen onNavigate={setActiveScreen} /> : null}
-              {activeScreen === "connections" ? (
-                <ConnectionsScreen onNavigate={setActiveScreen} />
-              ) : null}
-              {activeScreen === "analytics" ? <AnalyticsScreen /> : null}
-              {activeScreen === "settings" ? <SettingsScreen onNavigate={setActiveScreen} /> : null}
-              {activeScreen === "diagnostics" ? <DiagnosticsScreen /> : null}
-            </Suspense>
+            <ErrorBoundary
+              key={activeScreen}
+              title="This screen could not be shown"
+              detail="The other screens and the Disconnect button still work."
+            >
+              <Suspense fallback={<ScreenLoadingPanel label="Loading screen view..." />}>
+                {activeScreen === "overview" ? <OverviewScreen onNavigate={setActiveScreen} /> : null}
+                {activeScreen === "connections" ? (
+                  <ConnectionsScreen onNavigate={setActiveScreen} />
+                ) : null}
+                {activeScreen === "analytics" ? <AnalyticsScreen /> : null}
+                {activeScreen === "settings" ? <SettingsScreen onNavigate={setActiveScreen} /> : null}
+                {activeScreen === "diagnostics" ? <DiagnosticsScreen /> : null}
+              </Suspense>
+            </ErrorBoundary>
           </main>
         </div>
       </div>
