@@ -2,51 +2,67 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * Text and status colours reach 4.5:1 on every background and on their own soft tint.
+ * The *-solid colours are fills that carry white text.
+ */
 :root {
-  --bg-canvas: #f4f6f9;
+  color-scheme: light;
+  --bg-canvas: #f3f5f8;
   --bg-surface: #ffffff;
-  --bg-elevated: #eaeff5;
-  --bg-recessed: #e3e9f0;
-  --border-subtle: #d0d7e2;
-  --border-strong: #b4bfd0;
-  --text-primary: #111827;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
-  --accent-primary: #0969da;
+  --bg-elevated: #e9eef5;
+  --bg-recessed: #e1e7ef;
+  --border-subtle: #cfd7e3;
+  --border-strong: #b0bccf;
+  --border-highlight: rgba(255, 255, 255, 0.75);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #59677c;
+  --accent-primary: #0859ba;
+  --accent-solid: #0969da;
   --accent-primary-fg: #ffffff;
-  --accent-soft: rgba(9, 105, 218, 0.1);
-  --status-ok: #1a7f37;
+  --accent-soft: rgba(9, 105, 218, 0.11);
+  --status-ok: #166b2e;
   --status-ok-soft: rgba(26, 127, 55, 0.11);
-  --status-warn: #9a6700;
+  --status-warn: #7d5400;
   --status-warn-soft: rgba(154, 103, 0, 0.12);
-  --status-error: #cf222e;
+  --status-info: #026396;
+  --status-info-soft: rgba(2, 132, 199, 0.11);
+  --status-error: #b21d28;
+  --danger-solid: #cf222e;
   --status-error-soft: rgba(207, 34, 46, 0.11);
-  --status-muted: #656d76;
+  --status-muted: #565d65;
   --status-muted-soft: rgba(101, 109, 118, 0.12);
   --font-sans: "IBM Plex Sans", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
 .dark {
-  --bg-canvas: #0d1117;
-  --bg-surface: #141920;
-  --bg-elevated: #1b222c;
+  color-scheme: dark;
+  --bg-canvas: #0c1016;
+  --bg-surface: #131921;
+  --bg-elevated: #1a222d;
   --bg-recessed: #090d12;
-  --border-subtle: #252e3a;
-  --border-strong: #344050;
+  --border-subtle: #242e3b;
+  --border-strong: #354253;
+  --border-highlight: rgba(255, 255, 255, 0.04);
   --text-primary: #e6edf3;
   --text-secondary: #9ba7b4;
-  --text-muted: #768390;
-  --accent-primary: #2f81f7;
+  --text-muted: #7f8b97;
+  --accent-primary: #5498f8;
+  --accent-solid: #1f6feb;
   --accent-primary-fg: #ffffff;
   --accent-soft: rgba(47, 129, 247, 0.14);
-  --status-ok: #2ea043;
+  --status-ok: #32ae49;
   --status-ok-soft: rgba(46, 160, 67, 0.14);
   --status-warn: #d29922;
   --status-warn-soft: rgba(210, 153, 34, 0.15);
-  --status-error: #f85149;
+  --status-info: #38bdf8;
+  --status-info-soft: rgba(56, 189, 248, 0.13);
+  --status-error: #f9655e;
+  --danger-solid: #da3633;
   --status-error-soft: rgba(248, 81, 73, 0.14);
-  --status-muted: #8b949e;
+  --status-muted: #939ba5;
   --status-muted-soft: rgba(139, 148, 158, 0.14);
 }
 
@@ -70,6 +86,31 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    scrollbar-color: var(--border-strong) transparent;
+    scrollbar-width: thin;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--text-primary);
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--border-strong);
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--text-muted);
   }
 
   button,
@@ -89,6 +130,19 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@keyframes subtlePulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.status-pulse {
+  animation: subtlePulse 1.6s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

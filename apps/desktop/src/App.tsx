@@ -18,11 +18,13 @@ import {
 } from "lucide-react";
 import { isTauriRuntime } from "@/adapters/tauri-ipc";
 import type { DemoScenarioId } from "@/adapters/types";
+import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
 import {
   EvidenceSourceBadge,
   LifecycleBadge,
   ScreenLoadingPanel,
 } from "@/components/shared/StatusHelpers";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -36,6 +38,8 @@ import { SelectField } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AppStateProvider, useAppState } from "@/context/AppStateContext";
 import type { EvidenceSource } from "@/contracts/backend";
+import { hasEdits } from "@/lib/settings";
+import { lifecycleLabel } from "@/lib/format";
 import { getTruthBannerState } from "@/lib/telemetry";
 import { OverviewScreen } from "@/screens/OverviewScreen";
 
@@ -52,7 +56,7 @@ const DiagnosticsScreen = lazy(() =>
   import("@/screens/DiagnosticsScreen").then((m) => ({ default: m.DiagnosticsScreen })),
 );
 
-type ScreenId = "overview" | "connections" | "analytics" | "settings" | "diagnostics";
+export type ScreenId = "overview" | "connections" | "analytics" | "settings" | "diagnostics";
 
 const NAV_ITEMS: Array<{
   id: ScreenId;
@@ -109,6 +113,11 @@ function DesktopShell() {
     theme,
     connectPlan,
     diagnosticsPreview,
+    settingsEdits,
+    sessionPossible,
+    connecting,
+    canConnect,
+    canDisconnect,
     switchAdapterMode,
     recheckBackend,
     retryLastAction,
@@ -135,19 +144,13 @@ function DesktopShell() {
     unavailableReason: capabilities?.unavailable_reason,
   });
 
-  const isConnected =
-    lifecycle === "connected" ||
-    lifecycle === "degraded" ||
+  const isTransitioning =
     lifecycle === "handshaking" ||
-    lifecycle === "reconnecting";
+    lifecycle === "discovering" ||
+    lifecycle === "reconnecting" ||
+    lifecycle === "disconnecting";
+  const showDisconnect = sessionPossible || connecting;
   const tunnelEnabled = Boolean(capabilities?.features.tunnel_control);
-  const canConnectAction =
-    !loading &&
-    tunnelEnabled &&
-    lifecycle !== "unavailable" &&
-    actionPending !== "connect" &&
-    actionPending !== "disconnect" &&
-    actionPending !== "plan";
   const tauriHostDetected = isTauriRuntime();
 
   const handleDownloadDiagnostics = () => {
@@ -172,6 +175,14 @@ function DesktopShell() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <div role="status" className="sr-only" data-testid="connection-announcement">
+        {snapshot
+          ? `Connection: ${lifecycleLabel(lifecycle)}${
+              snapshot.freshness.stale && lifecycle !== "unavailable" ? ". Showing old data." : ""
+            }`
+          : ""}
+      </div>
+
       {/* Truth / Evidence Mode Banner driven strictly by snapshot evidence_source */}
       <div
         role="region"
@@ -226,18 +237,26 @@ function DesktopShell() {
             </SelectField>
           ) : null}
 
-          <SelectField
-            aria-label="Backend data adapter"
-            value={adapterMode}
-            onChange={(e) => void switchAdapterMode(e.target.value as "demo" | "tauri-ipc")}
-            className="h-7 text-xs bg-[var(--bg-surface)]"
-          >
-            {adapterDescriptors.map((desc) => (
-              <option key={desc.mode} value={desc.mode}>
-                {desc.label}
-              </option>
-            ))}
-          </SelectField>
+          {adapterDescriptors.length > 1 ? (
+            <SelectField
+              aria-label="Backend data adapter"
+              value={adapterMode}
+              disabled={adapterMode !== "demo" && showDisconnect}
+              title={
+                adapterMode !== "demo" && showDisconnect
+                  ? "Disconnect the current session before changing the data source"
+                  : undefined
+              }
+              onChange={(e) => void switchAdapterMode(e.target.value as "demo" | "tauri-ipc")}
+              className="h-7 text-xs bg-[var(--bg-surface)]"
+            >
+              {adapterDescriptors.map((desc) => (
+                <option key={desc.mode} value={desc.mode}>
+                  {desc.label}
+                </option>
+              ))}
+            </SelectField>
+          ) : null}
         </div>
       </div>
 
@@ -245,7 +264,7 @@ function DesktopShell() {
       <div className="flex flex-1 min-h-0">
         <aside
           aria-label="Primary navigation"
-          className="flex w-16 md:w-56 shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+          className="flex w-16 md:w-56 shrink-0 flex-col justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]"
         >
           <div>
             <div className="flex h-14 items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 md:px-4">
@@ -264,22 +283,29 @@ function DesktopShell() {
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = activeScreen === item.id;
+                const unsaved = item.id === "settings" && hasEdits(settingsEdits);
                 return (
                   <Tooltip key={item.id}>
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        aria-label={item.label}
+                        aria-label={unsaved ? `${item.label}, unsaved changes` : item.label}
                         aria-current={active ? "page" : undefined}
                         onClick={() => setActiveScreen(item.id)}
-                        className={`flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm font-medium cursor-pointer ${
+                        className={`relative flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer ${
                           active
-                            ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
+                            ? "bg-[var(--accent-soft)] text-[var(--accent-primary)] before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-0.5 before:rounded-full before:bg-[var(--accent-primary)]"
                             : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                         }`}
                       >
                         <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span className="hidden md:inline truncate">{item.label}</span>
+                        {unsaved ? (
+                          <span
+                            aria-hidden="true"
+                            className="ml-auto h-2 w-2 shrink-0 rounded-full bg-[var(--status-warn)]"
+                          />
+                        ) : null}
                       </button>
                     </TooltipTrigger>
                     <TooltipContent side="right">
@@ -338,7 +364,7 @@ function DesktopShell() {
 
         {/* Right Workspace */}
         <div className="flex flex-1 min-w-0 flex-col">
-          <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5">
+          <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 sm:px-5">
             <div className="min-w-0">
               <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)] truncate">
                 {currentNav.label}
@@ -348,29 +374,40 @@ function DesktopShell() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2.5">
               {snapshot ? (
                 <>
                   <EvidenceSourceBadge source={snapshot.evidence_source} />
                   <LifecycleBadge state={snapshot.connection.lifecycle} />
+                  {snapshot.freshness.stale && lifecycle !== "unavailable" ? (
+                    <Badge tone="warn">Last known</Badge>
+                  ) : null}
                 </>
               ) : null}
 
-              {isConnected ? (
+              {showDisconnect ? (
                 <Button
                   variant="destructive"
                   size="sm"
-                  disabled={!canConnectAction}
+                  disabled={!canDisconnect}
                   onClick={() => void disconnect()}
                 >
                   <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{actionPending === "disconnect" ? "Disconnecting..." : "Disconnect"}</span>
+                  <span>
+                    {actionPending === "disconnect" || lifecycle === "disconnecting"
+                      ? "Disconnecting..."
+                      : connecting || lifecycle === "handshaking" || lifecycle === "reconnecting"
+                        ? "Cancel Connect"
+                        : lifecycle === "error"
+                          ? "Reset Session"
+                          : "Disconnect"}
+                  </span>
                 </Button>
               ) : (
                 <Button
                   variant="default"
                   size="sm"
-                  disabled={!canConnectAction}
+                  disabled={!canConnect || Boolean(connectPlan) || actionPending === "plan"}
                   title={
                     tunnelEnabled
                       ? "Review connection dry-run plan and connect"
@@ -382,7 +419,7 @@ function DesktopShell() {
                   <span>
                     {!tunnelEnabled
                       ? "Connect Unavailable"
-                      : actionPending === "plan"
+                      : isTransitioning || actionPending === "plan"
                         ? "Preparing..."
                         : "Connect"}
                   </span>
@@ -429,14 +466,22 @@ function DesktopShell() {
             </div>
           ) : null}
 
-          <main className="flex-1 overflow-y-auto p-5">
-            <Suspense fallback={<ScreenLoadingPanel label="Loading screen view..." />}>
-              {activeScreen === "overview" ? <OverviewScreen /> : null}
-              {activeScreen === "connections" ? <ConnectionsScreen /> : null}
-              {activeScreen === "analytics" ? <AnalyticsScreen /> : null}
-              {activeScreen === "settings" ? <SettingsScreen /> : null}
-              {activeScreen === "diagnostics" ? <DiagnosticsScreen /> : null}
-            </Suspense>
+          <main className="flex-1 overflow-y-auto p-3 sm:p-5">
+            <ErrorBoundary
+              key={activeScreen}
+              title="This screen could not be shown"
+              detail="The other screens and the Disconnect button still work."
+            >
+              <Suspense fallback={<ScreenLoadingPanel label="Loading screen view..." />}>
+                {activeScreen === "overview" ? <OverviewScreen onNavigate={setActiveScreen} /> : null}
+                {activeScreen === "connections" ? (
+                  <ConnectionsScreen onNavigate={setActiveScreen} />
+                ) : null}
+                {activeScreen === "analytics" ? <AnalyticsScreen /> : null}
+                {activeScreen === "settings" ? <SettingsScreen onNavigate={setActiveScreen} /> : null}
+                {activeScreen === "diagnostics" ? <DiagnosticsScreen /> : null}
+              </Suspense>
+            </ErrorBoundary>
           </main>
         </div>
       </div>

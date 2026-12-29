@@ -26,8 +26,11 @@ const ADAPTER_DESCRIPTORS: readonly AdapterDescriptor[] = [
 
 const customFactories = new Map<AdapterMode, AdapterFactory>();
 
+/** Release builds must never show simulated data, so the demo adapter is dev-only. */
+const DEMO_AVAILABLE = import.meta.env.DEV;
+
 export function listAdapterDescriptors(): readonly AdapterDescriptor[] {
-  return ADAPTER_DESCRIPTORS;
+  return ADAPTER_DESCRIPTORS.filter((d) => DEMO_AVAILABLE || d.mode !== "demo");
 }
 
 /**
@@ -46,7 +49,7 @@ export function registerBackendAdapterFactory(
 }
 
 export function defaultAdapterMode(): AdapterMode {
-  return isTauriRuntime() ? "tauri-ipc" : "demo";
+  return isTauriRuntime() || !DEMO_AVAILABLE ? "tauri-ipc" : "demo";
 }
 
 export function createBackendAdapter(mode: AdapterMode): BackendAdapter {
@@ -54,8 +57,8 @@ export function createBackendAdapter(mode: AdapterMode): BackendAdapter {
   if (custom) {
     return custom();
   }
-  if (mode === "tauri-ipc") {
-    return new TauriIpcAdapter();
+  if (import.meta.env.DEV && mode === "demo") {
+    return new DemoBackendAdapter();
   }
-  return new DemoBackendAdapter();
+  return new TauriIpcAdapter();
 }

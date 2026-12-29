@@ -1,6 +1,7 @@
 import type {
   AdapterClass,
   AppSettings,
+  AppSettingsPatch,
   BackendCapabilities,
   ConnectDryRunPlan,
   DashboardSnapshot,
@@ -16,8 +17,10 @@ import type {
 
 export type DemoScenarioId =
   | "multi-wan-4path"
+  | "single-wan"
   | "failover-outage"
   | "duplicate-subnet"
+  | "connecting-handshake"
   | "empty-adapters";
 
 export interface DemoScenarioMeta {
@@ -40,10 +43,10 @@ export interface BackendAdapter {
   runDoctor(overrides?: Record<string, AdapterClass>): Promise<DoctorReport>;
   runProbes(request?: ProbeRequest): Promise<ProbeReport>;
   planConnect(): Promise<ConnectDryRunPlan>;
-  connect(confirmed: boolean): Promise<DashboardSnapshot>;
+  connect(planId: string): Promise<DashboardSnapshot>;
   disconnect(): Promise<DashboardSnapshot>;
   getSettings(): Promise<AppSettings>;
-  updateSettings(settings: AppSettings): Promise<AppSettings>;
+  updateSettings(patch: AppSettingsPatch): Promise<AppSettings>;
   setPathPreference(patch: PathPreferencePatch): Promise<DashboardSnapshot>;
   exportDiagnosticsPreview(): Promise<DiagnosticBundlePreview>;
   subscribeSnapshots?(onSnapshot: (snapshot: DashboardSnapshot) => void): () => void;

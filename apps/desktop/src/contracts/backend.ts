@@ -176,6 +176,9 @@ export interface LifecycleEvent {
   lifecycle: ConnectionLifecycleState;
   reason: string | null;
   timestamp_utc: string;
+  /** Same counter as `FreshnessMeta.sequence`. */
+  instance_id?: string | null;
+  sequence?: number | null;
 }
 
 export interface ReorderStats {
@@ -255,6 +258,10 @@ export interface FreshnessMeta {
   age_ms: number | null;
   stale: boolean;
   note: string | null;
+  /** Changes when the backend restarts, so a reset `sequence` is not read as old data. */
+  instance_id?: string | null;
+  /** Increases with every snapshot and lifecycle event of one backend instance. */
+  sequence?: number | null;
 }
 
 export interface BondedPathView {
@@ -373,6 +380,8 @@ export interface DashboardSnapshot {
 }
 
 export interface ConnectDryRunPlan {
+  /** Single-use ID that `ml_connect` must return, so only a reviewed plan can run. */
+  plan_id: string;
   requires_elevation: boolean;
   simulated_only: boolean;
   selected_paths: Array<{
@@ -420,6 +429,28 @@ export interface AppSettings {
     minimize_to_tray: boolean;
     auto_refresh_discovery: boolean;
   };
+}
+
+/**
+ * Changed settings only. Omitted fields keep their stored value, so a save cannot undo a
+ * change made elsewhere. `null` removes one adapter override.
+ */
+export interface AppSettingsPatch
+  extends Partial<
+    Pick<
+      AppSettings,
+      | "bonding_mode"
+      | "policy"
+      | "redundant_copies"
+      | "reorder_timeout_ms"
+      | "configured_inner_mtu"
+      | "fallback_inner_mtu"
+      | "ipv6_policy"
+    >
+  > {
+  server?: Partial<Omit<AppSettings["server"], "psk_configured">>;
+  preferences?: Partial<AppSettings["preferences"]>;
+  adapter_overrides?: Record<string, AdapterClass | null>;
 }
 
 export interface DiagnosticBundlePreview {

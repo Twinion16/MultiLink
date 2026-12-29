@@ -23,6 +23,10 @@ try {
         Write-Host '=== MultiLink Desktop Playwright E2E ==='
         & npm run test:e2e
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        Write-Host '=== MultiLink Desktop Built-Bundle Smoke Test ==='
+        & npm run test:smoke
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
     Write-Host 'Desktop verification passed.'

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   type AdapterClass,
   type AppSettings,
+  type AppSettingsPatch,
   type BackendCapabilities,
   type ConnectDryRunPlan,
   type ContractError,
@@ -17,6 +18,14 @@ import {
   type ProbeReport,
   type ProbeRequest,
 } from "@/contracts/backend";
+import {
+  parseCapabilities,
+  parseConnectPlan,
+  parseDiagnosticEvent,
+  parseLifecycleEvent,
+  parseSettings,
+  parseSnapshot,
+} from "@/contracts/validate";
 import type { BackendAdapter } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -27,13 +36,53 @@ function normalizeContractError(err: unknown, fallbackMessage: string): Contract
   if (typeof err === "object" && err !== null && "code" in err && "message" in err) {
     return err as ContractError;
   }
+  // Tauri itself rejects with plain text, for example for a wrong argument or a denied command.
+  if (typeof err === "string") {
+    return { code: "INTERNAL_ERROR", message: err, action_hint: null, retryable: false };
+  }
   return {
     code: "BACKEND_NOT_CONNECTED",
     message: err instanceof Error ? err.message : fallbackMessage,
     action_hint:
-      "Start the MultiLink desktop via Tauri with OpenCode's backend wired, or switch to Demo Data mode.",
+      "Start the MultiLink desktop via Tauri with OpenCode's backend wired.",
     retryable: false,
   };
+}
+
+function contractViolation(what: string, err: unknown): ContractError {
+  return {
+    code: "INTERNAL_ERROR",
+    message: `The backend sent an invalid ${what}: ${err instanceof Error ? err.message : String(err)}`,
+    action_hint: "The desktop app and the backend may be different versions.",
+    retryable: false,
+  };
+}
+
+/** A malformed snapshot becomes an explained "unavailable" state; it never reaches the screens. */
+function toSnapshot(value: unknown): DashboardSnapshot {
+  try {
+    const snapshot = parseSnapshot(value);
+    if (snapshot.evidence_source !== "demo") return snapshot;
+  } catch (err) {
+    const violation = contractViolation("snapshot", err);
+    return buildUnavailableSnapshot(violation.message, violation);
+  }
+  const demoError: ContractError = {
+    code: "INTERNAL_ERROR",
+    message:
+      "Real Tauri IPC returned unexpected 'demo' evidence source; refusing to display synthetic data as live.",
+    action_hint: "Check Rust backend telemetry serialization and evidence_source labeling.",
+    retryable: false,
+  };
+  return buildUnavailableSnapshot(demoError.message, demoError);
+}
+
+function parseOrThrow<T>(what: string, parse: (value: unknown) => T, value: unknown): T {
+  try {
+    return parse(value);
+  } catch (err) {
+    throw contractViolation(what, err);
+  }
 }
 
 export function buildUnavailableSnapshot(reason: string, error?: ContractError): DashboardSnapshot {
@@ -59,7 +108,7 @@ export function buildUnavailableSnapshot(reason: string, error?: ContractError):
           code: "BACKEND_NOT_CONNECTED",
           message: reason,
           action_hint:
-            "Wire multilink-core and multilinkd IPC in apps/desktop/src-tauri, or use Demo Data for UI inspection.",
+            "Wire multilink-core and multilinkd IPC in apps/desktop/src-tauri.",
           retryable: false,
         },
     },
@@ -71,7 +120,7 @@ export function buildUnavailableSnapshot(reason: string, error?: ContractError):
       handshake_protocol: "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s",
       server_key_fingerprint: null,
       psk_configured: false,
-      replay_window_bits: 1024,
+      replay_window_bits: 4096,
       effective_inner_mtu: null,
       configured_inner_mtu: 1400,
     },
@@ -139,7 +188,11 @@ export class TauriIpcAdapter implements BackendAdapter {
       };
     }
     try {
-      return await invoke<BackendCapabilities>("ml_get_capabilities");
+      return parseOrThrow(
+        "capability report",
+        parseCapabilities,
+        await invoke("ml_get_capabilities"),
+      );
     } catch (err) {
       const normalized = normalizeContractError(err, "Failed to query Tauri backend capabilities.");
       return {
@@ -172,20 +225,9 @@ export class TauriIpcAdapter implements BackendAdapter {
       );
     }
     try {
-      const snap = await invoke<DashboardSnapshot>("ml_get_snapshot", {
-        windowSeconds,
-      });
-      if (snap.evidence_source === "demo") {
-        const invalidSourceError: ContractError = {
-          code: "INTERNAL_ERROR",
-          message:
-            "Real Tauri IPC returned unexpected 'demo' evidence source; refusing to display synthetic data as live.",
-          action_hint: "Check Rust backend telemetry serialization and evidence_source labeling.",
-          retryable: false,
-        };
-        return buildUnavailableSnapshot(invalidSourceError.message, invalidSourceError);
-      }
-      return snap;
+      return toSnapshot(
+        await invoke("ml_get_snapshot", { request: { window_seconds: windowSeconds } }),
+      );
     } catch (err) {
       const ce = normalizeContractError(err, "Snapshot unavailable from Rust backend.");
       return buildUnavailableSnapshot(ce.message, ce);
@@ -193,39 +235,49 @@ export class TauriIpcAdapter implements BackendAdapter {
   }
 
   async discoverAdapters(overrides?: Record<string, AdapterClass>): Promise<DiscoverySnapshot> {
-    return this.callTauri<DiscoverySnapshot>("ml_discover_adapters", { overrides });
+    return this.callTauri<DiscoverySnapshot>("ml_discover_adapters", { request: { overrides } });
   }
 
   async runDoctor(overrides?: Record<string, AdapterClass>): Promise<DoctorReport> {
-    return this.callTauri<DoctorReport>("ml_run_doctor", { overrides });
+    return this.callTauri<DoctorReport>("ml_run_doctor", { request: { overrides } });
   }
 
   async runProbes(request?: ProbeRequest): Promise<ProbeReport> {
-    return this.callTauri<ProbeReport>("ml_run_probes", request ? { ...request } : {});
+    return this.callTauri<ProbeReport>("ml_run_probes", { request: request ?? {} });
   }
 
   async planConnect(): Promise<ConnectDryRunPlan> {
-    return this.callTauri<ConnectDryRunPlan>("ml_plan_connect");
+    return parseOrThrow(
+      "connection plan",
+      parseConnectPlan,
+      await this.callTauri("ml_plan_connect"),
+    );
   }
 
-  async connect(confirmed: boolean): Promise<DashboardSnapshot> {
-    return this.callTauri<DashboardSnapshot>("ml_connect", { confirmed });
+  async connect(planId: string): Promise<DashboardSnapshot> {
+    return toSnapshot(
+      await this.callTauri("ml_connect", { request: { plan_id: planId, confirmed: true } }),
+    );
   }
 
   async disconnect(): Promise<DashboardSnapshot> {
-    return this.callTauri<DashboardSnapshot>("ml_disconnect");
+    return toSnapshot(await this.callTauri("ml_disconnect"));
   }
 
   async getSettings(): Promise<AppSettings> {
-    return this.callTauri<AppSettings>("ml_get_settings");
+    return parseOrThrow("settings reply", parseSettings, await this.callTauri("ml_get_settings"));
   }
 
-  async updateSettings(settings: AppSettings): Promise<AppSettings> {
-    return this.callTauri<AppSettings>("ml_update_settings", { settings });
+  async updateSettings(patch: AppSettingsPatch): Promise<AppSettings> {
+    return parseOrThrow(
+      "settings reply",
+      parseSettings,
+      await this.callTauri("ml_update_settings", { patch }),
+    );
   }
 
   async setPathPreference(patch: PathPreferencePatch): Promise<DashboardSnapshot> {
-    return this.callTauri<DashboardSnapshot>("ml_set_path_preference", { ...patch });
+    return toSnapshot(await this.callTauri("ml_set_path_preference", { patch }));
   }
 
   async exportDiagnosticsPreview(): Promise<DiagnosticBundlePreview> {
@@ -233,27 +285,37 @@ export class TauriIpcAdapter implements BackendAdapter {
   }
 
   subscribeSnapshots(onSnapshot: (snapshot: DashboardSnapshot) => void): () => void {
-    return this.subscribeTauriEvent<DashboardSnapshot>(IPC_EVENT_NAMES.SNAPSHOT, onSnapshot);
+    return this.subscribeTauriEvent(IPC_EVENT_NAMES.SNAPSHOT, toSnapshot, onSnapshot);
   }
 
   subscribeLifecycle(onLifecycle: (event: LifecycleEvent) => void): () => void {
-    return this.subscribeTauriEvent<LifecycleEvent>(IPC_EVENT_NAMES.LIFECYCLE, onLifecycle);
+    return this.subscribeTauriEvent(IPC_EVENT_NAMES.LIFECYCLE, parseLifecycleEvent, onLifecycle);
   }
 
   subscribeLogs(onLog: (event: DiagnosticEvent) => void): () => void {
-    return this.subscribeTauriEvent<DiagnosticEvent>(IPC_EVENT_NAMES.LOG, onLog);
+    return this.subscribeTauriEvent(IPC_EVENT_NAMES.LOG, parseDiagnosticEvent, onLog);
   }
 
-  private subscribeTauriEvent<T>(eventName: string, handler: (payload: T) => void): () => void {
+  private subscribeTauriEvent<T>(
+    eventName: string,
+    parse: (payload: unknown) => T,
+    handler: (payload: T) => void,
+  ): () => void {
     if (!isTauriRuntime()) {
       return () => {};
     }
     let active = true;
     let unlistenFn: (() => void) | undefined;
-    void listen<T>(eventName, (event) => {
-      if (active) {
-        handler(event.payload);
+    void listen<unknown>(eventName, (event) => {
+      if (!active) return;
+      let payload: T;
+      try {
+        payload = parse(event.payload);
+      } catch (err) {
+        console.warn(contractViolation(`${eventName} event`, err).message);
+        return;
       }
+      handler(payload);
     })
       .then((unlisten) => {
         if (active) {

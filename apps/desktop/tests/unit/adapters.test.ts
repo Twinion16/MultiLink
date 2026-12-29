@@ -66,7 +66,7 @@ describe("DemoBackendAdapter contract semantics", () => {
     const plan = await adapter.planConnect();
     expect(plan.planned_actions.length).toBeGreaterThan(0);
 
-    await expect(adapter.connect(false)).rejects.toMatchObject({
+    await expect(adapter.connect("unknown-plan")).rejects.toMatchObject({
       code: "VALIDATION_ERROR",
     });
 
@@ -76,9 +76,11 @@ describe("DemoBackendAdapter contract semantics", () => {
     expect(disconnected.aggregate.download_bps).toBeNull();
     expect(disconnected.aggregate.upload_bps).toBeNull();
 
-    const reconnected = await adapter.connect(true);
+    const { plan_id } = await adapter.planConnect();
+    const reconnected = await adapter.connect(plan_id);
     expect(reconnected.connection.lifecycle).toBe("connected");
     expect(reconnected.aggregate.combined_bps).toBeGreaterThan(0);
+    await expect(adapter.connect(plan_id)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
   it("validates settings boundaries against PROTOCOL.md limits", async () => {
@@ -100,6 +102,24 @@ describe("DemoBackendAdapter contract semantics", () => {
     });
     expect(valid.configured_inner_mtu).toBe(1280);
     expect(valid.reorder_timeout_ms).toBe(12);
+  });
+
+  it("models single-wan, connecting-handshake, and empty-adapters states honestly", async () => {
+    const adapter = new DemoBackendAdapter();
+
+    const single = await adapter.setDemoScenario("single-wan");
+    expect(single.connection.lifecycle).toBe("connected");
+    expect(single.aggregate.active_paths).toBe(1);
+
+    const connecting = await adapter.setDemoScenario("connecting-handshake");
+    expect(connecting.connection.lifecycle).toBe("handshaking");
+    expect(connecting.connection.session_id).toBeNull();
+    expect(connecting.aggregate.download_bps).toBeNull();
+    expect(connecting.aggregate.upload_bps).toBeNull();
+
+    const empty = await adapter.setDemoScenario("empty-adapters");
+    expect(empty.connection.lifecycle).toBe("disconnected");
+    expect(empty.paths.filter((p) => p.bonding_state !== "excluded")).toHaveLength(0);
   });
 
   it("redacts secrets in diagnostic bundle previews", async () => {
@@ -125,7 +145,7 @@ describe("TauriIpcAdapter honest unavailable state without Tauri host", () => {
     expect(snap.aggregate.upload_bps).toBeNull();
     expect(snap.paths).toHaveLength(0);
 
-    await expect(adapter.connect(true)).rejects.toMatchObject({
+    await expect(adapter.connect("plan-1")).rejects.toMatchObject({
       code: "BACKEND_NOT_CONNECTED",
     });
 

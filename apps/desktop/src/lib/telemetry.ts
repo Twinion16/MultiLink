@@ -48,7 +48,7 @@ export function getTruthBannerState(params: {
     case "simulated":
       return {
         tone: "warn",
-        badge: "SIMULATED",
+        badge: stale ? "SIMULATED (STALE)" : "SIMULATED",
         summary:
           "Deterministic virtual-clock simulation — not a live internet or Windows Wintun measurement.",
         detail: staleNote ?? null,
@@ -56,9 +56,10 @@ export function getTruthBannerState(params: {
     case "local":
       return {
         tone: "warn",
-        badge: "LOCAL (SHARED UPLINK)",
-        summary:
-          "Connected to local M1/M3 host or loopback/WSL2 integration telemetry — not multi-ISP field bonding.",
+        badge: stale ? "LOCAL (STALE)" : "LOCAL (SHARED UPLINK)",
+        summary: stale
+          ? "Local session telemetry is stale — awaiting update from Rust service."
+          : "Connected to local M1/M3 host or loopback/WSL2 integration telemetry — not multi-ISP field bonding.",
         detail: staleNote ?? null,
       };
     case "field":
@@ -153,6 +154,8 @@ export function applyLifecycleEvent(
     freshness: {
       ...snapshot.freshness,
       captured_at_utc: event.timestamp_utc,
+      instance_id: event.instance_id ?? snapshot.freshness.instance_id,
+      sequence: event.sequence ?? snapshot.freshness.sequence,
     },
     connection: {
       ...snapshot.connection,

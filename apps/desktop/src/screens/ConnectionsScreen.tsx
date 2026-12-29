@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
+import type { ScreenId } from "@/App";
 import {
   AdapterClassIcon,
   PathStateBadge,
   ScreenLoadingPanel,
+  StateNotice,
   UnavailableStatePanel,
 } from "@/components/shared/StatusHelpers";
 import { Badge } from "@/components/ui/badge";
@@ -35,7 +37,7 @@ const OVERRIDE_CLASSES: AdapterClass[] = [
   "other",
 ];
 
-export function ConnectionsScreen() {
+export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId) => void }) {
   const {
     snapshot,
     settings,
@@ -52,6 +54,7 @@ export function ConnectionsScreen() {
   const [overrideClass, setOverrideClass] = useState<AdapterClass>("usb_tether");
 
   const paths = snapshot?.paths ?? [];
+  const wanPaths = paths.filter((p) => p.bonding_state !== "excluded");
   const isUnavailable =
     snapshot?.connection.lifecycle === "unavailable" ||
     snapshot?.evidence_source === "unavailable";
@@ -107,6 +110,7 @@ export function ConnectionsScreen() {
               <button
                 key={key}
                 type="button"
+                aria-pressed={filter === key}
                 onClick={() => setFilter(key)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
                   filter === key
@@ -119,8 +123,8 @@ export function ConnectionsScreen() {
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative w-56">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="relative w-56 max-w-full">
               <Search
                 className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--text-muted)]"
                 aria-hidden="true"
@@ -169,7 +173,7 @@ export function ConnectionsScreen() {
       {isUnavailable ? (
         <UnavailableStatePanel
           title="Interface discovery unavailable"
-          detail="Connect the Rust backend (`multilink-core`) via Tauri IPC or switch to Demo Data mode to inspect interface cards."
+          detail="Connect the Rust backend (`multilink-core`) via Tauri IPC to inspect interface cards."
           busy={loading}
           onRecheck={() => void recheckBackend()}
         />
@@ -200,6 +204,21 @@ export function ConnectionsScreen() {
         </Panel>
       ) : (
         <div className="space-y-3">
+          {!isUnavailable ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--text-secondary)] tabular-nums">
+              <span role="status">
+                Showing <strong className="text-[var(--text-primary)]">{filtered.length}</strong> of{" "}
+                {paths.length} discovered interfaces ({wanPaths.length} WAN pool ·{" "}
+                {paths.length - wanPaths.length} system/excluded)
+              </span>
+              {wanPaths.length === 1 ? (
+                <span className="text-[var(--status-info)] font-medium">
+                  Single WAN path active — add another uplink to bond bandwidth
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
           {!canModifyPaths ? (
             <div
               role="status"
@@ -208,6 +227,20 @@ export function ConnectionsScreen() {
               <strong>Read-only paths:</strong> Active backend lacks tunnel control capability — path toggles, backup mode, and priority edits are disabled.
             </div>
           ) : null}
+          {wanPaths.length === 0 ? (
+            <StateNotice
+              tone="warn"
+              title="No eligible WAN adapters discovered"
+              detail="Only system, virtual, or loopback adapters are currently listed. Check physical cables, Wi-Fi connectivity, or USB tethering drivers."
+              action={
+                onNavigate ? (
+                  <Button variant="outline" size="sm" onClick={() => onNavigate("diagnostics")}>
+                    Open Diagnostics
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : null}
           {isDisconnected ? (
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-2.5 text-xs text-[var(--text-secondary)]">
               <strong className="text-[var(--text-primary)]">Tunnel disconnected:</strong> Discovered interfaces reflect current Windows state, while tunnel speed, RTT, and loss remain unmeasured (—).
@@ -215,7 +248,7 @@ export function ConnectionsScreen() {
           ) : null}
         <div
           className="grid gap-4"
-          style={{ gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))" }}
+          style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 340px), 1fr))" }}
         >
           {filtered.map((path) => {
             const totalData =
@@ -247,9 +280,9 @@ export function ConnectionsScreen() {
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <h3 className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                          <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">
                             {path.name}
-                          </h3>
+                          </h2>
                           <Badge tone="neutral">{adapterClassLabel(path.adapter_class)}</Badge>
                         </div>
                         <p className="truncate text-xs text-[var(--text-secondary)]" title={path.description}>
@@ -460,6 +493,14 @@ export function ConnectionsScreen() {
                         onClick={() => void applyManualOverride(path.name, overrideClass)}
                       >
                         Apply
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => setOverrideTarget(null)}
+                      >
+                        Cancel
                       </Button>
                     </div>
                   ) : null}

@@ -1,6 +1,7 @@
 import type {
   AdapterClass,
   AppSettings,
+  AppSettingsPatch,
   BackendCapabilities,
   ConnectDryRunPlan,
   DashboardSnapshot,
@@ -14,6 +15,7 @@ import type {
   ProbeRequest,
 } from "@/contracts/backend";
 import { buildDemoSnapshot, DEFAULT_DEMO_SETTINGS, DEMO_SCENARIOS } from "./demo-data";
+import { applySettingsPatch } from "@/lib/settings";
 import type { BackendAdapter, DemoScenarioId, DemoScenarioMeta } from "./types";
 
 function cloneSettings(settings: AppSettings): AppSettings {
@@ -27,6 +29,9 @@ export class DemoBackendAdapter implements BackendAdapter {
   private lifecycleOverride: DashboardSnapshot["connection"]["lifecycle"] | undefined;
   private uptimeSeconds = 1842;
   private tick = 0;
+  private readonly instanceId = `demo-${Date.now()}`;
+  private sequence = 0;
+  private openPlanId: string | null = null;
   private windowSeconds = 60;
   private settings: AppSettings = cloneSettings(DEFAULT_DEMO_SETTINGS);
   private lastProbes: ProbeReport | null = null;
@@ -92,8 +97,10 @@ export class DemoBackendAdapter implements BackendAdapter {
   async setDemoScenario(scenario: DemoScenarioId): Promise<DashboardSnapshot> {
     this.scenario = scenario;
     this.lastProbes = null;
-    if (scenario === "empty-adapters") {
+    if (scenario === "empty-adapters" || scenario === "connecting-handshake") {
       this.connected = false;
+    } else {
+      this.connected = true;
     }
     this.pushEvent("info", "system", `Switched demo scenario to '${scenario}'.`);
     const snap = await this.getSnapshot();
@@ -105,7 +112,8 @@ export class DemoBackendAdapter implements BackendAdapter {
     if (windowSeconds !== undefined) {
       this.windowSeconds = windowSeconds;
     }
-    return buildDemoSnapshot({
+    this.sequence += 1;
+    const snapshot = buildDemoSnapshot({
       scenario: this.scenario,
       connected: this.connected,
       lifecycleOverride: this.lifecycleOverride,
@@ -116,6 +124,9 @@ export class DemoBackendAdapter implements BackendAdapter {
       events: [...this.events],
       probes: this.lastProbes,
     });
+    snapshot.freshness.instance_id = this.instanceId;
+    snapshot.freshness.sequence = this.sequence;
+    return snapshot;
   }
 
   async discoverAdapters(overrides?: Record<string, AdapterClass>): Promise<DiscoverySnapshot> {
@@ -170,7 +181,9 @@ export class DemoBackendAdapter implements BackendAdapter {
   async planConnect(): Promise<ConnectDryRunPlan> {
     const snap = await this.getSnapshot();
     const eligible = snap.paths.filter((p) => p.enabled && p.bonding_state !== "excluded");
+    this.openPlanId = crypto.randomUUID();
     return {
+      plan_id: this.openPlanId,
       requires_elevation: true,
       simulated_only: true,
       selected_paths: eligible.map((p) => ({
@@ -213,15 +226,16 @@ export class DemoBackendAdapter implements BackendAdapter {
     };
   }
 
-  async connect(confirmed: boolean): Promise<DashboardSnapshot> {
-    if (!confirmed) {
+  async connect(planId: string): Promise<DashboardSnapshot> {
+    if (planId !== this.openPlanId) {
       throw {
         code: "VALIDATION_ERROR",
-        message: "Connection requires explicit confirmation after reviewing the dry-run plan.",
-        action_hint: "Confirm the connect plan dialog to continue.",
+        message: "This connection plan is no longer valid.",
+        action_hint: "Review a new plan before connecting.",
         retryable: true,
       };
     }
+    this.openPlanId = null;
     if (this.scenario === "empty-adapters") {
       throw {
         code: "DISCOVERY_FAILED",
@@ -255,7 +269,8 @@ export class DemoBackendAdapter implements BackendAdapter {
     return cloneSettings(this.settings);
   }
 
-  async updateSettings(next: AppSettings): Promise<AppSettings> {
+  async updateSettings(patch: AppSettingsPatch): Promise<AppSettings> {
+    const next = applySettingsPatch(this.settings, patch);
     if (next.configured_inner_mtu < 576 || next.configured_inner_mtu > 1400) {
       throw {
         code: "VALIDATION_ERROR",
@@ -387,6 +402,8 @@ export class DemoBackendAdapter implements BackendAdapter {
       lifecycle,
       reason,
       timestamp_utc: new Date().toISOString(),
+      instance_id: this.instanceId,
+      sequence: this.sequence,
     };
     for (const listener of this.lifecycleListeners) {
       listener(event);

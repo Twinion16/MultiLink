@@ -37,7 +37,7 @@ export function AnalyticsScreen() {
     return (
       <UnavailableStatePanel
         title="Analytics unavailable without an active telemetry stream"
-        detail="Connect the Rust telemetry backend via Tauri IPC or switch to Demo Data mode to inspect charts."
+        detail="Connect the Rust telemetry backend via Tauri IPC to inspect charts."
         busy={loading}
         onRecheck={() => void recheckBackend()}
       />
@@ -78,7 +78,7 @@ export function AnalyticsScreen() {
         </div>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel>
           <PanelHeader>
             <PanelTitle>Aggregate Bandwidth History</PanelTitle>
@@ -135,7 +135,7 @@ export function AnalyticsScreen() {
         </Panel>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <Panel className="lg:col-span-5">
           <PanelHeader>
             <PanelTitle>Connection Availability</PanelTitle>
@@ -158,44 +158,50 @@ export function AnalyticsScreen() {
             </span>
           </PanelHeader>
           <PanelBody className="space-y-4">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                  <tr>
-                    <th className="py-2 pr-3 font-medium">Adapter</th>
-                    <th className="px-3 py-2 font-medium text-right">RX</th>
-                    <th className="px-3 py-2 font-medium text-right">TX</th>
-                    <th className="px-3 py-2 font-medium text-right">Total</th>
-                    <th className="pl-3 py-2 font-medium text-right">Current Rate</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {wanPaths.map((p) => (
-                    <tr key={p.adapter_luid}>
-                      <td className="py-2 pr-3 font-medium text-[var(--text-primary)]">{p.name}</td>
-                      <td className="px-3 py-2 text-right tabular-nums text-[var(--text-secondary)]">
-                        {formatBytes(p.rx_bytes)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-[var(--text-secondary)]">
-                        {formatBytes(p.tx_bytes)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums font-medium text-[var(--text-primary)]">
-                        {formatBytes(
-                          p.rx_bytes !== null && p.tx_bytes !== null ? p.rx_bytes + p.tx_bytes : null,
-                        )}
-                      </td>
-                      <td className="pl-3 py-2 text-right tabular-nums text-[var(--text-secondary)]">
-                        {formatMbps(
-                          p.download_bps !== null && p.upload_bps !== null
-                            ? p.download_bps + p.upload_bps
-                            : null,
-                        )}
-                      </td>
+            {wanPaths.length === 0 ? (
+              <div className="rounded border border-dashed border-[var(--border-subtle)] p-5 text-center text-xs text-[var(--text-muted)]">
+                No eligible WAN adapters discovered in this snapshot — per-adapter byte counters and link rates will appear once interfaces are active.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                    <tr>
+                      <th className="py-2 pr-3 font-medium">Adapter</th>
+                      <th className="px-3 py-2 font-medium text-right">RX</th>
+                      <th className="px-3 py-2 font-medium text-right">TX</th>
+                      <th className="px-3 py-2 font-medium text-right">Total</th>
+                      <th className="pl-3 py-2 font-medium text-right">Current Rate</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {wanPaths.map((p) => (
+                      <tr key={p.adapter_luid}>
+                        <td className="py-2 pr-3 font-medium text-[var(--text-primary)]">{p.name}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-[var(--text-secondary)]">
+                          {formatBytes(p.rx_bytes)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-[var(--text-secondary)]">
+                          {formatBytes(p.tx_bytes)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums font-medium text-[var(--text-primary)]">
+                          {formatBytes(
+                            p.rx_bytes !== null && p.tx_bytes !== null ? p.rx_bytes + p.tx_bytes : null,
+                          )}
+                        </td>
+                        <td className="pl-3 py-2 text-right tabular-nums text-[var(--text-secondary)]">
+                          {formatMbps(
+                            p.download_bps !== null && p.upload_bps !== null
+                              ? p.download_bps + p.upload_bps
+                              : null,
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             {aggregate.reorder ? (
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
@@ -224,7 +230,11 @@ export function AnalyticsScreen() {
                   </div>
                 </div>
               </div>
-            ) : null}
+            ) : (
+              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 text-xs text-[var(--text-muted)]">
+                Reorder buffer counters remain unmeasured (—) until an active tunnel session receives packets.
+              </div>
+            )}
           </PanelBody>
         </Panel>
       </div>

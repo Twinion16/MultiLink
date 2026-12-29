@@ -20,6 +20,11 @@ export const DEMO_SCENARIOS: DemoScenarioMeta[] = [
     summary: "Wi-Fi + 2 Android USB tethers + Gigabit Ethernet standby",
   },
   {
+    id: "single-wan",
+    label: "Single Active Path (Demo)",
+    summary: "Single Wi-Fi link only; illustrates zero bonding gain without a 2nd WAN",
+  },
+  {
     id: "failover-outage",
     label: "Path Outage & Failover (Demo)",
     summary: "USB Tether A dead, Ethernet backup promoted automatically",
@@ -28,6 +33,11 @@ export const DEMO_SCENARIOS: DemoScenarioMeta[] = [
     id: "duplicate-subnet",
     label: "Duplicate USB Subnets Warning (Demo)",
     summary: "Two Android RNDIS devices sharing 192.168.42.0/24 & gateway",
+  },
+  {
+    id: "connecting-handshake",
+    label: "Handshaking / Connecting (Demo)",
+    summary: "Active Noise IKpsk2 handshake before session telemetry begins",
   },
   {
     id: "empty-adapters",
@@ -88,6 +98,68 @@ function makeAdapters(scenario: DemoScenarioId, overrides: Record<string, Adapte
         receive_link_speed_bps: 1_073_741_824,
         transmit_link_speed_bps: 1_073_741_824,
         counters: { rx_bytes: 0, tx_bytes: 0, rx_unicast_packets: 0, tx_unicast_packets: 0 },
+        notes: [],
+      },
+    ];
+  }
+
+  if (scenario === "single-wan") {
+    return [
+      {
+        name: "WiFi",
+        description: "Intel(R) Dual Band Wireless-AC 8260",
+        if_index: 10,
+        ipv6_if_index: 10,
+        luid: "0x0047008000000000",
+        mac: null,
+        status: "up",
+        adapter_type: "Ieee80211",
+        classification: {
+          class: overrides["WiFi"] ?? overrides["10"] ?? "wifi",
+          confidence: overrides["WiFi"] ? "manual" : "high",
+          evidence: [
+            { kind: "pnp_bus", detail: "PCI" },
+            { kind: "pnp_service", detail: "Netwtw06" },
+          ],
+        },
+        ipv4_addresses: [{ address: "192.168.29.x", prefix_length: 24 }],
+        ipv6_addresses: [{ address: "fe80::10", prefix_length: 64 }],
+        gateways: ["192.168.29.1"],
+        dns_servers: ["1.1.1.1"],
+        ipv4_metric: 35,
+        ipv6_metric: 35,
+        mtu: 1500,
+        link_speed_bps: 780_000_000,
+        receive_link_speed_bps: 780_000_000,
+        transmit_link_speed_bps: 650_000_000,
+        counters: { rx_bytes: 512_000_000, tx_bytes: 128_000_000, rx_unicast_packets: 390_000, tx_unicast_packets: 140_000 },
+        notes: ["Single active WAN path — add another interface to enable bandwidth aggregation."],
+      },
+      {
+        name: "Loopback Pseudo-Interface 1",
+        description: "Software Loopback Interface 1",
+        if_index: 1,
+        ipv6_if_index: 1,
+        luid: "0x0018000000000000",
+        mac: null,
+        status: "up",
+        adapter_type: "SoftwareLoopback",
+        classification: {
+          class: "loopback",
+          confidence: "high",
+          evidence: [{ kind: "if_type", detail: "IF_TYPE_SOFTWARE_LOOPBACK (24)" }],
+        },
+        ipv4_addresses: [{ address: "127.0.0.1", prefix_length: 8 }],
+        ipv6_addresses: [{ address: "::1", prefix_length: 128 }],
+        gateways: [],
+        dns_servers: [],
+        ipv4_metric: 75,
+        ipv6_metric: 75,
+        mtu: 4294967295,
+        link_speed_bps: 1_073_741_824,
+        receive_link_speed_bps: 1_073_741_824,
+        transmit_link_speed_bps: 1_073_741_824,
+        counters: { rx_bytes: 1_200_000, tx_bytes: 1_200_000, rx_unicast_packets: 4_000, tx_unicast_packets: 4_000 },
         notes: [],
       },
     ];
@@ -657,22 +729,27 @@ export function buildDemoSnapshot(params: {
         : null,
   }));
 
+  const isHandshakeScenario = scenario === "connecting-handshake";
+  const effectiveConnected = connected && !isHandshakeScenario;
+
   const activePaths = paths.filter((p) => p.bonding_state === "ready" || p.bonding_state === "degraded");
   const standbyPaths = paths.filter((p) => p.bonding_state === "backup" || p.bonding_state === "standby");
 
-  const aggDl = connected ? activePaths.reduce((s, p) => s + (p.download_bps ?? 0), 0) : null;
-  const aggUl = connected ? activePaths.reduce((s, p) => s + (p.upload_bps ?? 0), 0) : null;
+  const aggDl = effectiveConnected ? activePaths.reduce((s, p) => s + (p.download_bps ?? 0), 0) : null;
+  const aggUl = effectiveConnected ? activePaths.reduce((s, p) => s + (p.upload_bps ?? 0), 0) : null;
   const combined = aggDl !== null && aggUl !== null ? aggDl + aggUl : null;
 
   const lifecycle: DashboardSnapshot["connection"]["lifecycle"] =
     lifecycleOverride ??
     (scenario === "empty-adapters"
       ? "disconnected"
-      : !connected
-        ? "disconnected"
-        : scenario === "failover-outage" || scenario === "duplicate-subnet"
-          ? "degraded"
-          : "connected");
+      : isHandshakeScenario
+        ? "handshaking"
+        : !effectiveConnected
+          ? "disconnected"
+          : scenario === "failover-outage" || scenario === "duplicate-subnet"
+            ? "degraded"
+            : "connected");
 
   const defaultProbes: ProbeReport = probes ?? {
     timestamp_utc: nowIso,
@@ -750,9 +827,9 @@ export function buildDemoSnapshot(params: {
       lifecycle,
       bonding_mode: settings.bonding_mode,
       policy: settings.policy,
-      session_id: connected ? "0x1000-DEMO" : null,
-      connected_since_utc: connected ? new Date(now - uptimeSeconds * 1000).toISOString() : null,
-      uptime_seconds: connected ? uptimeSeconds : null,
+      session_id: effectiveConnected ? "0x1000-DEMO" : null,
+      connected_since_utc: effectiveConnected ? new Date(now - uptimeSeconds * 1000).toISOString() : null,
+      uptime_seconds: effectiveConnected ? uptimeSeconds : null,
       reconnect_attempts: scenario === "failover-outage" ? 1 : 0,
       last_error:
         scenario === "empty-adapters"
@@ -767,17 +844,19 @@ export function buildDemoSnapshot(params: {
     server: {
       endpoint: `${settings.server.host}:${settings.server.port}`,
       label: "demo-agg-01 (simulated)",
-      status: !connected
-        ? "standby"
-        : scenario === "empty-adapters"
-          ? "unreachable"
-          : "online",
-      rtt_ms: connected ? 21.4 : null,
+      status: isHandshakeScenario
+        ? "handshaking"
+        : !effectiveConnected
+          ? "standby"
+          : scenario === "empty-adapters"
+            ? "unreachable"
+            : "online",
+      rtt_ms: effectiveConnected ? 21.4 : null,
       handshake_protocol: "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s",
       server_key_fingerprint: "9f84:b2c1:a03e:44d1:e72a",
       psk_configured: settings.server.psk_configured,
-      replay_window_bits: 1024,
-      effective_inner_mtu: connected ? Math.min(settings.configured_inner_mtu, 1400) : null,
+      replay_window_bits: 4096,
+      effective_inner_mtu: effectiveConnected ? Math.min(settings.configured_inner_mtu, 1400) : null,
       configured_inner_mtu: settings.configured_inner_mtu,
     },
     aggregate: {
@@ -785,17 +864,17 @@ export function buildDemoSnapshot(params: {
       upload_bps: aggUl,
       combined_bps: combined,
       sample_window_ms: 1000,
-      active_paths: activePaths.length,
+      active_paths: effectiveConnected ? activePaths.length : 0,
       standby_paths: standbyPaths.length,
       total_adapters: adapters.length,
-      total_rx_bytes: connected ? 3_749_101_240 + tick * 18_500_000 : null,
-      total_tx_bytes: connected ? 828_020_870 + tick * 5_600_000 : null,
-      protocol_overhead_ppm: connected ? 34482 : null,
-      wire_overhead_ppm: connected ? 52774 : null,
-      overhead_note: connected
+      total_rx_bytes: effectiveConnected ? 3_749_101_240 + tick * 18_500_000 : null,
+      total_tx_bytes: effectiveConnected ? 828_020_870 + tick * 5_600_000 : null,
+      protocol_overhead_ppm: effectiveConnected ? 34482 : null,
+      wire_overhead_ppm: effectiveConnected ? 52774 : null,
+      overhead_note: effectiveConnected
         ? "50 B MultiLink framing (3.45%) vs 78 B outer IPv4+UDP+MultiLink wire overhead (5.28% at 1400 B MTU)."
         : null,
-      reorder: connected
+      reorder: effectiveConnected
         ? {
             data_received: 184_210 + tick * 1400,
             data_delivered: 184_168 + tick * 1400,
@@ -832,11 +911,30 @@ export function buildDemoSnapshot(params: {
           }
         : null,
     },
-    paths,
+    paths: isHandshakeScenario
+      ? paths.map((p) =>
+          p.bonding_state === "excluded"
+            ? p
+            : {
+                ...p,
+                bonding_state: p.backup ? "backup" : "standby",
+                weight_share_pct: null,
+                download_bps: null,
+                upload_bps: null,
+                srtt_ms: null,
+                min_rtt_ms: null,
+                queue_delay_ms: null,
+                loss_pct: null,
+                inflight_bytes: null,
+                inflight_cap_bytes: null,
+                observed_endpoint: null,
+              },
+        )
+      : paths,
     discovery,
     doctor,
     probes: defaultProbes,
-    analytics: buildAnalytics(paths, now, tick, connected, scenario, windowSeconds),
+    analytics: buildAnalytics(paths, now, tick, effectiveConnected, scenario, windowSeconds),
     events,
   };
 }

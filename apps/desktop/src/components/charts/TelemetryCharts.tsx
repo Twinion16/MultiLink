@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, type KeyboardEvent, useMemo, useState } from "react";
 import type { BondedPathView, TimeSeriesSample } from "@/contracts/backend";
 import { formatLatencyMs, formatMbps, formatPercent } from "@/lib/format";
 import { extractContiguousSegments } from "@/lib/telemetry";
@@ -13,6 +13,58 @@ const SERIES_COLORS = [
   "#79c0ff",
   "#ff7b72",
 ];
+
+const timeLabel = (offsetS: number) =>
+  offsetS === 0 ? "Now" : `${Math.abs(offsetS)} seconds ago`;
+
+/**
+ * Selects one sample by mouse or arrow keys. Without a selection the newest sample is read.
+ * Spread `sliderProps` on the chart so a screen reader can step through the values.
+ */
+function useSampleCursor(
+  samples: TimeSeriesSample[],
+  label: string,
+  describe: (sample: TimeSeriesSample) => string,
+) {
+  const [picked, setPicked] = useState<number | null>(null);
+  const last = samples.length - 1;
+  // A shorter window can leave the picked index past the end.
+  const cursor = picked !== null && picked <= last ? picked : null;
+  const index = cursor ?? last;
+  const sample = samples[index];
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const next = {
+      ArrowLeft: index - 1,
+      ArrowDown: index - 1,
+      ArrowRight: index + 1,
+      ArrowUp: index + 1,
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    setPicked(next >= last ? null : Math.max(0, next));
+  };
+
+  return {
+    cursor,
+    sample,
+    setCursor: setPicked,
+    sliderProps: {
+      role: "slider",
+      tabIndex: 0,
+      "aria-label": label,
+      "aria-valuemin": 0,
+      "aria-valuemax": last,
+      "aria-valuenow": index,
+      "aria-valuetext": sample ? `${timeLabel(sample.offset_s)}: ${describe(sample)}` : undefined,
+      onKeyDown,
+      onBlur: () => setPicked(null),
+      onMouseLeave: () => setPicked(null),
+    },
+  };
+}
 
 export const PathContributionBar = memo(function PathContributionBar({
   paths,
@@ -41,7 +93,7 @@ export const PathContributionBar = memo(function PathContributionBar({
       <div className="space-y-2">
         <div
           className="h-3 w-full rounded bg-[var(--bg-recessed)] border border-[var(--border-subtle)]"
-          aria-label="No active path throughput contribution"
+          aria-hidden="true"
         />
         <p className="text-xs text-[var(--text-muted)]">
           {combinedBps === null || !hasAnyMeasuredRate
@@ -107,7 +159,17 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
 }: {
   samples: TimeSeriesSample[];
 }) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const {
+    cursor: hoverIdx,
+    setCursor: setHoverIdx,
+    sample: activeSample,
+    sliderProps,
+  } = useSampleCursor(
+    samples,
+    "Aggregate download and upload bandwidth history",
+    (s) =>
+      `download ${formatMbps(s.aggregate_download_bps)}, upload ${formatMbps(s.aggregate_upload_bps)}`,
+  );
   const width = 640;
   const height = 190;
   const padL = 52;
@@ -158,18 +220,21 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
         className="flex h-[190px] items-center justify-center rounded border border-dashed border-[var(--border-subtle)] px-4 text-center text-xs text-[var(--text-muted)]"
         data-testid="aggregate-chart-empty"
       >
-        No measured aggregate bandwidth samples in this window — missing telemetry is omitted rather than plotted as zero.
+        {samples.length === 1
+          ? "1 sample recorded — waiting for at least 2 time-series samples to render bandwidth history."
+          : "No measured aggregate bandwidth samples in this window — missing telemetry is omitted rather than plotted as zero."}
       </div>
     );
   }
 
   const xFor = (i: number) => padL + (i / (samples.length - 1)) * innerW;
-  const activeSample = hoverIdx !== null ? samples[hoverIdx] : samples[samples.length - 1];
+  const yFor = (bps: number) =>
+    padT + innerH - Math.min(1, Math.max(0, bps / maxBps)) * innerH;
 
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
             <span className="h-2 w-3 rounded-xs bg-[#2f81f7]" />
             Download:{" "}
@@ -193,9 +258,7 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-auto select-none"
-        role="img"
-        aria-label="Aggregate download and upload bandwidth history"
-        onMouseLeave={() => setHoverIdx(null)}
+        {...sliderProps}
       >
         {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
           const y = padT + innerH * (1 - frac);
@@ -254,14 +317,36 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
         ))}
 
         {hoverIdx !== null ? (
-          <line
-            x1={xFor(hoverIdx)}
-            y1={padT}
-            x2={xFor(hoverIdx)}
-            y2={padT + innerH}
-            stroke="var(--border-strong)"
-            strokeWidth="1"
-          />
+          <g>
+            <line
+              x1={xFor(hoverIdx)}
+              y1={padT}
+              x2={xFor(hoverIdx)}
+              y2={padT + innerH}
+              stroke="var(--border-strong)"
+              strokeWidth="1"
+            />
+            {activeSample.aggregate_download_bps !== null ? (
+              <circle
+                cx={xFor(hoverIdx)}
+                cy={yFor(activeSample.aggregate_download_bps)}
+                r="3.5"
+                fill="#2f81f7"
+                stroke="var(--bg-surface)"
+                strokeWidth="1.5"
+              />
+            ) : null}
+            {activeSample.aggregate_upload_bps !== null ? (
+              <circle
+                cx={xFor(hoverIdx)}
+                cy={yFor(activeSample.aggregate_upload_bps)}
+                r="3"
+                fill="#2ea043"
+                stroke="var(--bg-surface)"
+                strokeWidth="1.5"
+              />
+            ) : null}
+          </g>
         ) : null}
 
         {samples.map((s, i) => (
@@ -293,6 +378,12 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
   );
 });
 
+const METRIC_NAMES = {
+  throughput_bps: "throughput",
+  latency_ms: "latency",
+  loss_pct: "packet loss",
+} as const;
+
 export const PerPathMetricChart = memo(function PerPathMetricChart({
   samples,
   pathLabels,
@@ -305,6 +396,20 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
   thresholdPct?: number;
 }) {
   const pathKeys = useMemo(() => Object.keys(pathLabels), [pathLabels]);
+  const formatValue = (val: number | null | undefined) =>
+    metric === "throughput_bps"
+      ? formatMbps(val)
+      : metric === "latency_ms"
+        ? formatLatencyMs(val)
+        : formatPercent(val);
+  const { cursor, setCursor, sample: activeSample, sliderProps } = useSampleCursor(
+    samples,
+    `Per-path ${METRIC_NAMES[metric]} history`,
+    (s) =>
+      pathKeys
+        .map((key) => `${pathLabels[key].name} ${formatValue(s.per_path[key]?.[metric])}`)
+        .join(", "),
+  );
   const width = 640;
   const height = 180;
   const padL = 52;
@@ -373,19 +478,11 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
     return `${val.toFixed(1)}%`;
   };
 
-  const latest = samples[samples.length - 1];
-
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-3 text-xs">
         {pathKeys.map((key, idx) => {
-          const val = latest.per_path[key]?.[metric];
-          const formatted =
-            metric === "throughput_bps"
-              ? formatMbps(val)
-              : metric === "latency_ms"
-                ? formatLatencyMs(val)
-                : formatPercent(val);
+          const formatted = formatValue(activeSample.per_path[key]?.[metric]);
           return (
             <span key={key} className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
               <span
@@ -397,13 +494,15 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
             </span>
           );
         })}
+        {cursor !== null ? (
+          <span className="tabular-nums text-[var(--text-muted)]">t = {activeSample.offset_s}s</span>
+        ) : null}
       </div>
 
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-auto select-none"
-        role="img"
-        aria-label={`Per-path ${metric} chart`}
+        {...sliderProps}
       >
         {[0, 0.5, 1].map((frac) => {
           const y = padT + innerH * (1 - frac);
@@ -479,6 +578,27 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
           );
         })}
 
+        {cursor !== null ? (
+          <line
+            x1={xFor(cursor)}
+            y1={padT}
+            x2={xFor(cursor)}
+            y2={padT + innerH}
+            stroke="var(--border-strong)"
+          />
+        ) : null}
+        {samples.map((s, i) => (
+          <rect
+            key={`hit-${s.offset_s}`}
+            x={xFor(i) - innerW / samples.length / 2}
+            y={padT}
+            width={innerW / samples.length}
+            height={innerH}
+            fill="transparent"
+            onMouseEnter={() => setCursor(i)}
+          />
+        ))}
+
         {samples.map((s, i) =>
           (i % 7 === 0 && i < samples.length - 3) || i === samples.length - 1 ? (
             <text
@@ -516,7 +636,22 @@ export const AvailabilityTimeline = memo(function AvailabilityTimeline({
   }
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-muted)]">
+        {[
+          ["Ready", "bg-[var(--status-ok)]"],
+          ["Degraded / Suspect", "bg-[var(--status-warn)]"],
+          ["Dead", "bg-[var(--status-error)]"],
+          ["Backup", "bg-[var(--accent-primary)]"],
+          ["Standby", "bg-[var(--border-subtle)]"],
+        ].map(([label, dotClass]) => (
+          <span key={label} className="inline-flex items-center gap-1.5">
+            <span className={`h-2 w-2 rounded-[2px] ${dotClass}`} aria-hidden="true" />
+            <span>{label}</span>
+          </span>
+        ))}
+      </div>
+
       {keys.map((key) => {
         const readyCount = samples.filter((s) => s.per_path[key]?.state === "ready").length;
         const pct = Math.round((readyCount / samples.length) * 100);
@@ -533,7 +668,10 @@ export const AvailabilityTimeline = memo(function AvailabilityTimeline({
             <div
               className="grid gap-0.5"
               style={{ gridTemplateColumns: `repeat(${samples.length}, minmax(0, 1fr))` }}
-              aria-label={`${pathLabels[key].name} availability timeline`}
+              role="img"
+              aria-label={`${pathLabels[key].name} availability: ${pct}% ready, now ${
+                samples[samples.length - 1].per_path[key]?.state ?? "standby"
+              }`}
             >
               {samples.map((sample) => {
                 const state = sample.per_path[key]?.state ?? "standby";
