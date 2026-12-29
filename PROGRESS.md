@@ -28,6 +28,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #5 | BE-1 speed estimate | Draft; merges into #1 |
 | #6 | UI-1 desktop CI | Draft; merges into #3 |
 | #7 | BE-2 path setup | Draft; stacked on #5 |
+| #8 | BE-3 path lifecycle | Draft; stacked on #7 |
 
 ## Backend bugs
 
@@ -35,13 +36,13 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 |---|---|---|---|---|
 | B1 | Critical | After a link fails, the other link stays at its old speed | BE-1 (PR #5) | Fixed, not merged (simulated) |
 | B2 | High | Client keeps sending on a path the server refused | BE-2 (PR #7) | Fixed, not merged (simulated) |
-| B3 | High | PATH_CLOSE does not close the path | BE-3 | Open |
-| B4 | High | A late PATH_HELLO moves a path back to an old address | BE-3 | Open |
-| B4b | High | A relayed PATH_HELLO can redirect a path | Needs a protocol decision before any public server | Open |
+| B3 | High | PATH_CLOSE does not close the path | BE-3 (PR #8) | Fixed, not merged (simulated) |
+| B4 | High | A late PATH_HELLO moves a path back to an old address | BE-3 (PR #8) | Fixed, not merged (simulated) |
+| B4b | High | A relayed PATH_HELLO can redirect a path | Needs a decision on ADR-0045 before any public server | Open |
 | B5 | High | No return routing or source-address check | BE-5 | Open |
 | B6 | Medium | Per-path MTU is stored but not used | BE-5 | Open |
 | B7 | High | Session limits can be defeated | BE-4 | Open |
-| B8 | Medium | Statistics are credited to the wrong path | BE-3 | Open |
+| B8 | Medium | Statistics are credited to the wrong path | BE-3 (PR #8) | Fixed, not merged (simulated) |
 
 ## Desktop bugs
 
@@ -64,7 +65,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 ### 2026-12-30
 
 - BE-2 finished in PR #7 (simulated): refused paths carry no data, lost hellos are repeated, a changed address keeps the session, and downloads are no longer capped at 10 Mbps.
-- Next: BE-3 (path lifecycle) and UI-2 (connection safety).
+- BE-3 finished in PR #8 (simulated): paths can be closed and reopened, late messages cannot move a path, and redundant mode keeps sending copies.
+- Next: BE-4 (sessions) and UI-2 (connection safety).
 
 ### 2026-12-29
 
