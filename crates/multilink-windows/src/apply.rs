@@ -1,5 +1,10 @@
+mod journal;
+#[cfg(test)]
+mod recovery;
 #[cfg(test)]
 mod tests;
+use crate::{FakeDevice, PacketDevice};
+use journal::Journal;
 
 use crate::plan::{Change, Key, Plan, Snapshot, Value};
 use std::collections::BTreeMap;
@@ -69,7 +74,7 @@ impl FakeSystem {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Entry {
     change: Change,
     prior_owner: Option<u64>,
@@ -82,6 +87,7 @@ pub struct Session {
     system: FakeSystem,
     entries: Vec<Entry>,
     needs_recovery: bool,
+    journal: Option<Journal>,
 }
 
 impl Session {
@@ -90,7 +96,48 @@ impl Session {
             system,
             entries: Vec::new(),
             needs_recovery: false,
+            journal: None,
         }
+    }
+
+    /// Recover a simulated network before admitting a new plan. Requires
+    /// exclusive access to an existing private journal directory.
+    pub fn open(system: FakeSystem, dir: &std::path::Path) -> Result<Self, Failure> {
+        let (journal, entries) = Journal::load(dir)?;
+        let mut session = Self {
+            system,
+            entries,
+            needs_recovery: true,
+            journal: Some(journal),
+        };
+        session.cleanup()?;
+        Ok(session)
+    }
+
+    /// Coordinate simulated readback with packet I/O. A verified rollback
+    /// stays paused until the caller reconciles the engine's MTU.
+    pub fn change_mtu(
+        &mut self,
+        device: &mut FakeDevice,
+        id: u64,
+        requested: u16,
+    ) -> Result<(), Failure> {
+        let plan = Plan::change_mtu(id, self.system.snapshot(), requested)
+            .map_err(|_| Failure::Apply(0))?;
+        let old = device.mtu();
+        if self.system.state.get(&Key::Mtu(id)) != Some(&Value::Mtu(old)) {
+            device.shutdown().map_err(|_| Failure::Rollback)?;
+            return Err(Failure::RecoveryRequired);
+        }
+        device.pause()?;
+        let result = self.apply(&plan);
+        let verified =
+            result.is_ok() && self.system.state.get(&Key::Mtu(id)) == Some(&Value::Mtu(requested));
+        let restored =
+            !self.needs_recovery && self.system.state.get(&Key::Mtu(id)) == Some(&Value::Mtu(old));
+        let resume = device.change_mtu(requested, verified, restored);
+        result?;
+        resume.map_err(|_| Failure::Rollback)
     }
 
     pub fn system(&self) -> &FakeSystem {
@@ -115,6 +162,17 @@ impl Session {
     }
 
     fn apply_step(&mut self, i: usize, step: &Change) -> Result<(), Failure> {
+        let intent = self.prepare(i, step)?;
+        self.system.write(step.clone(), Some(intent.owner));
+        if self.system.fails(Fault::After(i))
+            || self.system.state.get(&step.key) != step.after.as_ref()
+        {
+            return Err(Failure::Apply(i));
+        }
+        Ok(())
+    }
+
+    fn prepare(&mut self, i: usize, step: &Change) -> Result<Entry, Failure> {
         let prior_owner = self.system.owners.get(&step.key).copied();
         if self.system.state.get(&step.key) != step.before.as_ref()
             || (step.after.is_none() && prior_owner.is_none())
@@ -128,18 +186,16 @@ impl Session {
             .checked_add(1)
             .ok_or(Failure::Apply(i))?;
         let owner = self.system.generation;
-        self.entries.push(Entry {
+        let entry = Entry {
             change: step.clone(),
             prior_owner,
             owner,
-        });
-        self.system.write(step.clone(), Some(owner));
-        if self.system.fails(Fault::After(i))
-            || self.system.state.get(&step.key) != step.after.as_ref()
-        {
-            return Err(Failure::Apply(i));
+        };
+        if let Some(journal) = &self.journal {
+            journal.save(&entry)?;
         }
-        Ok(())
+        self.entries.push(entry.clone());
+        Ok(entry)
     }
 
     /// Undo remaining owned entries. Continue independent cleanup on error
@@ -164,6 +220,12 @@ impl Session {
                     continue;
                 }
                 self.system.write(entry.change.undo(), entry.prior_owner);
+            }
+            if let Some(journal) = &self.journal
+                && journal.retire(entry.owner).is_err()
+            {
+                failed.insert(key);
+                continue;
             }
             self.entries.remove(i);
         }

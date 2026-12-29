@@ -41,7 +41,9 @@ pub struct Config {
     pub ipv6_consent: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub enum Key {
     Address(Interface, Ipv4Addr),
     Mtu(Interface),
@@ -51,7 +53,7 @@ pub enum Key {
     BlockIpv6(Interface),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Value {
     Prefix(u8),
     Mtu(u16),
@@ -65,7 +67,7 @@ pub type Snapshot = BTreeMap<Key, Value>;
 
 /// None means the resource was absent. Compare both identity and value
 /// before changing anything, including during rollback.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Change {
     pub key: Key,
     pub before: Option<Value>,

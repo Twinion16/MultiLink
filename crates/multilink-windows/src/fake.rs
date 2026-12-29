@@ -51,6 +51,14 @@ pub struct FakeDevice {
 }
 
 impl FakeDevice {
+    pub(crate) fn pause(&mut self) -> Result<(), crate::apply::Failure> {
+        if matches!(self.link, Link::Closed(_)) {
+            return Err(crate::apply::Failure::RecoveryRequired);
+        }
+        self.link = Link::Paused(self.mtu());
+        Ok(())
+    }
+
     pub fn new(mtu: u16) -> io::Result<(Self, FakePeer)> {
         if mtu < 576 {
             return Err(io::ErrorKind::InvalidInput.into());
