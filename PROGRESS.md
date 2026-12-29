@@ -31,6 +31,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #8 | BE-3 path lifecycle | Draft; stacked on #7 |
 | #9 | BE-4 sessions | Draft; stacked on #8 |
 | #10 | UI-2 connection safety | Draft; stacked on #6 |
+| #13 | UI-3 data and settings | Draft; stacked on #10 |
+| #14 | UI-4 accessibility and permissions | Draft; stacked on #13 |
 | #11 | BE-5 addresses and MTU | Draft; stacked on #9 |
 | #12 | BE-6 UDP and tuning | Draft; stacked on #11 |
 
@@ -67,12 +69,12 @@ Known limits, not fixed:
 | U2 | High | Retry connects without a new confirmation | UI-2 (PR #10) | In review, not merged |
 | U3 | High | Cancel does not stop a connection in progress | UI-2 (PR #10) | In review, not merged |
 | U4 | High | Old data is shown as live | UI-2 (PR #10) | In review, not merged |
-| U5 | Medium | An incomplete snapshot blanks the app | UI-3 | Open |
+| U5 | Medium | An incomplete snapshot blanks the app | UI-3 (PR #13) | In review, not merged |
 | U6 | Medium | An older snapshot can replace a newer one | UI-2 (PR #10) | In review, not merged |
-| U7 | Medium | Saving settings can undo a path priority | UI-3 | Open |
-| U8 | Medium | Data cap is applied on every keystroke | UI-3 | Open |
+| U7 | Medium | Saving settings can undo a path priority | UI-3 (PR #13) | In review, not merged |
+| U8 | Medium | Data cap is applied on every keystroke | UI-3 (PR #13) | In review, not merged |
 | U9 | Medium | Connect is enabled in the wrong states | UI-2 (PR #10) | In review, not merged |
-| U10 | Low | Unsaved or invalid settings are not caught | UI-3 | Open |
+| U10 | Low | Unsaved or invalid settings are not caught | UI-3 (PR #13) | In review, not merged |
 | CI | High | GitHub checks do not test the desktop app | UI-1 (PR #6) | In review, not merged |
 
 ## Log
@@ -84,8 +86,8 @@ Known limits, not fixed:
 - BE-4 finished in PR #9 (simulated): one session per client key, and one failing session no longer affects others. Every device now needs its own key.
 - BE-5 finished in PR #11 (simulated): every client key has one inner address, replies find the right client, and packets fit the smallest path.
 - BE-6 finished in PR #12 (simulated, local sockets): one socket error no longer stops the rest. Two 50 Mbps paths with a 150 ms difference deliver 80 of 80 Mbps, up from 57.
-- All planned backend fixes are written. Next: UI-3 and UI-4.
-- Trial merge of main, BE-1 to BE-6, UI-1, UI-2 and this file: no conflicts, 232 Rust tests and 92 simulator checks pass. The desktop tests have not been run on the merged code yet.
+- All planned backend fixes are written. UI-3 and UI-4 finished in PR #13 and PR #14 (mocked or local).
+- Trial merge of main, BE-1 to BE-6, UI-1 to UI-4 and this file: no conflicts. 232 Rust, 66 unit, 52 browser and 2 bundle tests pass.
 - Review measurements repeated on the merged code (simulated): 50+20 Mbps links deliver 66.5 of 68 Mbps, up from 50.2. After one of two links is cut, delivery is back to 2 of 2 Mbps in the fourth second.
 
 ### 2026-12-29
