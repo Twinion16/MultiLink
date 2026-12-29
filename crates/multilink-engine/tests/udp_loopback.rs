@@ -8,7 +8,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use multilink_engine::{
     ClientConfig, ClientEngine, ClientEvent, ClientPathConfig, ClientUdpPoll, ConnectionState,
-    CoreEvent, ServerConfig, ServerEngine, ServerEvent, ServerUdpPoll, UdpClient, UdpServer,
+    CoreEvent, InnerAddressing, ServerConfig, ServerEngine, ServerEvent, ServerUdpPoll, UdpClient,
+    UdpServer,
 };
 use multilink_proto::{
     DEFAULT_INNER_MTU, InitiatorConfig, PathAckStatus, Psk, ResponderConfig,
@@ -42,7 +43,7 @@ fn test_configs(path_count: u8) -> (ClientConfig, ServerConfig) {
     let mut client_config = ClientConfig::new(initiator, "udp-client", paths);
     client_config.heartbeat_interval_us = 100_000;
     client_config.dead_probe_interval_us = 200_000;
-    let mut server_config = ServerConfig::new(responder, "udp-server");
+    let mut server_config = ServerConfig::new(responder, InnerAddressing::Unchecked, "udp-server");
     server_config.heartbeat_interval_us = 100_000;
     server_config.dead_probe_interval_us = 200_000;
     (client_config, server_config)

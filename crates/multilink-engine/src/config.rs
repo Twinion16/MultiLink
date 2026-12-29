@@ -5,6 +5,7 @@ use multilink_proto::{
     ReorderConfig, ResponderConfig, SchedulerConfig,
 };
 
+use crate::addressing::InnerAddressing;
 use crate::error::EngineError;
 
 /// Default interval between path heartbeats (1 s).
@@ -247,6 +248,8 @@ impl ClientConfig {
 pub struct ServerConfig {
     /// Server static private key, client allowlist and required PSK.
     pub responder: ResponderConfig,
+    /// Inner IPv4 address of every allowlisted client.
+    pub addressing: InnerAddressing,
     /// Diagnostic server label sent in the handshake (max 64 UTF-8 bytes).
     pub server_label: String,
     /// Capability bits advertised in the handshake.
@@ -281,9 +284,14 @@ pub struct ServerConfig {
 
 impl ServerConfig {
     /// Create a server configuration with documented defaults.
-    pub fn new(responder: ResponderConfig, server_label: impl Into<String>) -> Self {
+    pub fn new(
+        responder: ResponderConfig,
+        addressing: InnerAddressing,
+        server_label: impl Into<String>,
+    ) -> Self {
         Self {
             responder,
+            addressing,
             server_label: server_label.into(),
             capabilities: Capabilities::V1_CLIENT,
             accepted_mtu: DEFAULT_INNER_MTU,
@@ -303,6 +311,7 @@ impl ServerConfig {
     }
 
     pub(crate) fn validate(&self) -> Result<(), EngineError> {
+        self.addressing.validate(&self.responder.allowed_clients)?;
         if self.server_label.len() > MAX_LABEL_LEN {
             return Err(EngineError::InvalidConfig(format!(
                 "server_label exceeds {MAX_LABEL_LEN} UTF-8 bytes"

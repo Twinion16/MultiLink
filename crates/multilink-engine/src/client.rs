@@ -81,6 +81,8 @@ pub struct ClientMetrics {
     pub path_acks_received: BTreeMap<u8, u64>,
     /// `PATH_HELLO` frames sent per configured path.
     pub path_hellos_sent: BTreeMap<u8, u64>,
+    /// Packets of this session not sent because they were larger than the MTU.
+    pub oversized_drops: u64,
     pub reconnect_attempts: u64,
     pub handshake_failures: u64,
 }
@@ -558,6 +560,14 @@ impl ClientEngine {
         }
     }
 
+    /// Largest inner packet that fits every path in use, while connected.
+    pub fn mtu(&self) -> Option<u16> {
+        match &self.state {
+            ClientState::Connected(core) => Some(core.mtu()),
+            _ => None,
+        }
+    }
+
     /// Snapshot current client state and metrics.
     pub fn metrics(&mut self, now_us: u64) -> ClientMetrics {
         let state = self.connection_state();
@@ -576,11 +586,13 @@ impl ClientEngine {
             transport: None,
             path_acks_received,
             path_hellos_sent,
+            oversized_drops: 0,
             reconnect_attempts: self.reconnect_attempts,
             handshake_failures: self.handshake_failures,
         };
         if let ClientState::Connected(core) = &mut self.state {
             metrics.session_id = Some(core.session_id());
+            metrics.oversized_drops = core.oversized_drops();
             metrics.paths = core.snapshots(now_us);
             metrics.scheduler = Some(core.scheduler_stats().clone());
             metrics.reorder = Some(core.reorder_stats().clone());

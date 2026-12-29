@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod addressing;
 pub mod client;
 pub mod config;
 pub mod error;
@@ -18,6 +19,7 @@ pub mod server;
 mod session;
 pub mod udp;
 
+pub use addressing::InnerAddressing;
 pub use client::{
     ClientEngine, ClientEvent, ClientMetrics, ClientOutbound, ClientOutput, ConnectionState,
 };

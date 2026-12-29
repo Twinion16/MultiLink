@@ -1,7 +1,7 @@
 //! Portable server aggregation engine state machine.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use multilink_proto::handshake::accept_handshake;
 use multilink_proto::{
@@ -9,6 +9,7 @@ use multilink_proto::{
     TransportStats, decode_outer_frame, encode_outer_frame, random_bytes,
 };
 
+use crate::addressing::ipv4_endpoints;
 use crate::config::ServerConfig;
 use crate::error::EngineError;
 use crate::session::{Arrival, CoreEvent, CoreOutput, SessionCore, SessionSettings};
@@ -83,6 +84,12 @@ pub struct ServerOutput {
 #[derive(Debug, Clone)]
 pub struct SessionMetrics {
     pub session_id: u64,
+    /// Largest inner packet that fits every path in use.
+    pub mtu: u16,
+    /// Packets dropped because the client does not own their source address.
+    pub invalid_source_drops: u64,
+    /// Packets not sent because they were larger than the MTU.
+    pub oversized_drops: u64,
     pub paths: Vec<PathSnapshot>,
     pub scheduler: SchedulerStats,
     pub reorder: ReorderStats,
@@ -100,6 +107,8 @@ pub struct ServerMetrics {
     pub rate_limited: u64,
     pub session_limit_hits: u64,
     pub unknown_session_drops: u64,
+    /// Packets for an inner address without a session.
+    pub no_route_drops: u64,
 }
 
 /// Latest accepted login of one client.
@@ -113,6 +122,9 @@ struct Login {
 struct ServerSession {
     core: SessionCore,
     client_key: PublicKey,
+    /// The only source address the client may use. `None` means unchecked.
+    inner_address: Option<Ipv4Addr>,
+    invalid_source_drops: u64,
     /// The client has used this session.
     confirmed: bool,
     last_activity_us: u64,
@@ -174,6 +186,8 @@ pub struct ServerEngine {
     sessions: BTreeMap<u64, ServerSession>,
     /// One entry per allowlisted client at most.
     logins: HashMap<PublicKey, Login>,
+    /// Session last used by the owner of an inner address. It may have ended.
+    routes: HashMap<Ipv4Addr, u64>,
     rate_limiter: HandshakeRateLimiter,
     malformed_datagrams: u64,
     handshake_accepts: u64,
@@ -181,6 +195,7 @@ pub struct ServerEngine {
     rate_limited: u64,
     session_limit_hits: u64,
     unknown_session_drops: u64,
+    no_route_drops: u64,
 }
 
 impl ServerEngine {
@@ -191,6 +206,7 @@ impl ServerEngine {
             config,
             sessions: BTreeMap::new(),
             logins: HashMap::new(),
+            routes: HashMap::new(),
             rate_limiter: HandshakeRateLimiter::default(),
             malformed_datagrams: 0,
             handshake_accepts: 0,
@@ -198,6 +214,7 @@ impl ServerEngine {
             rate_limited: 0,
             session_limit_hits: 0,
             unknown_session_drops: 0,
+            no_route_drops: 0,
         })
     }
 
@@ -263,9 +280,12 @@ impl ServerEngine {
                     if !session.confirmed {
                         session.confirmed = true;
                         first_use = Some(session.client_key);
+                        if let Some(address) = session.inner_address {
+                            self.routes.insert(address, session_id);
+                        }
                     }
                 }
-                let closed = append_core_output(session_id, core_output, &mut output);
+                let closed = append_core_output(session_id, session, core_output, &mut output);
                 if let Some(client_key) = first_use {
                     self.replace_sessions(client_key, session_id, &mut output);
                 }
@@ -400,6 +420,8 @@ impl ServerEngine {
             ServerSession {
                 core,
                 client_key,
+                inner_address: self.config.addressing.client(&client_key),
+                invalid_source_drops: 0,
                 confirmed: false,
                 last_activity_us: now_us,
             },
@@ -452,7 +474,7 @@ impl ServerEngine {
         };
         let core_output = session.core.submit_data(payload, now_us)?;
         let mut output = ServerOutput::default();
-        let closed = append_core_output(session_id, core_output, &mut output);
+        let closed = append_core_output(session_id, session, core_output, &mut output);
         if closed {
             self.sessions.remove(&session_id);
             output
@@ -460,6 +482,23 @@ impl ServerEngine {
                 .push(ServerEvent::SessionClosed { session_id });
         }
         Ok(output)
+    }
+
+    /// Send an inner IPv4 packet to the client that owns its destination.
+    /// Packets that no connected client owns are dropped and counted.
+    pub fn route_packet(
+        &mut self,
+        packet: Vec<u8>,
+        now_us: u64,
+    ) -> Result<ServerOutput, EngineError> {
+        let session_id = ipv4_endpoints(&packet)
+            .and_then(|(_, destination)| self.routes.get(&destination).copied())
+            .filter(|session_id| self.sessions.contains_key(session_id));
+        let Some(session_id) = session_id else {
+            self.no_route_drops = self.no_route_drops.saturating_add(1);
+            return Ok(ServerOutput::default());
+        };
+        self.send_data(session_id, packet, now_us)
     }
 
     /// Advance timers, heartbeats, reorder buffers and scheduler queues for all sessions.
@@ -484,7 +523,7 @@ impl ServerEngine {
             } else {
                 self.config.idle_timeout_us.min(UNCONFIRMED_TIMEOUT_US)
             };
-            let session_closed = append_core_output(session_id, core_output, &mut output);
+            let session_closed = append_core_output(session_id, session, core_output, &mut output);
             if session_closed {
                 closed.push(session_id);
             } else if now_us.saturating_sub(session.last_activity_us) >= timeout_us {
@@ -512,6 +551,9 @@ impl ServerEngine {
         for (&session_id, session) in &mut self.sessions {
             sessions.push(SessionMetrics {
                 session_id,
+                mtu: session.core.mtu(),
+                oversized_drops: session.core.oversized_drops(),
+                invalid_source_drops: session.invalid_source_drops,
                 paths: session.core.snapshots(now_us),
                 scheduler: session.core.scheduler_stats().clone(),
                 reorder: session.core.reorder_stats().clone(),
@@ -527,11 +569,17 @@ impl ServerEngine {
             rate_limited: self.rate_limited,
             session_limit_hits: self.session_limit_hits,
             unknown_session_drops: self.unknown_session_drops,
+            no_route_drops: self.no_route_drops,
         }
     }
 }
 
-fn append_core_output(session_id: u64, core_output: CoreOutput, output: &mut ServerOutput) -> bool {
+fn append_core_output(
+    session_id: u64,
+    session: &mut ServerSession,
+    core_output: CoreOutput,
+    output: &mut ServerOutput,
+) -> bool {
     let mut closed = false;
     for outbound in core_output.outbound {
         if let Some(destination) = outbound.destination {
@@ -543,6 +591,12 @@ fn append_core_output(session_id: u64, core_output: CoreOutput, output: &mut Ser
         }
     }
     for payload in core_output.delivered {
+        if let Some(owned) = session.inner_address
+            && ipv4_endpoints(&payload).is_none_or(|(source, _)| source != owned)
+        {
+            session.invalid_source_drops = session.invalid_source_drops.saturating_add(1);
+            continue;
+        }
         output.delivered.push(ServerDelivery {
             session_id,
             payload,
@@ -560,7 +614,7 @@ fn append_core_output(session_id: u64, core_output: CoreOutput, output: &mut Ser
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ClientConfig, ClientEngine, ClientPathConfig};
+    use crate::{ClientConfig, ClientEngine, ClientPathConfig, InnerAddressing};
     use multilink_proto::{InitiatorConfig, Psk, ResponderConfig, generate_static_keypair};
 
     #[test]
@@ -570,7 +624,12 @@ mod tests {
         let psk = Psk::from_bytes([7; 32]);
         let allowed = clients.iter().map(|key| key.public).collect();
         let responder = ResponderConfig::new(&server_key, allowed, psk.clone());
-        let mut server = ServerEngine::new(ServerConfig::new(responder, "server")).unwrap();
+        let mut server = ServerEngine::new(ServerConfig::new(
+            responder,
+            InnerAddressing::Unchecked,
+            "server",
+        ))
+        .unwrap();
         let now = 1_000_000_000;
         for (index, key) in clients.iter().enumerate() {
             let initiator = InitiatorConfig::new(key, server_key.public, psk.clone());

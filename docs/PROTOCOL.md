@@ -264,7 +264,7 @@ Sent by the client on a path after the session is established (and after any reb
 
 - `local_ip`: 16 bytes; IPv4-mapped IPv6 format for IPv4 (`::ffff:a.b.c.d`), or the native IPv6 address.
 - `if_index`: Windows interface index (diagnostic only; the server does not trust it).
-- `mtu`: client's current inner MTU for this path.
+- `mtu`: client's current inner MTU for this path, at most the server's `accepted_mtu`.
 - `label`: interface friendly name (diagnostic only, no secrets).
 
 The server MUST authenticate the packet via the session AEAD before updating the path endpoint. It records the UDP source address and replies with `PATH_ACK`.
@@ -453,6 +453,7 @@ Path MTU discovery:
 - Send padded `PING` packets with the DF bit set, increasing size until failure.
 - Cache the result per path; re-probe after 10 minutes or on path change.
 - If probing fails repeatedly, fall back to 1280.
+- The effective inner MTU is the smallest value among the server's `accepted_mtu` and the MTUs of all accepted paths. Both ends compute it again whenever a path joins or leaves. A path that is only `Suspect` or `Dead` still counts.
 - Do not fragment inner IP packets. If an inner packet exceeds the effective MTU, drop it and send an ICMPv4 "fragmentation needed" message to the sender if possible (future); v1 documents the drop and counts it.
 
 **M2 implementation note:** The minimum encodable inner MTU is `MIN_INNER_MTU = 576` bytes (the IPv4 minimum reassembly buffer, RFC 791). The codec rejects MTU fields below 576 in handshake payloads, `PATH_HELLO` and `PATH_ACK`; default 1400 and configured fallback 1280 are unchanged. Because effective path MTU subtracts tunnel and UDP/IP overhead, the effective inner MTU is bounded by `min(configured_inner_mtu, path_mtu - 78)` for IPv4 outer paths and `min(configured_inner_mtu, path_mtu - 98)` for IPv6 outer paths. An outer IPv4 path with MTU 1280 therefore yields effective inner MTU **1202** (an outer IPv6 path of 1280 yields 1182), which is above the 576 floor.
