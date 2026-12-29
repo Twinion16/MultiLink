@@ -52,7 +52,7 @@ const DiagnosticsScreen = lazy(() =>
   import("@/screens/DiagnosticsScreen").then((m) => ({ default: m.DiagnosticsScreen })),
 );
 
-type ScreenId = "overview" | "connections" | "analytics" | "settings" | "diagnostics";
+export type ScreenId = "overview" | "connections" | "analytics" | "settings" | "diagnostics";
 
 const NAV_ITEMS: Array<{
   id: ScreenId;
@@ -135,6 +135,11 @@ function DesktopShell() {
     unavailableReason: capabilities?.unavailable_reason,
   });
 
+  const isTransitioning =
+    lifecycle === "handshaking" ||
+    lifecycle === "discovering" ||
+    lifecycle === "reconnecting" ||
+    lifecycle === "disconnecting";
   const isConnected =
     lifecycle === "connected" ||
     lifecycle === "degraded" ||
@@ -145,6 +150,7 @@ function DesktopShell() {
     !loading &&
     tunnelEnabled &&
     lifecycle !== "unavailable" &&
+    lifecycle !== "disconnecting" &&
     actionPending !== "connect" &&
     actionPending !== "disconnect" &&
     actionPending !== "plan";
@@ -272,9 +278,9 @@ function DesktopShell() {
                         aria-label={item.label}
                         aria-current={active ? "page" : undefined}
                         onClick={() => setActiveScreen(item.id)}
-                        className={`flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm font-medium cursor-pointer ${
+                        className={`relative flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer ${
                           active
-                            ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
+                            ? "bg-[var(--accent-soft)] text-[var(--accent-primary)] before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-0.5 before:rounded-full before:bg-[var(--accent-primary)]"
                             : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -356,7 +362,7 @@ function DesktopShell() {
                 </>
               ) : null}
 
-              {isConnected ? (
+              {isConnected || lifecycle === "disconnecting" ? (
                 <Button
                   variant="destructive"
                   size="sm"
@@ -364,7 +370,13 @@ function DesktopShell() {
                   onClick={() => void disconnect()}
                 >
                   <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{actionPending === "disconnect" ? "Disconnecting..." : "Disconnect"}</span>
+                  <span>
+                    {actionPending === "disconnect" || lifecycle === "disconnecting"
+                      ? "Disconnecting..."
+                      : lifecycle === "handshaking" || lifecycle === "reconnecting"
+                        ? "Cancel Connect"
+                        : "Disconnect"}
+                  </span>
                 </Button>
               ) : (
                 <Button
@@ -382,7 +394,7 @@ function DesktopShell() {
                   <span>
                     {!tunnelEnabled
                       ? "Connect Unavailable"
-                      : actionPending === "plan"
+                      : isTransitioning || actionPending === "plan"
                         ? "Preparing..."
                         : "Connect"}
                   </span>
@@ -431,10 +443,12 @@ function DesktopShell() {
 
           <main className="flex-1 overflow-y-auto p-5">
             <Suspense fallback={<ScreenLoadingPanel label="Loading screen view..." />}>
-              {activeScreen === "overview" ? <OverviewScreen /> : null}
-              {activeScreen === "connections" ? <ConnectionsScreen /> : null}
+              {activeScreen === "overview" ? <OverviewScreen onNavigate={setActiveScreen} /> : null}
+              {activeScreen === "connections" ? (
+                <ConnectionsScreen onNavigate={setActiveScreen} />
+              ) : null}
               {activeScreen === "analytics" ? <AnalyticsScreen /> : null}
-              {activeScreen === "settings" ? <SettingsScreen /> : null}
+              {activeScreen === "settings" ? <SettingsScreen onNavigate={setActiveScreen} /> : null}
               {activeScreen === "diagnostics" ? <DiagnosticsScreen /> : null}
             </Suspense>
           </main>

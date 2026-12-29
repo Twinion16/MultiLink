@@ -92,8 +92,10 @@ export class DemoBackendAdapter implements BackendAdapter {
   async setDemoScenario(scenario: DemoScenarioId): Promise<DashboardSnapshot> {
     this.scenario = scenario;
     this.lastProbes = null;
-    if (scenario === "empty-adapters") {
+    if (scenario === "empty-adapters" || scenario === "connecting-handshake") {
       this.connected = false;
+    } else {
+      this.connected = true;
     }
     this.pushEvent("info", "system", `Switched demo scenario to '${scenario}'.`);
     const snap = await this.getSnapshot();

@@ -8,7 +8,7 @@ export function Panel({
   return (
     <section
       className={cn(
-        "rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]",
+        "rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[inset_0_1px_0_0_var(--border-highlight)]",
         className,
       )}
       {...props}
@@ -23,7 +23,7 @@ export function PanelHeader({
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3",
+        "flex min-h-[46px] flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-2.5",
         className,
       )}
       {...props}

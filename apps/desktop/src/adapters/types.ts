@@ -16,8 +16,10 @@ import type {
 
 export type DemoScenarioId =
   | "multi-wan-4path"
+  | "single-wan"
   | "failover-outage"
   | "duplicate-subnet"
+  | "connecting-handshake"
   | "empty-adapters";
 
 export interface DemoScenarioMeta {

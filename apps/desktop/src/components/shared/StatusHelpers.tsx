@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   Bluetooth,
   Cable,
@@ -67,16 +68,29 @@ export function LifecycleBadge({ state }: { state: ConnectionLifecycleState }) {
   const tone =
     state === "connected"
       ? "ok"
-      : state === "degraded" ||
-          state === "handshaking" ||
+      : state === "handshaking" ||
           state === "discovering" ||
           state === "reconnecting" ||
           state === "disconnecting"
-        ? "warn"
-        : state === "error" || state === "unavailable"
-          ? "error"
-          : "neutral";
-  return <Badge tone={tone}>{lifecycleLabel(state)}</Badge>;
+        ? "info"
+        : state === "degraded"
+          ? "warn"
+          : state === "error" || state === "unavailable"
+            ? "error"
+            : "neutral";
+  const isTransitioning =
+    state === "handshaking" ||
+    state === "discovering" ||
+    state === "reconnecting" ||
+    state === "disconnecting";
+  return (
+    <Badge tone={tone}>
+      {isTransitioning ? (
+        <span className="h-1.5 w-1.5 rounded-full bg-current status-pulse" aria-hidden="true" />
+      ) : null}
+      <span>{lifecycleLabel(state)}</span>
+    </Badge>
+  );
 }
 
 export function DoctorStatusBadge({ status }: { status: DoctorStatus }) {
@@ -110,31 +124,72 @@ export function UnavailableStatePanel({
   detail,
   onRecheck,
   busy = false,
+  action,
 }: {
   title: string;
   detail: string;
   onRecheck?: () => void;
   busy?: boolean;
+  action?: ReactNode;
 }) {
   return (
     <Panel>
       <PanelBody className="py-10 text-center space-y-3">
-        <p className="text-sm font-medium text-[var(--text-primary)]">{title}</p>
+        <p className="text-sm font-semibold text-[var(--text-primary)]">{title}</p>
         <p className="text-xs text-[var(--text-secondary)] max-w-lg mx-auto leading-relaxed">
           {detail}
         </p>
-        {onRecheck ? (
-          <div>
-            <Button variant="secondary" size="sm" disabled={busy} onClick={onRecheck}>
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`}
-                aria-hidden="true"
-              />
-              <span>Recheck Backend</span>
-            </Button>
+        {onRecheck || action ? (
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {onRecheck ? (
+              <Button variant="secondary" size="sm" disabled={busy} onClick={onRecheck}>
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>Recheck Backend</span>
+              </Button>
+            ) : null}
+            {action}
           </div>
         ) : null}
       </PanelBody>
     </Panel>
+  );
+}
+
+export function StateNotice({
+  tone = "neutral",
+  title,
+  detail,
+  action,
+  role,
+}: {
+  tone?: "neutral" | "info" | "warn" | "error";
+  title: string;
+  detail: string;
+  action?: ReactNode;
+  role?: "status" | "alert";
+}) {
+  const toneClasses =
+    tone === "error"
+      ? "border-[color-mix(in_srgb,var(--status-error)_40%,transparent)] bg-[var(--status-error-soft)]"
+      : tone === "warn"
+        ? "border-[color-mix(in_srgb,var(--status-warn)_40%,transparent)] bg-[var(--status-warn-soft)]"
+        : tone === "info"
+          ? "border-[color-mix(in_srgb,var(--status-info)_35%,transparent)] bg-[var(--status-info-soft)]"
+          : "border-[var(--border-subtle)] bg-[var(--bg-recessed)]";
+
+  return (
+    <div
+      role={role}
+      className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs ${toneClasses}`}
+    >
+      <div className="space-y-0.5 min-w-0">
+        <p className="font-semibold text-[var(--text-primary)]">{title}</p>
+        <p className="text-[var(--text-secondary)] leading-relaxed">{detail}</p>
+      </div>
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
   );
 }

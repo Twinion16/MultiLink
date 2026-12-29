@@ -102,6 +102,24 @@ describe("DemoBackendAdapter contract semantics", () => {
     expect(valid.reorder_timeout_ms).toBe(12);
   });
 
+  it("models single-wan, connecting-handshake, and empty-adapters states honestly", async () => {
+    const adapter = new DemoBackendAdapter();
+
+    const single = await adapter.setDemoScenario("single-wan");
+    expect(single.connection.lifecycle).toBe("connected");
+    expect(single.aggregate.active_paths).toBe(1);
+
+    const connecting = await adapter.setDemoScenario("connecting-handshake");
+    expect(connecting.connection.lifecycle).toBe("handshaking");
+    expect(connecting.connection.session_id).toBeNull();
+    expect(connecting.aggregate.download_bps).toBeNull();
+    expect(connecting.aggregate.upload_bps).toBeNull();
+
+    const empty = await adapter.setDemoScenario("empty-adapters");
+    expect(empty.connection.lifecycle).toBe("disconnected");
+    expect(empty.paths.filter((p) => p.bonding_state !== "excluded")).toHaveLength(0);
+  });
+
   it("redacts secrets in diagnostic bundle previews", async () => {
     const adapter = new DemoBackendAdapter();
     const bundle = await adapter.exportDiagnosticsPreview();

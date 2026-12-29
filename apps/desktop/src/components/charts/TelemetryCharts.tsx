@@ -158,12 +158,16 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
         className="flex h-[190px] items-center justify-center rounded border border-dashed border-[var(--border-subtle)] px-4 text-center text-xs text-[var(--text-muted)]"
         data-testid="aggregate-chart-empty"
       >
-        No measured aggregate bandwidth samples in this window — missing telemetry is omitted rather than plotted as zero.
+        {samples.length === 1
+          ? "1 sample recorded — waiting for at least 2 time-series samples to render bandwidth history."
+          : "No measured aggregate bandwidth samples in this window — missing telemetry is omitted rather than plotted as zero."}
       </div>
     );
   }
 
   const xFor = (i: number) => padL + (i / (samples.length - 1)) * innerW;
+  const yFor = (bps: number) =>
+    padT + innerH - Math.min(1, Math.max(0, bps / maxBps)) * innerH;
   const activeSample = hoverIdx !== null ? samples[hoverIdx] : samples[samples.length - 1];
 
   return (
@@ -254,14 +258,36 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
         ))}
 
         {hoverIdx !== null ? (
-          <line
-            x1={xFor(hoverIdx)}
-            y1={padT}
-            x2={xFor(hoverIdx)}
-            y2={padT + innerH}
-            stroke="var(--border-strong)"
-            strokeWidth="1"
-          />
+          <g>
+            <line
+              x1={xFor(hoverIdx)}
+              y1={padT}
+              x2={xFor(hoverIdx)}
+              y2={padT + innerH}
+              stroke="var(--border-strong)"
+              strokeWidth="1"
+            />
+            {activeSample.aggregate_download_bps !== null ? (
+              <circle
+                cx={xFor(hoverIdx)}
+                cy={yFor(activeSample.aggregate_download_bps)}
+                r="3.5"
+                fill="#2f81f7"
+                stroke="var(--bg-surface)"
+                strokeWidth="1.5"
+              />
+            ) : null}
+            {activeSample.aggregate_upload_bps !== null ? (
+              <circle
+                cx={xFor(hoverIdx)}
+                cy={yFor(activeSample.aggregate_upload_bps)}
+                r="3"
+                fill="#2ea043"
+                stroke="var(--bg-surface)"
+                strokeWidth="1.5"
+              />
+            ) : null}
+          </g>
         ) : null}
 
         {samples.map((s, i) => (
@@ -516,7 +542,22 @@ export const AvailabilityTimeline = memo(function AvailabilityTimeline({
   }
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-muted)]">
+        {[
+          ["Ready", "bg-[var(--status-ok)]"],
+          ["Degraded / Suspect", "bg-[var(--status-warn)]"],
+          ["Dead", "bg-[var(--status-error)]"],
+          ["Backup", "bg-[var(--accent-primary)]"],
+          ["Standby", "bg-[var(--border-subtle)]"],
+        ].map(([label, dotClass]) => (
+          <span key={label} className="inline-flex items-center gap-1.5">
+            <span className={`h-2 w-2 rounded-[2px] ${dotClass}`} aria-hidden="true" />
+            <span>{label}</span>
+          </span>
+        ))}
+      </div>
+
       {keys.map((key) => {
         const readyCount = samples.filter((s) => s.per_path[key]?.state === "ready").length;
         const pct = Math.round((readyCount / samples.length) * 100);

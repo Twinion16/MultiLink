@@ -3,22 +3,26 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg-canvas: #f4f6f9;
+  color-scheme: light;
+  --bg-canvas: #f3f5f8;
   --bg-surface: #ffffff;
-  --bg-elevated: #eaeff5;
-  --bg-recessed: #e3e9f0;
-  --border-subtle: #d0d7e2;
-  --border-strong: #b4bfd0;
-  --text-primary: #111827;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
+  --bg-elevated: #e9eef5;
+  --bg-recessed: #e1e7ef;
+  --border-subtle: #cfd7e3;
+  --border-strong: #b0bccf;
+  --border-highlight: rgba(255, 255, 255, 0.75);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
   --accent-primary: #0969da;
   --accent-primary-fg: #ffffff;
-  --accent-soft: rgba(9, 105, 218, 0.1);
+  --accent-soft: rgba(9, 105, 218, 0.11);
   --status-ok: #1a7f37;
   --status-ok-soft: rgba(26, 127, 55, 0.11);
   --status-warn: #9a6700;
   --status-warn-soft: rgba(154, 103, 0, 0.12);
+  --status-info: #0284c7;
+  --status-info-soft: rgba(2, 132, 199, 0.11);
   --status-error: #cf222e;
   --status-error-soft: rgba(207, 34, 46, 0.11);
   --status-muted: #656d76;
@@ -28,12 +32,14 @@
 }
 
 .dark {
-  --bg-canvas: #0d1117;
-  --bg-surface: #141920;
-  --bg-elevated: #1b222c;
+  color-scheme: dark;
+  --bg-canvas: #0c1016;
+  --bg-surface: #131921;
+  --bg-elevated: #1a222d;
   --bg-recessed: #090d12;
-  --border-subtle: #252e3a;
-  --border-strong: #344050;
+  --border-subtle: #242e3b;
+  --border-strong: #354253;
+  --border-highlight: rgba(255, 255, 255, 0.04);
   --text-primary: #e6edf3;
   --text-secondary: #9ba7b4;
   --text-muted: #768390;
@@ -44,6 +50,8 @@
   --status-ok-soft: rgba(46, 160, 67, 0.14);
   --status-warn: #d29922;
   --status-warn-soft: rgba(210, 153, 34, 0.15);
+  --status-info: #38bdf8;
+  --status-info-soft: rgba(56, 189, 248, 0.13);
   --status-error: #f85149;
   --status-error-soft: rgba(248, 81, 73, 0.14);
   --status-muted: #8b949e;
@@ -70,6 +78,31 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    scrollbar-color: var(--border-strong) transparent;
+    scrollbar-width: thin;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--text-primary);
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--border-strong);
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--text-muted);
   }
 
   button,
@@ -89,6 +122,19 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@keyframes subtlePulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.status-pulse {
+  animation: subtlePulse 1.6s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

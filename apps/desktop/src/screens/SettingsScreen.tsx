@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, Check, Lock, Plus, RefreshCw, RotateCcw, Save, Trash2 } from "lucide-react";
+import type { ScreenId } from "@/App";
 import { ScreenLoadingPanel, UnavailableStatePanel } from "@/components/shared/StatusHelpers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,7 @@ const CLASSES: AdapterClass[] = [
   "other",
 ];
 
-export function SettingsScreen() {
+export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId) => void }) {
   const {
     settings,
     settingsError,
@@ -92,12 +93,24 @@ export function SettingsScreen() {
       setValidationError("Configured inner MTU must be between 576 and 1400 bytes (PROTOCOL.md §10).");
       return;
     }
+    if (draft.fallback_inner_mtu < 576 || draft.fallback_inner_mtu > 1400) {
+      setValidationError("Fallback inner MTU must be between 576 and 1400 bytes (PROTOCOL.md §10).");
+      return;
+    }
     if (draft.reorder_timeout_ms < 0 || draft.reorder_timeout_ms > 64) {
       setValidationError("Reorder timeout must be between 0 and 64 ms.");
       return;
     }
+    if (draft.policy === "redundant" && (draft.redundant_copies < 2 || draft.redundant_copies > 8)) {
+      setValidationError("Redundant copies must be between 2 and 8 paths.");
+      return;
+    }
     if (draft.server.port < 1 || draft.server.port > 65535) {
       setValidationError("Server UDP port must be between 1 and 65535.");
+      return;
+    }
+    if (!draft.server.host.trim()) {
+      setValidationError("Server host or IP address is required.");
       return;
     }
     try {
@@ -440,9 +453,14 @@ export function SettingsScreen() {
           </PanelHeader>
           <PanelBody className="space-y-3 text-xs">
             {wanPaths.length === 0 ? (
-              <p className="text-[var(--text-muted)]">
-                No configurable WAN interfaces discovered in current snapshot.
-              </p>
+              <div className="space-y-2 text-[var(--text-muted)]">
+                <p>No configurable WAN interfaces discovered in current snapshot.</p>
+                {onNavigate ? (
+                  <Button variant="outline" size="sm" onClick={() => onNavigate("connections")}>
+                    Inspect Interfaces
+                  </Button>
+                ) : null}
+              </div>
             ) : (
               <div className="divide-y divide-[var(--border-subtle)]">
                 {wanPaths.map((path) => {

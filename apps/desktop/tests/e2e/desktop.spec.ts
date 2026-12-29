@@ -755,4 +755,38 @@ test.describe("MultiLink Desktop UI", () => {
     expect(focusStyles.outlineStyle).not.toBe("none");
     expect(parseFloat(focusStyles.outlineWidth)).toBeGreaterThanOrEqual(2);
   });
+
+  test("renders single-path, handshaking/connecting, and empty-adapter states cleanly across screens", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // 1) Single-path scenario highlights zero bonding gain and navigates cleanly.
+    await page.getByLabel("Demo scenario").selectOption("single-wan");
+    await expect(page.getByText("Single active network path (no multi-WAN bonding gain)")).toBeVisible();
+    await expect(page.getByTestId("active-network-count")).toHaveText("1");
+    await page.getByRole("button", { name: "Manage Paths" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Connections" })).toBeVisible();
+    await expect(page.getByText("Single WAN path active — add another uplink to bond bandwidth")).toBeVisible();
+
+    // 2) Connecting / handshaking scenario shows transitioning feedback & null speeds without fake Mbps.
+    await page.getByRole("button", { name: "Overview" }).click();
+    await page.getByLabel("Demo scenario").selectOption("connecting-handshake");
+    await expect(page.getByText("Establishing Noise IKpsk2 session...")).toBeVisible();
+    await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
+    await expect(page.getByRole("button", { name: "Cancel Connect" })).toBeVisible();
+
+    // 3) Empty-adapters scenario renders clean empty guidance across Overview, Analytics, and Settings.
+    await page.getByLabel("Demo scenario").selectOption("empty-adapters");
+    await expect(page.getByText("No eligible WAN interfaces available")).toBeVisible();
+
+    await page.getByRole("button", { name: "Analytics" }).click();
+    await expect(page.getByText(/No eligible WAN adapters discovered in this snapshot/)).toBeVisible();
+    await expect(page.getByText(/Reorder buffer counters remain unmeasured/)).toBeVisible();
+
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("No configurable WAN interfaces discovered in current snapshot.")).toBeVisible();
+    await page.getByRole("button", { name: "Inspect Interfaces" }).click();
+    await expect(page.getByText("No eligible WAN adapters discovered")).toBeVisible();
+  });
 });

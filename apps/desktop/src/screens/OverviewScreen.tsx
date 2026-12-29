@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Lock, Radio, RefreshCw, Server, ShieldCheck } from "lucide-react";
+import type { ScreenId } from "@/App";
 import { PathContributionBar } from "@/components/charts/TelemetryCharts";
 import {
   AdapterClassIcon,
@@ -7,6 +8,7 @@ import {
   LifecycleBadge,
   PathStateBadge,
   ScreenLoadingPanel,
+  StateNotice,
 } from "@/components/shared/StatusHelpers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,7 +25,7 @@ import {
   formatTimestampTime,
 } from "@/lib/format";
 
-export function OverviewScreen() {
+export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId) => void }) {
   const { snapshot, loading, recheckBackend, actionPending } = useAppState();
   const [eventFilter, setEventFilter] = useState<"all" | "warn" | "error">("all");
 
@@ -44,7 +46,16 @@ export function OverviewScreen() {
   });
 
   const isUnavailable = connection.lifecycle === "unavailable";
+  const isError = connection.lifecycle === "error";
+  const isZeroWan = !isUnavailable && !isError && visiblePaths.length === 0;
   const isDisconnected = connection.lifecycle === "disconnected";
+  const isTransitioning =
+    connection.lifecycle === "handshaking" ||
+    connection.lifecycle === "discovering" ||
+    connection.lifecycle === "reconnecting" ||
+    connection.lifecycle === "disconnecting";
+  const isSinglePathOnly =
+    !isUnavailable && !isError && !isDisconnected && !isTransitioning && visiblePaths.length === 1;
 
   return (
     <div className="space-y-4">
@@ -74,20 +85,100 @@ export function OverviewScreen() {
                       "No Rust tunnel service or Windows discovery daemon is attached."}
                   </p>
                 </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={Boolean(actionPending)}
-                  onClick={() => void recheckBackend()}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Recheck Backend</span>
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onNavigate ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onNavigate("diagnostics")}
+                    >
+                      Troubleshoot
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(actionPending)}
+                    onClick={() => void recheckBackend()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Recheck Backend</span>
+                  </Button>
+                </div>
               </div>
+            ) : isError ? (
+              <StateNotice
+                tone="error"
+                role="alert"
+                title={
+                  connection.last_error
+                    ? `Session error [${connection.last_error.code}]`
+                    : "Tunnel session error"
+                }
+                detail={
+                  connection.last_error?.message ??
+                  "The bonding session terminated unexpectedly. Inspect logs and recheck network adapters."
+                }
+                action={
+                  onNavigate ? (
+                    <Button variant="outline" size="sm" onClick={() => onNavigate("diagnostics")}>
+                      Troubleshoot
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : isZeroWan ? (
+              <StateNotice
+                tone="warn"
+                title="No eligible WAN interfaces available"
+                detail="All discovered interfaces are loopback, virtual, tunnel, or excluded. Connect Wi-Fi, Ethernet, or Android USB tethering to populate the bonding pool."
+                action={
+                  onNavigate ? (
+                    <Button variant="outline" size="sm" onClick={() => onNavigate("connections")}>
+                      View Adapters
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : isTransitioning ? (
+              <StateNotice
+                tone="info"
+                role="status"
+                title={
+                  connection.lifecycle === "handshaking"
+                    ? "Establishing Noise IKpsk2 session..."
+                    : connection.lifecycle === "discovering"
+                      ? "Discovering physical network paths..."
+                      : connection.lifecycle === "reconnecting"
+                        ? `Reconnecting session (attempt ${connection.reconnect_attempts})...`
+                        : "Disconnecting bonding session..."
+                }
+                detail="Throughput and session RTT remain unmeasured (—) until encrypted path registration completes."
+              />
             ) : isDisconnected ? (
-              <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3.5 text-xs text-[var(--text-secondary)]">
-                <strong className="text-[var(--text-primary)]">Tunnel disconnected:</strong> No host traffic is routed through MultiLink. Throughput, RTT, and session counters remain unmeasured (—) until connected.
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3.5 text-xs text-[var(--text-secondary)]">
+                <div>
+                  <strong className="text-[var(--text-primary)]">Tunnel disconnected:</strong> No host traffic is routed through MultiLink. Throughput, RTT, and session counters remain unmeasured (—) until connected.
+                </div>
+                {onNavigate ? (
+                  <Button variant="outline" size="sm" onClick={() => onNavigate("connections")}>
+                    Review Adapters
+                  </Button>
+                ) : null}
               </div>
+            ) : isSinglePathOnly ? (
+              <StateNotice
+                tone="info"
+                title="Single active network path (no multi-WAN bonding gain)"
+                detail="Only 1 eligible WAN connection is active. Add a second Wi-Fi adapter, Ethernet link, or USB tethered phone for bandwidth aggregation or failover."
+                action={
+                  onNavigate ? (
+                    <Button variant="outline" size="sm" onClick={() => onNavigate("connections")}>
+                      Manage Paths
+                    </Button>
+                  ) : undefined
+                }
+              />
             ) : null}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
