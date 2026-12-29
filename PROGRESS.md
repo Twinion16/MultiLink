@@ -1,0 +1,64 @@
+# MultiLink progress
+
+One place to see what works, what is broken and what comes next. Update it after every pull request.
+
+Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
+
+## Milestones
+
+| Milestone | Status |
+|---|---|
+| M0 Research and architecture | Done |
+| M1 Discovery tool | Code done; two-phone test pending |
+| M2 Protocol core and simulator | Code done; fuzz tests pending |
+| M3 Real networking | In progress: engine and UDP loopback in PR #1; Linux server not started |
+| M4 Wintun, routes, DNS, service | Not started; needs approval gate G3 |
+| M5 Server and phone field tests | Not started; needs approval gate G4 |
+| M6 Desktop app | In progress: UI in PR #2 and PR #3; not connected to the engine |
+| M7 Installer and release | Not started; needs approval gate G5 |
+
+## Pull requests
+
+| PR | Contents | Status |
+|---|---|---|
+| #1 | Backend engine | Draft; receives BE-1 to BE-6 |
+| #2 | Desktop UI | Draft; receives PR #3 |
+| #3 | UI polish | Draft; receives UI-1 to UI-4 |
+
+## Backend bugs
+
+| ID | Severity | Problem | Fixed in | Status |
+|---|---|---|---|---|
+| B1 | Critical | After a link fails, the other link stays at its old speed | BE-1 | Open |
+| B2 | High | Client keeps sending on a path the server refused | BE-2 | Open |
+| B3 | High | PATH_CLOSE does not close the path | BE-3 | Open |
+| B4 | High | A late PATH_HELLO moves a path back to an old address | BE-3 | Open |
+| B4b | High | A relayed PATH_HELLO can redirect a path | Needs a protocol decision before any public server | Open |
+| B5 | High | No return routing or source-address check | BE-5 | Open |
+| B6 | Medium | Per-path MTU is stored but not used | BE-5 | Open |
+| B7 | High | Session limits can be defeated | BE-4 | Open |
+| B8 | Medium | Statistics are credited to the wrong path | BE-3 | Open |
+
+## Desktop bugs
+
+| ID | Severity | Problem | Fixed in | Status |
+|---|---|---|---|---|
+| U1 | High | Switching to Demo hides a tunnel that is still up | UI-2 | Open |
+| U2 | High | Retry connects without a new confirmation | UI-2 | Open |
+| U3 | High | Cancel does not stop a connection in progress | UI-2 | Open |
+| U4 | High | Old data is shown as live | UI-2 | Open |
+| U5 | Medium | An incomplete snapshot blanks the app | UI-3 | Open |
+| U6 | Medium | An older snapshot can replace a newer one | UI-2 | Open |
+| U7 | Medium | Saving settings can undo a path priority | UI-3 | Open |
+| U8 | Medium | Data cap is applied on every keystroke | UI-3 | Open |
+| U9 | Medium | Connect is enabled in the wrong states | UI-2 | Open |
+| U10 | Low | Unsaved or invalid settings are not caught | UI-3 | Open |
+| CI | High | GitHub checks do not test the desktop app | UI-1 | Open |
+
+## Log
+
+### 2026-12-29
+
+- Independent review of PR #1 and PR #2 finished. All reported UI test results were reproduced.
+- Fix plan agreed: small PRs on top of PR #1 and PR #3.
+- Next: BE-1 (speed estimate) and UI-1 (desktop checks in CI).
