@@ -1,5 +1,26 @@
 # Third-Party Notices
 
+## Optional Wintun runtime (Windows amd64)
+
+This tree contains no Wintun DLL, driver, header, or third-party binding
+source. The opt-in wrapper uses the published 0.14.1 API. The signed
+[official builds](https://www.wintun.net/) have separate terms from the
+GPLv2 source. The [official Wintun license section](https://git.zx2c4.com/wintun/about/#license)
+identifies the license in the signed distribution as the source of the
+prebuilt terms. For version 0.14.1 use the original `wintun/LICENSE.txt`
+in the archive published by WireGuard on [wintun.net](https://www.wintun.net/).
+
+Before packaging, verify the original archive, its exact LICENSE.txt and the
+amd64 image against the recorded M0 hashes. Include the full original license
+and proprietary notices with the distribution. Ship only the unchanged
+signed binary alongside software using the permitted header API. The
+prebuilt terms restrict standalone redistribution, modification, reverse
+engineering, derivative works and promotional use of the project names.
+Obtain the required prior written permission for any use outside the grant.
+On termination stop distribution and use and delete all copies.
+
+## Rust dependencies
+
 MultiLink itself is licensed under **MIT OR Apache-2.0** with copyright holder
 **MultiLink contributors** (see `LICENSE-MIT` and `LICENSE-APACHE`).
 
