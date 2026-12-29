@@ -82,6 +82,10 @@ impl<D: PacketDevice, W: Write> Service<D, W> {
             let packet = match self.device.read_packet() {
                 Ok(packet) => packet,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    self.counters.device_read_errors += 1;
+                    continue;
+                }
                 Err(error) => return Err(error).context(DEVICE_FAILED),
             };
             self.counters.to_clients_packets += 1;

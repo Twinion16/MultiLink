@@ -1,3 +1,6 @@
+#[path = "../../multilink-engine/tests/common/device_rules.rs"]
+mod device_rules;
+
 use super::*;
 use std::{io::ErrorKind::*, net::Ipv4Addr, thread, time::Duration};
 
@@ -16,6 +19,13 @@ fn socket() -> UdpSocket {
 
 fn limit() -> Option<Instant> {
     Some(Instant::now() + Duration::from_secs(3))
+}
+
+#[test]
+fn the_fake_device_follows_the_shared_rules() -> io::Result<()> {
+    let (mut device, _peer) = FakeDevice::new(1400)?;
+    device_rules::check(&mut device);
+    Ok(())
 }
 
 #[test]

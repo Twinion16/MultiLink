@@ -98,6 +98,15 @@ impl PacketDevice for WintunDevice {
         self.link.mtu()
     }
 
+    fn shutdown(&mut self) -> io::Result<()> {
+        self.link = Link::Closed(self.mtu());
+        self.pending = Pending::default();
+        self.session = None;
+        self.stop.set()
+    }
+}
+
+impl WaitableDevice for WintunDevice {
     fn wait(
         &mut self,
         sockets: &[&UdpSocket],
@@ -126,12 +135,5 @@ impl PacketDevice for WintunDevice {
     fn shutdown_handle(&self) -> ShutdownHandle {
         let stop = Arc::clone(&self.stop);
         ShutdownHandle::new(move || stop.set())
-    }
-
-    fn shutdown(&mut self) -> io::Result<()> {
-        self.link = Link::Closed(self.mtu());
-        self.pending = Pending::default();
-        self.session = None;
-        self.stop.set()
     }
 }

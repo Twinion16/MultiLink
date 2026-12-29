@@ -739,6 +739,7 @@ name = "multilink-windows"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "multilink-engine",
  "serde",
  "serde_json",
  "sha2",

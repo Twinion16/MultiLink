@@ -23,6 +23,8 @@ pub struct Counters {
     /// Packets and bytes read from the tunnel device.
     pub to_clients_packets: u64,
     pub to_clients_bytes: u64,
+    /// Damaged packets that the tunnel device reported and dropped.
+    pub device_read_errors: u64,
     pub device_write_errors: u64,
     pub udp_send_errors: u64,
 }
