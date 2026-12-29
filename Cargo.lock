@@ -661,6 +661,7 @@ dependencies = [
  "proptest",
  "sha2",
  "snow",
+ "zeroize",
 ]
 
 [[package]]

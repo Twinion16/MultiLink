@@ -11,7 +11,12 @@ struct TempConfig(PathBuf);
 
 impl TempConfig {
     fn new(contents: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
+        // Use Cargo's per-target scratch directory (under the git-ignored
+        // `target/` tree) instead of the user's shared temp directory, so tests
+        // stay isolated even in restricted local sandboxes.
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        fs::create_dir_all(&dir).expect("create target temp dir");
+        let path = dir.join(format!(
             "multilink-cli-test-{}-{}.json",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)

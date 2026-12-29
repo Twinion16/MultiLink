@@ -107,4 +107,5 @@ included because test and benchmark builds compile them.
 | `windows-sys` | `0.61.2` | MIT OR Apache-2.0 |
 | `zerocopy` | `0.8.66` | BSD-2-Clause OR Apache-2.0 OR MIT |
 | `zerocopy-derive` | `0.8.66` | BSD-2-Clause OR Apache-2.0 OR MIT |
+| `zeroize` | `1.9.2` | Apache-2.0 OR MIT |
 | `zmij` | `1.0.23` | MIT |

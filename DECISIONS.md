@@ -56,6 +56,7 @@ Status values:
 | 0037 | M2 dependencies, build profile, license allowlist expansion and zeroization gap | Accepted |
 | 0038 | Property-based tests with `proptest` and bounded deterministic defaults | Accepted |
 | 0039 | CI dependency-policy repair: patched `serde`/`serde_json` and versioned workspace path deps | Accepted |
+| 0040 | Partial secret zeroization with `zeroize` and `snow` 0.10.3 boundary | Accepted |
 
 ---
 
@@ -695,6 +696,26 @@ Status values:
 
 ---
 
+## ADR-0040 — Partial secret zeroization with `zeroize` and `snow` 0.10.3 boundary
+
+**Status:** Accepted (M2 hardening / M3 prep, 2026-12-29)
+**Context:** M2 redacted `Debug` output for `PrivateKey`/`Psk` but left all secret material in ordinary memory on drop. Full zeroization of Noise state is not possible through `snow 0.10.3`: its `HandshakeState` and `TransportState` are opaque private-field structs with no Drop/zeroize/clear API (verified in crate source and docs), so ephemeral/static copies, PSKs and derived cipher keys retained inside `snow` cannot be wiped by this crate without changing/forking the dependency.
+**Decision:**
+- Add runtime dependency **`zeroize` 1.9.2** (`default-features = false`; Apache-2.0 OR MIT) to `multilink-proto` only (workspace dependency + crate dependency). Lockfile/notices update: **95 resolved packages / 91 third-party**; license allowlist and `deny.toml` unchanged.
+- Implement `Zeroize` + `Drop` + `ZeroizeOnDrop` for our `PrivateKey` and `Psk` types. `Drop` calls `zeroize()` to wipe the backing 32-byte array using `zeroize`'s compiler-resistant clearing.
+- Implement `Zeroize` + `ZeroizeOnDrop` for `StaticKeypair`, `InitiatorConfig` and `ResponderConfig`; their secret fields (`PrivateKey`/`Psk`) zeroize on drop through the field `Drop` implementation, and explicit `zeroize()` clears both private key and PSK while leaving public keys unchanged.
+- Zeroize temporary copies we control: wipe the `Vec<u8>` private key from `snow::Keypair` in `generate_static_keypair` after copying to our array, wipe stack temporaries in `Psk::generate` and keypair generation, and document that `snow::Builder`/handshake state still copies secrets internally.
+- Add unit test coverage: `handshake::tests::own_secret_types_zeroize_and_mark_zeroize_on_drop` verifies compile-time `ZeroizeOnDrop` markers and byte clearing for `PrivateKey`, `Psk`, `StaticKeypair`, `InitiatorConfig` and `ResponderConfig`.
+- Update `docs/PROTOCOL.md` §5.6/§15 and living docs to state the boundary: our own secret wrappers and configs zeroize on drop; **`snow 0.10.3` internal handshake/transport state is not zeroized**; no memory locking/crash-dump protection or DPAPI/Linux secret storage yet. Do not claim full key zeroization or production-hardened crypto.
+**Consequences:**
+- Workspace tests increase to **161** (new handshake zeroization test); license inventory **95/91**.
+- Partial mitigation only: secret bytes may remain in `snow` internal buffers, allocator-freed copies, crash dumps or swap until overwritten. Future options: upstream `snow` zeroize support/fork review, minimal wrapper around cipher state, mlock/DPAPI/secret-file storage in M4.
+- Drop semantics mean `PrivateKey`/`Psk` are no longer plain `Copy` (they were already `Clone`, not `Copy`); public API `as_bytes()`, `from_bytes()`, `generate()` unchanged. Tests and verifier should not expect `const` moves that conflict with `Drop` (from_bytes remains `const fn`).
+**Alternatives:** Implement manual volatile writes without `zeroize` (rejected; `zeroize` is audited, tiny, permissive), add `secrecy` now (deferred; `zeroize` covers our owned buffers without changing public API), patch/fork `snow` immediately (deferred; high risk/maintenance, revisit with upstream), claim full zeroization (rejected; `snow` internal state remains).
+**Revisit:** When a newer `snow`/wrapper with zeroizable state is evaluated; add DPAPI/Linux secret storage and key-lifetime/integration tests in M3/M4.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -720,6 +741,7 @@ Status values:
 | 2026-12-26 | M2 deps, dev profile, BSD license allowlist, zeroization deferred | Accepted | ADR-0037; 87 resolved/83 third-party at M2 commit; fuzz not implemented |
 | 2026-12-26 | Property-based tests with dev-only `proptest` | Accepted | ADR-0038; 17 property tests; 160 workspace tests; 94 resolved/90 third-party |
 | 2026-12-29 | Patch `serde`/`serde_json` and version workspace path deps | Accepted | ADR-0039; clears RUSTSEC-2026-0649/0650/0659; CI run `52515115405` green |
+| 2026-12-29 | Partial secret zeroization with `zeroize`; document `snow` boundary | Accepted | ADR-0040; 161 workspace tests; 95 resolved/91 third-party; snow internal state not wiped |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |
@@ -742,7 +764,7 @@ Status values:
 10. Whether to add header authentication (AAD) or a stateless cookie in v1.1.
 11. Whether to add rekeying/key phases in v1.1.
 12. Whether to add flow affinity/QoS in v1 or v1.1.
-13. When to add key zeroization (`zeroize`/`secrecy`) and key-lifetime tests: M3 client/server engine or M4 service hardening (ADR-0037).
+13. Full key-state zeroization beyond ADR-0040: our `PrivateKey`/`Psk`/config types now zeroize via `zeroize`, but `snow 0.10.3` internal handshake/transport state has no Drop/zeroize API; decide whether to pursue upstream/fork support or a wrapper design, and choose secret storage (DPAPI/Linux permissions) and memory-locking policy in M3/M4.
 14. NFR-003 overhead definition: does the ≤5% byte-overhead target count outer IPv4+UDP headers? Protocol-only overhead at 1400-byte inner payload is 34,482 ppm, but wire overhead including outer IPv4+UDP+MultiLink is 52,774 ppm (60,937 ppm at effective MTU 1202) — see ADR-0036.
 15. NFR-004 failover measurement start: should "within 2 s" be measured from outage start (SIM-003: exactly 2,000,000 us to Suspect) or from the last successful PONG (2,979,222 us)? See ADR-0036.
 16. Reorder timer policy: keep the single sequential gap deadline or move to concurrent/adaptive per-gap deadlines after M3/M5 measurements (ADR-0035).
