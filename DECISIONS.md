@@ -59,6 +59,7 @@ Status values:
 | 0040 | Partial secret zeroization with `zeroize` and `snow` 0.10.3 boundary | Accepted |
 | 0041 | M3 portable session engine and real UDP loopback transport slice | Accepted |
 | 0042 | Resolved v1 protocol/requirement decisions (overhead, failover, reorder, redundant, deferrals) | Accepted |
+| 0043 | Independent Noise cipher-suite vector verification and residual interop gap | Accepted |
 
 ---
 
@@ -762,6 +763,22 @@ Status values:
 
 ---
 
+## ADR-0043 — Independent Noise cipher-suite vector verification and residual interop gap
+
+**Status:** Accepted (M2 hardening follow-up, 2026-12-29)
+**Context:** M2 handshake tests only exercised `snow` against itself with our wrapper; no external/published vector verified the chosen Noise suite. A published Cacophony vector for `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s` is shipped in the `snow 0.10.3` crate test corpus (`tests/vectors/cacophony.txt`, MIT OR Apache-2.0; originally Cacophony Noise test vectors).
+**Decision:**
+- Add integration test `crates/multilink-proto/tests/noise_vector.rs` that builds `snow` initiator/responder with the vector's protocol name, prologue, 32-byte PSK at modifier location 2, static keys, fixed ephemeral keys (`fixed_ephemeral_key_for_testing_only`), and asserts exact published handshake message ciphertexts, handshake hash, and all four transport-message ciphertexts/plaintext round-trips. The test carries source/attribution comment.
+- Record the boundary honestly: this verifies the underlying Noise suite (`snow` + exact pattern/cipher/hash/PSK placement/exchange) against an independent published vector. It does **not** prove independent-implementation interoperability of MultiLink's wrapper, custom prologue `"MultiLink v1"`, 4-byte `key_id`, payload formats, or UDP wire protocol; an independent MultiLink protocol implementation/interop test is still pending.
+- Workspace tests become **178** (adds 1 integration test); no dependency/inventory change (96 resolved / 91 third-party).
+**Consequences:**
+- Provider/suite regressions would be caught by a fixed external vector; deterministic MultiLink wrapper behavior remains covered by unit/property tests.
+- Residual interop gap: no independent MultiLink peer implementation or official MultiLink wire vectors yet.
+**Alternatives:** Only self-generated regression vectors (rejected as sole external check; kept wrapper tests too), skip external vectors until M3 server exists (rejected; vector check is cheap and catches crypto suite/config drift).
+**Revisit:** When building M3 server/client, add a second independent implementation or wire-level golden vectors for the full MultiLink handshake/UDP framing.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -790,6 +807,7 @@ Status values:
 | 2026-12-29 | Partial secret zeroization with `zeroize`; document `snow` boundary | Accepted | ADR-0040; 161 workspace tests; 95 resolved/91 third-party; snow internal state not wiped |
 | 2026-12-29 | M3 portable session engine + real UDP loopback transport | Accepted | ADR-0041; `multilink-engine` 16 tests; real loopback UDP only; 177 workspace tests; 96 resolved/91 third-party |
 | 2026-12-29 | Resolve v1 overhead/failover/reorder/redundant/scope decisions | Accepted | ADR-0042; protocol & requirement wording clarified; caveats retained |
+| 2026-12-29 | Independent Noise cipher-suite vector test | Accepted | ADR-0043; cacophony IKpsk2 BLAKE2s vector passes; full MultiLink interop still pending |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |
