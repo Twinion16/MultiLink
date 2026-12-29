@@ -1,7 +1,7 @@
 # DECISIONS — MultiLink
 
 **Status:** Milestone 0 decision record (G0 approved); M1 and M2 refinement decisions added
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-29
 **Format:** Architecture Decision Records (ADRs), lightweight.
 
 Status values:
@@ -55,6 +55,7 @@ Status values:
 | 0036 | Simulator report semantics, NFR caveats and seed-robust checks | Accepted |
 | 0037 | M2 dependencies, build profile, license allowlist expansion and zeroization gap | Accepted |
 | 0038 | Property-based tests with `proptest` and bounded deterministic defaults | Accepted |
+| 0039 | CI dependency-policy repair: patched `serde`/`serde_json` and versioned workspace path deps | Accepted |
 
 ---
 
@@ -671,9 +672,26 @@ Status values:
 **Consequences:**
 - Workspace tests increase from **143 to 160**: 46 M1 + 2 config property + 79 protocol unit + 15 protocol property + 18 simulator. Property files run in under a second on the development laptop (targeted runs: protocol 0.28 s, config 0.03 s; workspace run: protocol 0.68 s, config 0.02 s).
 - License/notices inventory increases from 87/83 to **94 resolved / 90 third-party** without adding allowlist entries.
-- Still open: fuzz targets/smoke run, key zeroization on drop, Linux/WSL2 compile/test, `cargo-deny`/GitHub Actions, real UDP/TUN/server/Wintun integration, and the NFR-003/NFR-004/reorder-timer decisions.
+- Still open: fuzz targets/smoke run, key zeroization on drop, Linux/WSL2 compile/test, real UDP/TUN/server/Wintun integration, and the NFR-003/NFR-004/reorder-timer decisions. Hosted CI and `cargo-deny` are verified through GitHub Actions (ADR-0039).
 **Alternatives:** Random seed/case count (rejected; non-reproducible defaults and slower on the laptop), default failure persistence (rejected; pollutes the working tree), only codec properties (rejected; all eight §5 IDs are cheap enough for default runs), treating property tests as fuzz coverage (rejected; bounded generators are not coverage-guided).
 **Revisit:** When adding fuzz targets; run extended property cases via `PROPTEST_CASES`/`PROPTEST_RNG_SEED` periodically and re-check the properties whenever codec, handshake, replay, reorder or scheduler behavior changes.
+
+---
+
+## ADR-0039 — CI dependency-policy repair: patched `serde`/`serde_json` and versioned workspace path deps
+
+**Status:** Accepted (M2 follow-up / CI hardening, 2026-12-29)
+**Context:** After the project was pushed to the private GitHub repository `Twinion16/MultiLink`, GitHub Actions ran `.github/workflows/ci.yml` for the first time (run `52513654709` on commit `a1fd001`). The Windows fmt/clippy/test job passed, but the dependency-policy job failed: `cargo-deny` advisories flagged `serde_json` 1.0.154 (**RUSTSEC-2026-0649**, **RUSTSEC-2026-0650**, **RUSTSEC-2026-0659**; fixed in ≥1.0.157), warned that `serde` 1.0.229 was yanked, and `[bans]` reported wildcard dependencies for `multilink-cli`/`multilink-sim` because inherited workspace path dependencies had no `version`.
+**Decision:**
+- Update `Cargo.lock` to `serde_json` **1.0.157** and `serde`/`serde_core`/`serde_derive` **1.0.230**. Workspace requirements remain `serde = "1.0"` and `serde_json = "1.0"`; no crate was added and the inventory stays **94 resolved packages / 90 third-party**.
+- Add `version = "0.1.0"` alongside `path` for `multilink-core` and `multilink-proto` in root `[workspace.dependencies]`; `deny.toml` is unchanged (`wildcards = "deny"` remains enforced).
+- Sync `THIRD_PARTY_NOTICES.md` and dependency version notes in docs. Local verification (2026-12-29): `cargo fmt --all -- --check`, strict `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (**160 passed**) and `scripts/check-licenses.ps1` (**94/90**) all exit `0`. GitHub Actions run `52515115405` on commit `def2ad7` passed both jobs (Windows fmt/clippy/test and license + `cargo-deny`).
+**Consequences:**
+- RUSTSEC-2026-0649/0650/0659 and the yanked-crate warning are cleared; `deny.toml` policy was not weakened.
+- GitHub Actions is now verified as runnable for the Windows job and the dependency-policy job, though `cargo-deny` itself is still not installed/run in the local Windows environment.
+- GitHub Actions emits non-fatal Node.js 20 deprecation annotations for `actions/checkout@v4`; revisit action versions when updating CI.
+**Alternatives:** Suppress the advisories or ignore the yanked warning (rejected; patched versions are compatible), loosen wildcard policy with `allow-wildcard-paths`/`wildcards = "allow"` (rejected; explicit versions keep the ban enforced), put versions on each crate's dependency line (rejected; workspace inheritance is cleaner).
+**Revisit:** Whenever dependencies change; review and upgrade pinned action versions before public release.
 
 ---
 
@@ -701,6 +719,7 @@ Status values:
 | 2026-12-26 | Simulator report semantics and NFR caveats | Accepted | ADR-0036; 12/12 scenarios, 92/92 checks default seed and seeds 1–12 |
 | 2026-12-26 | M2 deps, dev profile, BSD license allowlist, zeroization deferred | Accepted | ADR-0037; 87 resolved/83 third-party at M2 commit; fuzz not implemented |
 | 2026-12-26 | Property-based tests with dev-only `proptest` | Accepted | ADR-0038; 17 property tests; 160 workspace tests; 94 resolved/90 third-party |
+| 2026-12-29 | Patch `serde`/`serde_json` and version workspace path deps | Accepted | ADR-0039; clears RUSTSEC-2026-0649/0650/0659; CI run `52515115405` green |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

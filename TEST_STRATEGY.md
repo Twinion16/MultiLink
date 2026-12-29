@@ -1,7 +1,7 @@
 # TEST STRATEGY — MultiLink
 
 **Status:** Milestone 0 approved (G0); living document
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-29
 **Purpose:** Define how every claimed behavior is verified, what counts as evidence, and what is explicitly not tested.
 
 A read-only Milestone 1 implementation was locally verified on 2026-12-22 (46 tests passing; see §0), and the Milestone 2 protocol core plus deterministic simulator were locally verified on 2026-12-26 (97 additional tests; 143 workspace tests total; see §0.1). A follow-up added 17 property-based tests (160 workspace tests total; see §0.1.1 and ADR-0038). Planned tests for later milestones are listed below and are **not executed** unless recorded in §0, §0.1, §0.1.1 or a linked field report. Results are recorded with date, environment, commands and raw/redacted output.
@@ -38,7 +38,7 @@ Additional live evidence is recorded in [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY
 - License script: 31 resolved packages (29 third-party) allowlisted and all listed in `THIRD_PARTY_NOTICES.md`.
 - Safety recheck: standard user, no MultiLink/Wintun adapter, no `10.77.*` route, proxy off, no raw JSON committed; temporary JSON deleted.
 
-**Not executed / pending:** two-phone USB-tether characterization ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)); `cargo-deny` binary and GitHub Actions workflow; protocol/simulation tests; Wintun/route/DNS/service tests; VPS/field tests; performance/soak/security suites below. `discover`/`probe` JSON contract tests use loopback and live host data, not committed raw snapshots (to avoid committing MAC/private addresses).
+**Not executed / pending:** two-phone USB-tether characterization ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)); Wintun/route/DNS/service tests; VPS/field tests; performance/soak/security suites below. Hosted CI status is recorded in §0.1.2. `discover`/`probe` JSON contract tests use loopback and live host data, not committed raw snapshots (to avoid committing MAC/private addresses).
 
 ---
 
@@ -147,7 +147,16 @@ cargo run -q -p multilink-sim -- run-all
 - **Verification:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean (one collapsible-`if` lint in the new test file fixed; no warnings hidden); `cargo test --workspace` **160 passed, 0 failed**; `scripts/check-licenses.ps1` **94 resolved packages, 90 third-party** (7 new dev-only packages: `proptest` 1.12.0, `bitflags` 2.13.2, `core_detect` 1.0.0, `rand` 0.10.5, `rand_core` 0.10.1, `rand_xorshift` 0.5.0, `unarray` 0.1.4; allowlist unchanged, `deny.toml` unchanged); `cargo run -q -p multilink-sim -- run-all` **12/12 scenarios, 92/92 checks** (**simulated**; simulator code unchanged from `1e599b0`; seed-sweep evidence in §0.1).
 - **Property-test caveats:** `PROP-SCHED-001` covers only `Balanced` and `Throughput` with static `Ready` paths (other policies intentionally prefer subsets or cap copies and are covered by deterministic unit tests); `PROP-SCHED-002` covers all five policies with static path metrics; property tests are bounded/sampled, not exhaustive proofs and not a substitute for fuzzing.
 
-**Still pending after this follow-up:** fuzz targets/smoke run (M2 fuzz-smoke exit criterion unmet), key zeroization on drop, Linux/WSL2 compile/test, `cargo-deny`/GitHub Actions, real UDP/TUN/server/Wintun integration, and the NFR-003/NFR-004/reorder-timer decisions. The §0.1 simulator caveats remain in force.
+**Still pending after this follow-up:** fuzz targets/smoke run (M2 fuzz-smoke exit criterion unmet), key zeroization on drop, Linux/WSL2 compile/test, real UDP/TUN/server/Wintun integration, and the NFR-003/NFR-004/reorder-timer decisions. Hosted CI verification is recorded in §0.1.2; the §0.1 simulator caveats remain in force.
+
+### 0.1.2 Hosted CI and dependency-policy verification (2026-12-29)
+
+**Scope:** user-authorized private GitHub repository `Twinion16/MultiLink`; GitHub Actions ran remotely on GitHub-hosted Windows runners. No local network/system change.
+
+- **Commit `a1fd001`**, CI run `52513654709`: `Windows fmt, clippy, test` passed (fmt, clippy, 160 tests). `License and dependency policy` failed at `cargo-deny check`: RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 on `serde_json` 1.0.154 (need ≥1.0.157); warning that `serde` 1.0.229 is yanked; wildcard-dependency ban errors for workspace path deps without `version`.
+- **Commit `def2ad7`** (fix): `serde_json` **1.0.157**, `serde`/`serde_core`/`serde_derive` **1.0.230**; root `[workspace.dependencies]` now has `version = "0.1.0"` alongside `path` for `multilink-core`/`multilink-proto`; `deny.toml` unchanged; `THIRD_PARTY_NOTICES.md` and docs synced. Local verification: `cargo fmt --all -- --check` exit `0`; `cargo clippy --workspace --all-targets -- -D warnings` exit `0`; `cargo test --workspace` **160 passed, 0 failed**; `scripts/check-licenses.ps1` **94 resolved packages, 90 third-party** exit `0`.
+- **CI run `52515115405` on `def2ad7`** (https://github.com/Twinion16/MultiLink/actions/runs/52515115405): **both jobs passed** — `Windows fmt, clippy, test` (3m41s) and `License and dependency policy` (1m20s: license/notices script + `cargo-deny check`). Non-fatal annotation: Node.js 20 deprecation for `actions/checkout@v4`.
+- **Caveats:** `cargo-deny` is still not installed locally (its pass is verified via CI); Linux CI, `nextest`, `audit`, coverage and fuzz jobs are not configured; repository stays private pending privacy review. See ADR-0039.
 
 ---
 
@@ -486,7 +495,7 @@ Usability tests are manual and recorded with notes/screenshots. Screenshots must
 
 ### 14.1 CI jobs
 
-**Current state (2026-12-26, including property-test follow-up):** `.github/workflows/ci.yml` runs a Windows fmt/clippy/test job and a dependency-policy job with `scripts/check-licenses.ps1` plus `cargo deny check`; `deny.toml` and `THIRD_PARTY_NOTICES.md` exist and the local license script passes (**94 resolved packages, 90 third-party**, target-specific inventory; M2 baseline commit was 87/83). M2 added `multilink-proto` and `multilink-sim` to `cargo test --workspace` (**160 tests total locally:** 46 M1 + 2 config property + 79 protocol unit + 15 protocol property + 18 simulation), and benchmarks (not run in CI). **Still not locally executed:** the GitHub Actions workflow and `cargo-deny` (not installed); `nextest`, `audit`, coverage and fuzzing jobs are not configured. The matrix below remains the target.
+**Current state (2026-12-29, including property tests and hosted CI):** `.github/workflows/ci.yml` runs a Windows fmt/clippy/test job and a dependency-policy job with `scripts/check-licenses.ps1` plus `cargo deny check`; `deny.toml` and `THIRD_PARTY_NOTICES.md` exist and the local license script passes (**94 resolved packages, 90 third-party**, target-specific inventory; M2 baseline commit was 87/83). M2 added `multilink-proto` and `multilink-sim` to `cargo test --workspace` (**160 tests total locally:** 46 M1 + 2 config property + 79 protocol unit + 15 protocol property + 18 simulation), and benchmarks (not run in CI). Hosted CI run `52515115405` on `def2ad7` passed both jobs (§0.1.2, ADR-0039). **Still not locally executed/installed:** `cargo-deny` binary (verified in CI only); `nextest`, `audit`, coverage, Linux CI and fuzzing jobs are not configured. The matrix below remains the target.
 
 | Job | Runner | Command/scope |
 |---|---|---|

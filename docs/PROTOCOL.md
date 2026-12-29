@@ -1,7 +1,7 @@
 # MultiLink Wire Protocol v1 (Draft)
 
 **Status:** Draft v1; direction approved at G0. M2 protocol core (`multilink-proto`) implemented and deterministically simulated (`multilink-sim`); no real UDP transport, client engine or server yet.
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-29
 **Audience:** Implementers of `multilink-proto`, client and server.
 
 This document specifies the intended v1 protocol. It is deliberately conservative: it uses the Noise Protocol Framework and standard AEAD primitives, avoids custom cryptography, and keeps the data plane unreliable (no tunnel-level retransmission).

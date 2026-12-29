@@ -138,7 +138,9 @@ All four commands exited `0`. **46 tests passed, 0 failed:**
 - **3 interface probe integration tests** in `crates/multilink-core/tests/interface_probe.rs` (IPv4 and IPv6 loopback probes through `IP_UNICAST_IF`/`IPV6_UNICAST_IF`, unreachable-port failure).
 - **7 CLI integration tests** in `crates/multilink-cli/tests/cli.rs` (`discover --json` contract, `doctor --json` checks, probe help/options, loopback probe JSON for both families, unknown-interface/bad-target exit codes, config+CLI override precedence including probe, unmatched-selector warning and invalid override/config exit codes).
 
-Tests bind loopback listeners only for local probe verification; no privileged network setup or external dependency is required for the automated suite. `scripts/check-licenses.ps1` verified all 31 resolved packages (29 third-party) use allowlisted licenses and that `THIRD_PARTY_NOTICES.md` lists each third-party package version. `cargo-deny` is configured in `deny.toml`/CI but is not installed locally; the GitHub Actions workflow has not been executed in this session.
+Tests bind loopback listeners only for local probe verification; no privileged network setup or external dependency is required for the automated suite. `scripts/check-licenses.ps1` verified all 31 resolved packages (29 third-party) use allowlisted licenses and that `THIRD_PARTY_NOTICES.md` lists each third-party package version. `cargo-deny` is configured in `deny.toml`/CI but is not installed locally; at M1 time the GitHub Actions workflow had not been executed.
+
+**Follow-up (2026-12-29):** the repository is pushed to the private GitHub remote `Twinion16/MultiLink` and hosted GitHub Actions CI now runs; run `52515115405` on `def2ad7` passed both the Windows fmt/clippy/test job and the license script + `cargo-deny` job (see `PROJECT_STATE.md` §9.4.2 and ADR-0039). The `cargo-deny` binary is still not installed locally.
 
 ---
 
@@ -161,7 +163,7 @@ Run as a standard user (`IsAdmin=False`), with no MultiLink/Wintun adapter and n
 
 - **Two-phone USB-tether characterization is pending:** no Android phones were connected during the 2026-12-22 runs. Follow [M1_PHONE_TEST_PLAN.md](M1_PHONE_TEST_PLAN.md). M1 stays open for formal acceptance until that evidence is recorded or explicitly accepted as unverified by the user.
 - PnP evidence and manual overrides are implemented and unit/CLI tested, and live PnP evidence was observed on 16 adapters (Wi-Fi `PCI`/`Netwtw06`, Bluetooth `BTH`/`BthPan`, etc.). Real phone USB-tether service names and simultaneous-tether behavior remain unverified until the pending plan runs.
-- `cargo-deny` is configured (`deny.toml` + `.github/workflows/ci.yml`) and the local license/notices script passes, but the workflow has not run on GitHub Actions and the `cargo-deny` binary was not installed locally; vulnerability/license audit remains to be run in CI or before release.
+- `cargo-deny` is configured (`deny.toml` + `.github/workflows/ci.yml`) and the local license/notices script passes; hosted GitHub Actions CI (license script + `cargo-deny`) passed on `def2ad7` (run `52515115405`, 2026-12-29), but the `cargo-deny` binary is still not installed locally.
 - External probe latency/timeouts vary with the network; the transient IPv6 timeout above is a network observation, not a hidden code failure.
 - No actual simultaneous Wi-Fi + two USB-tether multipath, duplicate-subnet behavior, or internet aggregation has been verified; those remain M2/M4/M5 work behind the relevant gates.
 - Wintun, routes, DNS, firewall, service and installer work remain deferred behind G3/G5.

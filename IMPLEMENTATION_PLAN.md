@@ -1,11 +1,11 @@
 # IMPLEMENTATION PLAN — MultiLink
 
 **Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code, deterministic simulation and property tests implemented and locally verified, M2 review/fuzz-smoke/zeroization gaps open
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-29
 **Scope:** M1–M7 work breakdown, estimates, dependencies, approval gates.
 **Assumption:** one full-time engineer, five working days per week, familiar with Rust and Windows networking but new to this codebase.
 
-A read-only M1 implementation exists and is locally verified; M1 formal closure awaits the two-phone field characterization and review. M2 protocol core (`multilink-proto`), deterministic simulator (`multilink-sim`) and property tests are implemented and locally verified (160 workspace tests total); fuzz smoke, key zeroization, Linux/WSL2 and `cargo-deny`/Actions remain open. This plan is not an authorization to run privileged commands.
+A read-only M1 implementation exists and is locally verified; M1 formal closure awaits the two-phone field characterization and review. M2 protocol core (`multilink-proto`), deterministic simulator (`multilink-sim`) and property tests are implemented and locally verified (160 workspace tests total); fuzz smoke, key zeroization and Linux/WSL2 remain open. Hosted GitHub Actions CI (including `cargo-deny`) passes on `def2ad7`. This plan is not an authorization to run privileged commands.
 
 ---
 
@@ -90,11 +90,11 @@ Each gate requires a written summary of what will change, how to roll back, and 
 **Dependencies:** G1 toolchain (complete 2026-11-27); G2 read-only discovery (complete 2026-11-24).
 **Output:** `multilink discover --json`, `multilink doctor`, `multilink probe`, a recorded environment report, and a phone characterization note.
 
-**Current status (2026-12-22):** native discovery, diagnostics, interface probes, PnP evidence and read-only config/CLI overrides are implemented and verified with 46 passing tests, CI/license tooling and docs; see [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) and [PROJECT_STATE.md](PROJECT_STATE.md) §9.3. M1 remains open for formal closure pending two-phone field characterization ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)). `cargo-deny` and the GitHub Actions workflow have not yet run locally.
+**Current status (2026-12-22; CI follow-up 2026-12-29):** native discovery, diagnostics, interface probes, PnP evidence and read-only config/CLI overrides are implemented and verified with 46 passing tests, CI/license tooling and docs; see [docs/M1_DISCOVERY.md](docs/M1_DISCOVERY.md) and [PROJECT_STATE.md](PROJECT_STATE.md) §9.3. M1 remains open for formal closure pending two-phone field characterization ([docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)). Hosted GitHub Actions CI (including `cargo-deny`) passes on `def2ad7`; `cargo-deny` is still not installed locally.
 
 | Task | Description | Estimate | Depends on | Done when | Current status |
 |---|---|---:|---|---|---|
-| M1-T1 | Workspace scaffold: Cargo workspace, `rust-toolchain.toml`, CI, `cargo-deny`, formatting, error/config skeleton | 1 d | G1 | `cargo fmt`, `clippy`, tests pass | **Done:** workspace, pinned toolchain, config errors, CI workflow, `deny.toml`, notices/license check script; local fmt/clippy/test/license checks pass; `cargo-deny` binary/workflow pending execution |
+| M1-T1 | Workspace scaffold: Cargo workspace, `rust-toolchain.toml`, CI, `cargo-deny`, formatting, error/config skeleton | 1 d | G1 | `cargo fmt`, `clippy`, tests pass | **Done:** workspace, pinned toolchain, config errors, CI workflow, `deny.toml`, notices/license check script; local fmt/clippy/test/license checks pass; hosted CI including `cargo-deny` passes on `def2ad7`; `cargo-deny` binary not installed locally |
 | M1-T2 | Windows adapter enumeration with `GetAdaptersAddresses` + `GetIfEntry2`; all required fields | 1–2 d | M1-T1 | JSON contains every adapter with fields | **Done:** native path verified on 24 adapters; filter pseudo-interfaces excluded; optional data may be null with notes |
 | M1-T3 | Route and DNS enumeration with `GetIpForwardTable2`; default route/gateway analysis | 1 d | M1-T2 | JSON identifies default route per adapter and warns on shared gateway/subnet | **Done:** 56 routes/default routes/metrics verified; duplicate-prefix/gateway warnings implemented and unit/synthetic-tested, unverified with phones |
 | M1-T4 | Adapter classification with evidence (Wi-Fi, Ethernet, USB tether, Bluetooth, virtual, loopback) plus per-interface reachability probes | 1–2 d | M1-T2 | Each adapter has class/evidence; probes run without admin; manual override documented | **Done:** PnP bus/service/parent evidence + manual overrides implemented/tested; probes verified both families; live PnP evidence on 16 adapters |
@@ -123,7 +123,7 @@ Each gate requires a written summary of what will change, how to roll back, and 
 **Dependencies:** M1.
 **Output:** `multilink-proto` and `multilink-sim` with deterministic tests, benchmarks and fuzz targets.
 
-**Current status (2026-12-26, including property-test follow-up):** `multilink-proto` implements the codec, `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (79 unit tests + 15 property tests). `multilink-core` adds 2 config property tests; `multilink-sim` wires the protocol into a seeded virtual-clock simulator with 12 scenarios (18 tests); `cargo run -q -p multilink-sim -- run-all` reports **12/12 scenarios, 92/92 checks** for the default seed and seeds 1–12. Workspace total: **160 tests**; fmt, strict clippy, tests and `scripts/check-licenses.ps1` (94 resolved packages / 90 third-party; M2 baseline 87/83) pass. Criterion benchmarks recorded in `TEST_STRATEGY.md` §0.1. **Still open:** fuzz targets/smoke run, key zeroization on drop, `cargo-deny`/GitHub Actions execution, and Linux/WSL2 compilation/test run. No real UDP, TUN, client engine, server or Wintun code exists.
+**Current status (2026-12-29, including property-test follow-up and hosted CI):** `multilink-proto` implements the codec, `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (79 unit tests + 15 property tests). `multilink-core` adds 2 config property tests; `multilink-sim` wires the protocol into a seeded virtual-clock simulator with 12 scenarios (18 tests); `cargo run -q -p multilink-sim -- run-all` reports **12/12 scenarios, 92/92 checks** for the default seed and seeds 1–12. Workspace total: **160 tests**; fmt, strict clippy, tests and `scripts/check-licenses.ps1` (94 resolved packages / 90 third-party; M2 baseline 87/83) pass. Criterion benchmarks recorded in `TEST_STRATEGY.md` §0.1. Hosted CI run `52515115405` on `def2ad7` passed both jobs (Windows fmt/clippy/test + license script/`cargo-deny`). **Still open:** fuzz targets/smoke run, key zeroization on drop, Linux/WSL2 compilation/test run; local `cargo-deny` binary not installed. No real UDP, TUN, client engine, server or Wintun code exists.
 
 | Task | Description | Estimate | Depends on | Done when | Current status (2026-12-26) |
 |---|---|---:|---|---|---|
