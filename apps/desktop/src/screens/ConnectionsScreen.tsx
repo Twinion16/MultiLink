@@ -52,9 +52,12 @@ export function ConnectionsScreen() {
   const [overrideClass, setOverrideClass] = useState<AdapterClass>("usb_tether");
 
   const paths = snapshot?.paths ?? [];
-  const canDiscovery = Boolean(capabilities?.features.discovery);
-  const isUnavailable = snapshot?.connection.lifecycle === "unavailable";
+  const isUnavailable =
+    snapshot?.connection.lifecycle === "unavailable" ||
+    snapshot?.evidence_source === "unavailable";
   const isDisconnected = snapshot?.connection.lifecycle === "disconnected";
+  const canDiscovery = Boolean(capabilities?.features.discovery) && !isUnavailable;
+  const canModifyPaths = Boolean(capabilities?.features.tunnel_control) && !isUnavailable;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -76,6 +79,7 @@ export function ConnectionsScreen() {
   }, [paths, filter, search]);
 
   const applyManualOverride = async (name: string, nextClass: AdapterClass) => {
+    if (!canDiscovery) return;
     await refreshDiscovery({ ...(settings?.adapter_overrides ?? {}), [name]: nextClass });
     setOverrideTarget(null);
   };
@@ -196,6 +200,14 @@ export function ConnectionsScreen() {
         </Panel>
       ) : (
         <div className="space-y-3">
+          {!canModifyPaths ? (
+            <div
+              role="status"
+              className="rounded-lg border border-[color-mix(in_srgb,var(--status-warn)_40%,transparent)] bg-[var(--status-warn-soft)] px-4 py-2.5 text-xs text-[var(--text-primary)]"
+            >
+              <strong>Read-only paths:</strong> Active backend lacks tunnel control capability — path toggles, backup mode, and priority edits are disabled.
+            </div>
+          ) : null}
           {isDisconnected ? (
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-2.5 text-xs text-[var(--text-secondary)]">
               <strong className="text-[var(--text-primary)]">Tunnel disconnected:</strong> Discovered interfaces reflect current Windows state, while tunnel speed, RTT, and loss remain unmeasured (—).
@@ -333,41 +345,55 @@ export function ConnectionsScreen() {
                   <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
                     <div className="flex items-center gap-3">
-                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <label
+                        className={`inline-flex items-center gap-2 ${
+                          !canModifyPaths || isSystemClass ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                        }`}
+                      >
                         <Switch
                           checked={path.enabled}
-                          disabled={isSystemClass || actionPending === "preference"}
+                          disabled={!canModifyPaths || isSystemClass || actionPending === "preference"}
                           aria-label={`Include ${path.name} in bonding`}
-                          onCheckedChange={(checked) =>
+                          onCheckedChange={(checked) => {
+                            if (!canModifyPaths) return;
                             void updatePathPreference({
                               selector: path.adapter_luid,
                               enabled: checked,
-                            })
-                          }
+                            });
+                          }}
                         />
                         <span className="text-[var(--text-secondary)]">Use path</span>
                       </label>
 
                       <Tooltip>
                         <TooltipTrigger asChild>
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <label
+                            className={`inline-flex items-center gap-1.5 ${
+                              !canModifyPaths || isSystemClass || !path.enabled
+                                ? "cursor-not-allowed opacity-60"
+                                : "cursor-pointer"
+                            }`}
+                          >
                             <input
                               type="checkbox"
                               checked={path.backup}
-                              disabled={isSystemClass || !path.enabled}
-                              onChange={(e) =>
+                              disabled={!canModifyPaths || isSystemClass || !path.enabled || actionPending === "preference"}
+                              onChange={(e) => {
+                                if (!canModifyPaths) return;
                                 void updatePathPreference({
                                   selector: path.adapter_luid,
                                   backup: e.target.checked,
-                                })
-                              }
+                                });
+                              }}
                               className="rounded border-[var(--border-strong)] accent-[var(--accent-primary)]"
                             />
                             <span className="text-[var(--text-secondary)]">Backup</span>
                           </label>
                         </TooltipTrigger>
                         <TooltipContent>
-                          Backup paths stay idle until all primary paths are unavailable.
+                          {canModifyPaths
+                            ? "Backup paths stay idle until all primary paths are unavailable."
+                            : "Backup selection disabled until backend supports tunnel control."}
                         </TooltipContent>
                       </Tooltip>
                     </div>
@@ -376,14 +402,15 @@ export function ConnectionsScreen() {
                       <SelectField
                         aria-label={`Priority for ${path.name}`}
                         value={String(path.priority)}
-                        disabled={isSystemClass}
+                        disabled={!canModifyPaths || isSystemClass || actionPending === "preference"}
                         className="h-7 px-1.5 text-xs tabular-nums"
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          if (!canModifyPaths) return;
                           void updatePathPreference({
                             selector: path.adapter_luid,
                             priority: Number(e.target.value),
-                          })
-                        }
+                          });
+                        }}
                       >
                         {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
                           <option key={n} value={n}>
@@ -396,7 +423,9 @@ export function ConnectionsScreen() {
                         variant="ghost"
                         size="sm"
                         className="h-7 px-2 text-xs"
+                        disabled={!canDiscovery || actionPending === "discover"}
                         onClick={() => {
+                          if (!canDiscovery) return;
                           setOverrideTarget(
                             overrideTarget === path.adapter_luid ? null : path.adapter_luid,
                           );
@@ -409,11 +438,12 @@ export function ConnectionsScreen() {
                     </div>
                   </div>
 
-                  {overrideTarget === path.adapter_luid ? (
+                  {canDiscovery && overrideTarget === path.adapter_luid ? (
                     <div className="flex items-center gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2">
                       <SelectField
                         aria-label={`Override class for ${path.name}`}
                         value={overrideClass}
+                        disabled={!canDiscovery || actionPending === "discover"}
                         onChange={(e) => setOverrideClass(e.target.value as AdapterClass)}
                         className="h-7 flex-1 text-xs"
                       >
@@ -426,6 +456,7 @@ export function ConnectionsScreen() {
                       <Button
                         size="sm"
                         className="h-7 text-xs"
+                        disabled={!canDiscovery || actionPending === "discover"}
                         onClick={() => void applyManualOverride(path.name, overrideClass)}
                       >
                         Apply

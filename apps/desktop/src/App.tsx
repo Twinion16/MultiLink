@@ -33,7 +33,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { SelectField } from "@/components/ui/input";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AppStateProvider, useAppState } from "@/context/AppStateContext";
 import type { EvidenceSource } from "@/contracts/backend";
 import { getTruthBannerState } from "@/lib/telemetry";
@@ -265,21 +265,30 @@ function DesktopShell() {
                 const Icon = item.icon;
                 const active = activeScreen === item.id;
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => setActiveScreen(item.id)}
-                    className={`flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm font-medium cursor-pointer ${
-                      active
-                        ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                    }`}
-                    title={item.label}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="hidden md:inline truncate">{item.label}</span>
-                  </button>
+                  <Tooltip key={item.id}>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={item.label}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => setActiveScreen(item.id)}
+                        className={`flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm font-medium cursor-pointer ${
+                          active
+                            ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
+                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span className="hidden md:inline truncate">{item.label}</span>
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="right">
+                      <span className="block font-medium text-[var(--text-primary)]">{item.label}</span>
+                      <span className="block text-[11px] text-[var(--text-secondary)]">
+                        {item.subtitle}
+                      </span>
+                    </TooltipContent>
+                  </Tooltip>
                 );
               })}
             </nav>
@@ -301,22 +310,29 @@ function DesktopShell() {
               </div>
             </div>
 
-            <Button
-              variant="ghost"
-              size="sm"
-              className="w-full justify-center md:justify-start"
-              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-            >
-              {theme === "dark" ? (
-                <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
-              ) : (
-                <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              )}
-              <span className="hidden md:inline">
-                {theme === "dark" ? "Light Theme" : "Dark Theme"}
-              </span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-center md:justify-start"
+                  aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+                  onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+                >
+                  {theme === "dark" ? (
+                    <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="hidden md:inline">
+                    {theme === "dark" ? "Light Theme" : "Dark Theme"}
+                  </span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="right">
+                Switch to {theme === "dark" ? "light" : "dark"} theme
+              </TooltipContent>
+            </Tooltip>
           </div>
         </aside>
 

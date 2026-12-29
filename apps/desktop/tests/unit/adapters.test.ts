@@ -1,7 +1,33 @@
-import { describe, expect, it } from "vitest";
+import { webcrypto } from "node:crypto";
+import { afterEach, describe, expect, it } from "vitest";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { DemoBackendAdapter } from "@/adapters/demo-adapter";
+import { defaultAdapterMode } from "@/adapters/registry";
 import { TauriIpcAdapter } from "@/adapters/tauri-ipc";
 import { formatBytes, formatLatencyMs, formatMbps, formatSpeedParts } from "@/lib/format";
+
+let restoreWindow: (() => void) | null = null;
+
+function withMockTauriWindow(
+  ipcHandler: (cmd: string, args?: unknown) => unknown,
+): void {
+  const prev = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = { crypto: webcrypto };
+  mockIPC(ipcHandler);
+  restoreWindow = () => {
+    clearMocks();
+    if (prev === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prev;
+    }
+  };
+}
+
+afterEach(() => {
+  restoreWindow?.();
+  restoreWindow = null;
+});
 
 describe("Formatting truthfulness", () => {
   it("renders null/undefined metrics as em-dash rather than invented zeros", () => {
@@ -102,5 +128,84 @@ describe("TauriIpcAdapter honest unavailable state without Tauri host", () => {
     await expect(adapter.connect(true)).rejects.toMatchObject({
       code: "BACKEND_NOT_CONNECTED",
     });
+
+    await expect(adapter.getSettings()).rejects.toMatchObject({
+      code: "BACKEND_NOT_CONNECTED",
+    });
+    expect(defaultAdapterMode()).toBe("demo");
+  });
+
+  it("propagates real ml_get_settings failure cleanly without falling back to demo defaults", async () => {
+    withMockTauriWindow((cmd) => {
+      if (cmd === "ml_get_settings") {
+        throw {
+          code: "CONFIG_ERROR",
+          message: "Failed to parse TOML configuration.",
+          action_hint: "Inspect config syntax.",
+          retryable: false,
+        };
+      }
+      return null;
+    });
+
+    expect(defaultAdapterMode()).toBe("tauri-ipc");
+
+    const adapter = new TauriIpcAdapter();
+    await expect(adapter.getSettings()).rejects.toMatchObject({
+      code: "CONFIG_ERROR",
+      message: "Failed to parse TOML configuration.",
+      retryable: false,
+    });
+  });
+
+  it("rejects failed or forged demo snapshots on Tauri IPC and keeps unavailable metrics null", async () => {
+    let returnForgedDemo = false;
+    withMockTauriWindow((cmd) => {
+      if (cmd === "ml_get_capabilities") {
+        return {
+          adapter_id: "mock-rust",
+          backend_version: "0.3.0",
+          protocol_version: 1,
+          evidence_source: "local",
+          max_paths_supported: 8,
+          features: {
+            discovery: true,
+            doctor: true,
+            probes: true,
+            tunnel_control: false,
+            wintun_routing: false,
+            secret_storage: false,
+            live_analytics: false,
+            diagnostic_export: false,
+          },
+          unavailable_reason: null,
+        };
+      }
+      if (cmd === "ml_get_snapshot") {
+        if (returnForgedDemo) {
+          return { evidence_source: "demo" };
+        }
+        throw {
+          code: "SERVICE_UNAVAILABLE",
+          message: "Named pipe disconnected",
+          action_hint: "Restart service",
+          retryable: true,
+        };
+      }
+      return null;
+    });
+
+    const adapter = new TauriIpcAdapter();
+    const failedSnap = await adapter.getSnapshot();
+    expect(failedSnap.evidence_source).toBe("unavailable");
+    expect(failedSnap.connection.lifecycle).toBe("unavailable");
+    expect(failedSnap.aggregate.download_bps).toBeNull();
+    expect(failedSnap.connection.last_error?.code).toBe("SERVICE_UNAVAILABLE");
+
+    returnForgedDemo = true;
+    const forgedSnap = await adapter.getSnapshot();
+    expect(forgedSnap.evidence_source).toBe("unavailable");
+    expect(forgedSnap.connection.lifecycle).toBe("unavailable");
+    expect(forgedSnap.aggregate.download_bps).toBeNull();
   });
 });

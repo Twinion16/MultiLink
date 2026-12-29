@@ -1,7 +1,18 @@
 import { expect, test } from "@playwright/test";
 
-function buildMockTauriInitScript() {
-  return () => {
+interface MockTauriOptions {
+  tunnelControl?: boolean;
+  failSettings?: boolean;
+  failSnapshot?: boolean;
+}
+
+function buildMockTauriInitScript(options: MockTauriOptions = {}) {
+  return (opts: MockTauriOptions) => {
+    const {
+      tunnelControl = true,
+      failSettings = false,
+      failSnapshot = false,
+    } = opts;
     const listeners: Record<string, Array<{ id: number; callbackId: number }>> = {};
     const stats = {
       listenCalls: {} as Record<string, number>,
@@ -23,12 +34,12 @@ function buildMockTauriInitScript() {
         note: "Local M3 loopback integration fixture via mocked Tauri IPC.",
       },
       connection: {
-        lifecycle: "connected",
+        lifecycle: tunnelControl ? "connected" : "disconnected",
         bonding_mode: "automatic",
         policy: "balanced",
-        session_id: "fffffffffffffffe",
-        connected_since_utc: "2026-12-29T14:00:00.000Z",
-        uptime_seconds: 1200,
+        session_id: tunnelControl ? "fffffffffffffffe" : null,
+        connected_since_utc: tunnelControl ? "2026-12-29T14:00:00.000Z" : null,
+        uptime_seconds: tunnelControl ? 1200 : null,
         reconnect_attempts: 0,
         last_error: null,
       },
@@ -333,22 +344,40 @@ function buildMockTauriInitScript() {
               discovery: true,
               doctor: true,
               probes: true,
-              tunnel_control: true,
+              tunnel_control: tunnelControl,
               wintun_routing: false,
               secret_storage: false,
               live_analytics: true,
               diagnostic_export: false,
             },
-            unavailable_reason: null,
+            unavailable_reason: tunnelControl
+              ? null
+              : "Read-only M1/M3 observation mode without tunnel control.",
           };
         }
         if (cmd === "ml_get_snapshot") {
+          if (failSnapshot) {
+            throw {
+              code: "SERVICE_UNAVAILABLE",
+              message: "Simulated Rust service snapshot IPC timeout.",
+              action_hint: "Ensure multilinkd is running.",
+              retryable: true,
+            };
+          }
           if (typeof args?.windowSeconds === "number") {
             currentWindowSeconds = args.windowSeconds;
           }
           return baseSnapshot(currentWindowSeconds);
         }
         if (cmd === "ml_get_settings") {
+          if (failSettings) {
+            throw {
+              code: "CONFIG_ERROR",
+              message: "Real backend settings request failed over IPC.",
+              action_hint: "Verify config permissions and recheck.",
+              retryable: true,
+            };
+          }
           return {
             bonding_mode: "automatic",
             policy: "balanced",
@@ -512,7 +541,7 @@ test.describe("MultiLink Desktop UI", () => {
     await diagDialog.getByRole("button", { name: "Close dialog" }).click();
   });
 
-  test("honestly disables live controls when Tauri IPC backend is unavailable", async ({ page }) => {
+  test("honestly disables live controls across Overview, Connections, and Settings when Tauri IPC backend is unavailable", async ({ page }) => {
     await page.goto("/");
 
     await page.getByLabel("Backend data adapter").selectOption("tauri-ipc");
@@ -523,12 +552,24 @@ test.describe("MultiLink Desktop UI", () => {
     await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
     await expect(page.getByTestId("active-network-count")).toHaveText("0");
     await expect(page.getByRole("button", { name: "Recheck Backend" })).toBeVisible();
+
+    // Connections renders unavailable panel with discovery disabled.
+    await page.getByRole("button", { name: "Connections" }).click();
+    await expect(page.getByText("Interface discovery unavailable")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh Discovery" })).toBeDisabled();
+
+    // Settings refuses to synthesize demo defaults when ml_get_settings fails.
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("Backend settings unavailable")).toBeVisible();
+    await expect(page.getByText(/BACKEND_NOT_CONNECTED/)).toBeVisible();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Recheck Backend" })).toBeVisible();
   });
 
   test("drives evidence_source banner, Tauri event streams, null chart gaps, retry, and cleanup under mocked Tauri runtime", async ({
     page,
   }) => {
-    await page.addInitScript(buildMockTauriInitScript());
+    await page.addInitScript(buildMockTauriInitScript(), {});
     await page.goto("/");
 
     // CM-004: Tauri IPC mode with evidence_source="local" never displays BACKEND UNAVAILABLE or DEMO DATA.
@@ -623,21 +664,95 @@ test.describe("MultiLink Desktop UI", () => {
       .toBe(true);
   });
 
-  test("supports dark/light theme switching and responsive keyboard navigation", async ({
+  test("locks mutating controls on Connections and Settings for read-only backend and shows failed settings honestly", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 920, height: 660 });
+    // 1) Read-only backend (tunnel_control=false, settings loaded)
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: false,
+      failSettings: false,
+    });
+    await page.goto("/");
+
+    // Packaged Tauri defaults directly to Tauri IPC, never Demo.
+    await expect(page.getByLabel("Backend data adapter")).toHaveValue("tauri-ipc");
+    await expect(page.getByRole("button", { name: "Connect Unavailable" })).toBeDisabled();
+
+    // Connections disables path bonding switches/priorities under read-only capabilities.
+    await page.getByRole("button", { name: "Connections" }).click();
+    await expect(page.getByText("Read-only paths:")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Include WiFi Local in bonding" })).toBeDisabled();
+    await expect(page.getByLabel("Priority for WiFi Local")).toBeDisabled();
+
+    // Settings disables form fields & Save Changes when backend cannot write.
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("Read-only configuration:")).toBeVisible();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toBeDisabled();
+    await expect(page.getByLabel("Scheduling Policy")).toBeDisabled();
+    await expect(page.getByLabel("Priority rank for WiFi Local")).toBeDisabled();
+    await expect(page.getByLabel("Data cap GB for WiFi Local")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+    await expect(page.getByText("Saved", { exact: true })).toHaveCount(0);
+  });
+
+  test("shows failed ml_get_settings error and failed snapshot as unavailable inside mocked Tauri runtime", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: false,
+      failSettings: true,
+      failSnapshot: true,
+    });
+    await page.goto("/");
+
+    await expect(page.getByLabel("Backend data adapter")).toHaveValue("tauri-ipc");
+    const banner = page.getByRole("region", { name: "Backend data source status" });
+    await expect(banner).toContainText("BACKEND UNAVAILABLE");
+    await expect(banner).not.toContainText("DEMO DATA");
+
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("Backend settings unavailable")).toBeVisible();
+    await expect(page.getByText(/CONFIG_ERROR/)).toBeVisible();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toHaveCount(0);
+  });
+
+  test("supports dark/light theme switching, visible keyboard focus rings, and accessible narrow sidebar tooltips", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 720, height: 660 });
     await page.goto("/");
 
     await expect(page.locator("html")).toHaveClass(/dark/);
     await page.getByRole("button", { name: /Switch to light theme/ }).click();
     await expect(page.locator("html")).not.toHaveClass(/dark/);
 
-    // Keyboard navigation from Connections link
+    // Icon-only sidebar buttons (< 768px) retain explicit accessible names, omit native title fallback, and render Radix tooltips on keyboard Tab focus.
+    const overviewBtn = page.getByRole("button", { name: "Overview" });
     const connectionsBtn = page.getByRole("button", { name: "Connections" });
-    await connectionsBtn.focus();
+    await expect(connectionsBtn).not.toHaveAttribute("title", /.+/);
+    await overviewBtn.focus();
+    await page.keyboard.press("Tab");
     await expect(connectionsBtn).toBeFocused();
+    await expect(page.getByRole("tooltip")).toContainText("Connections");
+
     await page.keyboard.press("Enter");
     await expect(connectionsBtn).toHaveAttribute("aria-current", "page");
+
+    // Tabbing into search Input must produce a visible non-none focus-visible outline.
+    const searchInput = page.getByPlaceholder("Search interface or IP...");
+    await searchInput.focus();
+    // Simulate real keyboard Tab progression to activate browser :focus-visible matching.
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(searchInput).toBeFocused();
+    const focusStyles = await searchInput.evaluate((el) => {
+      const cs = window.getComputedStyle(el);
+      return {
+        outlineStyle: cs.outlineStyle,
+        outlineWidth: cs.outlineWidth,
+      };
+    });
+    expect(focusStyles.outlineStyle).not.toBe("none");
+    expect(parseFloat(focusStyles.outlineWidth)).toBeGreaterThanOrEqual(2);
   });
 });

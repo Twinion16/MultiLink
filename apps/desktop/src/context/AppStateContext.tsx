@@ -47,6 +47,7 @@ interface AppStateContextValue {
   capabilities: BackendCapabilities | null;
   snapshot: DashboardSnapshot | null;
   settings: AppSettings | null;
+  settingsError: ContractError | null;
   loading: boolean;
   actionPending: string | null;
   error: ContractError | null;
@@ -105,6 +106,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [capabilities, setCapabilities] = useState<BackendCapabilities | null>(null);
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [settingsError, setSettingsError] = useState<ContractError | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [actionPending, setActionPending] = useState<string | null>(null);
   const [error, setError] = useState<ContractError | null>(null);
@@ -155,18 +157,34 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         setDemoScenario(adapter.getDemoScenario());
       }
       try {
-        const [caps, snap, cfg] = await Promise.all([
+        const [capsRes, snapRes, cfgRes] = await Promise.allSettled([
           adapter.getCapabilities(),
           adapter.getSnapshot(analyticsWindowRef.current),
           adapter.getSettings(),
         ]);
         if (seq !== loadSeqRef.current) return;
-        setCapabilities(caps);
-        commitSnapshot(snap);
-        setSettings(cfg);
-      } catch (err) {
-        if (seq !== loadSeqRef.current) return;
-        recordActionError(err, () => loadAdapter(adapter));
+
+        if (capsRes.status === "fulfilled") {
+          setCapabilities(capsRes.value);
+        } else {
+          setCapabilities(null);
+          recordActionError(capsRes.reason, () => loadAdapter(adapter));
+        }
+
+        if (snapRes.status === "fulfilled") {
+          commitSnapshot(snapRes.value);
+        } else {
+          setSnapshot(null);
+          recordActionError(snapRes.reason, () => loadAdapter(adapter));
+        }
+
+        if (cfgRes.status === "fulfilled") {
+          setSettings(cfgRes.value);
+          setSettingsError(null);
+        } else {
+          setSettings(null);
+          setSettingsError(normalizeError(cfgRes.reason));
+        }
       } finally {
         if (seq === loadSeqRef.current) {
           setLoading(false);
@@ -217,6 +235,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       clearError();
       setSnapshot(null);
       setCapabilities(null);
+      setSettings(null);
+      setSettingsError(null);
       setAdapterMode(mode);
     },
     [clearError],
@@ -313,12 +333,22 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     async (overrides?: Record<string, AdapterClass>) => {
       await runAction("discover", async () => {
         await adapterRef.current.discoverAdapters(overrides);
-        const [next, nextCfg] = await Promise.all([
+        const [snapRes, cfgRes] = await Promise.allSettled([
           adapterRef.current.getSnapshot(analyticsWindowRef.current),
           adapterRef.current.getSettings(),
         ]);
-        commitSnapshot(next);
-        setSettings(nextCfg);
+        if (snapRes.status === "fulfilled") {
+          commitSnapshot(snapRes.value);
+        } else {
+          throw snapRes.reason;
+        }
+        if (cfgRes.status === "fulfilled") {
+          setSettings(cfgRes.value);
+          setSettingsError(null);
+        } else {
+          setSettings(null);
+          setSettingsError(normalizeError(cfgRes.reason));
+        }
       });
     },
     [commitSnapshot, runAction],
@@ -364,6 +394,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         async () => {
           const saved = await adapterRef.current.updateSettings(nextSettings);
           setSettings(saved);
+          setSettingsError(null);
           setThemeState(saved.preferences.theme === "light" ? "light" : "dark");
           const nextSnap = await adapterRef.current.getSnapshot(analyticsWindowRef.current);
           commitSnapshot(nextSnap);
@@ -411,6 +442,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       capabilities,
       snapshot,
       settings,
+      settingsError,
       loading,
       actionPending,
       error,
@@ -447,6 +479,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       capabilities,
       snapshot,
       settings,
+      settingsError,
       loading,
       actionPending,
       error,

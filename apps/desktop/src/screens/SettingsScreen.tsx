@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, Check, Lock, Plus, RefreshCw, RotateCcw, Save, Trash2 } from "lucide-react";
-import { ScreenLoadingPanel } from "@/components/shared/StatusHelpers";
+import { ScreenLoadingPanel, UnavailableStatePanel } from "@/components/shared/StatusHelpers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, SelectField } from "@/components/ui/input";
@@ -32,6 +32,7 @@ const CLASSES: AdapterClass[] = [
 export function SettingsScreen() {
   const {
     settings,
+    settingsError,
     snapshot,
     capabilities,
     loading,
@@ -47,17 +48,35 @@ export function SettingsScreen() {
   const [newSelector, setNewSelector] = useState("");
   const [newClass, setNewClass] = useState<AdapterClass>("usb_tether");
 
-  useEffect(() => {
-    setDraft(settings);
-  }, [settings]);
-
-  if (loading || !draft) {
-    return <ScreenLoadingPanel label="Loading desktop and backend configuration..." />;
-  }
-
   const canSave =
     Boolean(capabilities?.features.tunnel_control) &&
     snapshot?.evidence_source !== "unavailable";
+
+  useEffect(() => {
+    setDraft(settings);
+    if (!canSave) {
+      setSavedNotice(false);
+    }
+  }, [settings, canSave]);
+
+  if (loading) {
+    return <ScreenLoadingPanel label="Loading desktop and backend configuration..." />;
+  }
+
+  if (!draft || !settings) {
+    const detail = settingsError
+      ? `[${settingsError.code}] ${settingsError.message}${settingsError.action_hint ? ` ${settingsError.action_hint}` : ""}`
+      : "No settings were loaded because the Rust networking backend is unavailable. No demo fallback values are displayed.";
+    return (
+      <UnavailableStatePanel
+        title="Backend settings unavailable"
+        detail={detail}
+        busy={loading}
+        onRecheck={() => void recheckBackend()}
+      />
+    );
+  }
+
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings);
   const wanPaths = (snapshot?.paths ?? []).filter(
     (p) =>
@@ -67,6 +86,7 @@ export function SettingsScreen() {
   );
 
   const handleSave = async () => {
+    if (!canSave) return;
     setValidationError(null);
     if (draft.configured_inner_mtu < 576 || draft.configured_inner_mtu > 1400) {
       setValidationError("Configured inner MTU must be between 576 and 1400 bytes (PROTOCOL.md §10).");
@@ -85,11 +105,13 @@ export function SettingsScreen() {
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 2500);
     } catch {
+      setSavedNotice(false);
       // Error surfaced via AppStateContext
     }
   };
 
   const addOverride = () => {
+    if (!canSave) return;
     const trimmed = newSelector.trim();
     if (!trimmed) return;
     setDraft((prev) =>
@@ -107,6 +129,7 @@ export function SettingsScreen() {
   };
 
   const removeOverride = (selector: string) => {
+    if (!canSave) return;
     setDraft((prev) => {
       if (!prev) return prev;
       const copy = { ...prev.adapter_overrides };
@@ -171,6 +194,15 @@ export function SettingsScreen() {
         </PanelBody>
       </Panel>
 
+      {!canSave ? (
+        <div
+          role="status"
+          className="rounded-lg border border-[color-mix(in_srgb,var(--status-warn)_45%,transparent)] bg-[var(--status-warn-soft)] px-4 py-3 text-xs text-[var(--text-primary)]"
+        >
+          <strong>Read-only configuration:</strong> Active backend lacks write/tunnel control capability. Controls are locked so unpersisted edits cannot be implied as saved.
+        </div>
+      ) : null}
+
       {validationError ? (
         <div
           role="alert"
@@ -198,6 +230,7 @@ export function SettingsScreen() {
               </div>
               <SelectField
                 aria-label="Bonding mode"
+                disabled={!canSave}
                 value={draft.bonding_mode}
                 onChange={(e) =>
                   setDraft({
@@ -217,6 +250,7 @@ export function SettingsScreen() {
               </label>
               <SelectField
                 id="policy-select"
+                disabled={!canSave}
                 value={draft.policy}
                 onChange={(e) =>
                   setDraft({ ...draft, policy: e.target.value as SchedulingPolicy })
@@ -241,6 +275,7 @@ export function SettingsScreen() {
                   type="number"
                   min={576}
                   max={1400}
+                  disabled={!canSave}
                   value={draft.configured_inner_mtu}
                   onChange={(e) =>
                     setDraft({ ...draft, configured_inner_mtu: Number(e.target.value) })
@@ -257,6 +292,7 @@ export function SettingsScreen() {
                   type="number"
                   min={0}
                   max={64}
+                  disabled={!canSave}
                   value={draft.reorder_timeout_ms}
                   onChange={(e) =>
                     setDraft({ ...draft, reorder_timeout_ms: Number(e.target.value) })
@@ -276,6 +312,7 @@ export function SettingsScreen() {
                   type="number"
                   min={2}
                   max={8}
+                  disabled={!canSave}
                   value={draft.redundant_copies}
                   onChange={(e) =>
                     setDraft({ ...draft, redundant_copies: Number(e.target.value) })
@@ -294,6 +331,7 @@ export function SettingsScreen() {
               </div>
               <SelectField
                 aria-label="IPv6 leak policy"
+                disabled={!canSave}
                 value={draft.ipv6_policy}
                 onChange={(e) =>
                   setDraft({
@@ -323,6 +361,7 @@ export function SettingsScreen() {
                 </label>
                 <Input
                   id="server-host"
+                  disabled={!canSave}
                   value={draft.server.host}
                   onChange={(e) =>
                     setDraft({
@@ -342,6 +381,7 @@ export function SettingsScreen() {
                   type="number"
                   min={1}
                   max={65535}
+                  disabled={!canSave}
                   value={draft.server.port}
                   onChange={(e) =>
                     setDraft({
@@ -360,6 +400,7 @@ export function SettingsScreen() {
               </label>
               <Input
                 id="server-pubkey"
+                disabled={!canSave}
                 value={draft.server.server_public_key}
                 onChange={(e) =>
                   setDraft({
@@ -425,13 +466,15 @@ export function SettingsScreen() {
                       <div className="flex items-center gap-2">
                         <SelectField
                           aria-label={`Priority rank for ${path.name}`}
+                          disabled={!canSave || actionPending === "preference"}
                           value={String(path.priority)}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            if (!canSave) return;
                             void updatePathPreference({
                               selector: path.adapter_luid,
                               priority: Number(e.target.value),
-                            })
-                          }
+                            });
+                          }}
                           className="h-8 text-xs tabular-nums"
                         >
                           {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
@@ -444,10 +487,12 @@ export function SettingsScreen() {
                         <Input
                           type="number"
                           min={1}
+                          disabled={!canSave || actionPending === "preference"}
                           placeholder="No cap (GB)"
                           aria-label={`Data cap GB for ${path.name}`}
                           value={currentLimitGb}
                           onChange={(e) => {
+                            if (!canSave) return;
                             const raw = e.target.value.trim();
                             void updatePathPreference({
                               selector: path.adapter_luid,
@@ -479,6 +524,7 @@ export function SettingsScreen() {
               <div className="flex items-center gap-2">
                 <Input
                   value={newSelector}
+                  disabled={!canSave}
                   onChange={(e) => setNewSelector(e.target.value)}
                   placeholder="Adapter alias, ifIndex, or LUID"
                   aria-label="Override selector"
@@ -486,6 +532,7 @@ export function SettingsScreen() {
                 />
                 <SelectField
                   aria-label="Override class"
+                  disabled={!canSave}
                   value={newClass}
                   onChange={(e) => setNewClass(e.target.value as AdapterClass)}
                   className="h-8 text-xs"
@@ -496,7 +543,7 @@ export function SettingsScreen() {
                     </option>
                   ))}
                 </SelectField>
-                <Button variant="secondary" size="sm" onClick={addOverride}>
+                <Button variant="secondary" size="sm" disabled={!canSave} onClick={addOverride}>
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Add</span>
                 </Button>
@@ -514,9 +561,10 @@ export function SettingsScreen() {
                       </span>
                       <button
                         type="button"
+                        disabled={!canSave}
                         onClick={() => removeOverride(selector)}
                         aria-label={`Remove override ${selector}`}
-                        className="text-[var(--text-muted)] hover:text-[var(--status-error)] cursor-pointer"
+                        className="text-[var(--text-muted)] hover:text-[var(--status-error)] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -538,6 +586,7 @@ export function SettingsScreen() {
                 </div>
                 <SelectField
                   aria-label="Theme preference"
+                  disabled={!canSave}
                   value={draft.preferences.theme}
                   onChange={(e) => {
                     const next = e.target.value as "dark" | "light" | "system";
@@ -566,6 +615,7 @@ export function SettingsScreen() {
                 </div>
                 <Switch
                   checked={draft.preferences.auto_refresh_discovery}
+                  disabled={!canSave}
                   aria-label="Auto-refresh adapter discovery"
                   onCheckedChange={(checked) =>
                     setDraft({
@@ -587,6 +637,7 @@ export function SettingsScreen() {
                 </div>
                 <Switch
                   checked={draft.preferences.minimize_to_tray}
+                  disabled={!canSave}
                   aria-label="Minimize to tray"
                   onCheckedChange={(checked) =>
                     setDraft({

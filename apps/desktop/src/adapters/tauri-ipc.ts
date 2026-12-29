@@ -17,7 +17,6 @@ import {
   type ProbeReport,
   type ProbeRequest,
 } from "@/contracts/backend";
-import { DEFAULT_DEMO_SETTINGS } from "./demo-data";
 import type { BackendAdapter } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -173,9 +172,20 @@ export class TauriIpcAdapter implements BackendAdapter {
       );
     }
     try {
-      return await invoke<DashboardSnapshot>("ml_get_snapshot", {
+      const snap = await invoke<DashboardSnapshot>("ml_get_snapshot", {
         windowSeconds,
       });
+      if (snap.evidence_source === "demo") {
+        const invalidSourceError: ContractError = {
+          code: "INTERNAL_ERROR",
+          message:
+            "Real Tauri IPC returned unexpected 'demo' evidence source; refusing to display synthetic data as live.",
+          action_hint: "Check Rust backend telemetry serialization and evidence_source labeling.",
+          retryable: false,
+        };
+        return buildUnavailableSnapshot(invalidSourceError.message, invalidSourceError);
+      }
+      return snap;
     } catch (err) {
       const ce = normalizeContractError(err, "Snapshot unavailable from Rust backend.");
       return buildUnavailableSnapshot(ce.message, ce);
@@ -207,30 +217,7 @@ export class TauriIpcAdapter implements BackendAdapter {
   }
 
   async getSettings(): Promise<AppSettings> {
-    if (!isTauriRuntime()) {
-      return {
-        ...DEFAULT_DEMO_SETTINGS,
-        server: {
-          host: "",
-          port: 51820,
-          server_public_key: "",
-          psk_configured: false,
-        },
-      };
-    }
-    try {
-      return await invoke<AppSettings>("ml_get_settings");
-    } catch {
-      return {
-        ...DEFAULT_DEMO_SETTINGS,
-        server: {
-          host: "",
-          port: 51820,
-          server_public_key: "",
-          psk_configured: false,
-        },
-      };
-    }
+    return this.callTauri<AppSettings>("ml_get_settings");
   }
 
   async updateSettings(settings: AppSettings): Promise<AppSettings> {
