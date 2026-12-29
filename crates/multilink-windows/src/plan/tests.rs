@@ -107,3 +107,38 @@ fn new_server_gets_bypasses_before_old_routes_retire() {
     assert!(update.steps()[..2].iter().all(|s| s.before.is_none()));
     assert!(update.steps()[2..].iter().all(|s| s.after.is_none()));
 }
+
+#[test]
+fn preview_prints_forward_and_inverse_in_execution_order() {
+    let cfg = config();
+    let mut initial = Snapshot::new();
+    initial.insert(
+        Key::Dns(cfg.adapter),
+        Value::Servers(vec![Ip::new(198, 51, 100, 53)]),
+    );
+    let before = initial.clone();
+    let plan = Plan::connect(&cfg, &initial).unwrap();
+    let mut out = Vec::new();
+    plan.dry_run(&mut out).unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    let lines = rendered.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2 + plan.steps().len() * 2);
+    assert!(lines[0].contains("DRY RUN"));
+    assert!(lines[1].contains("192.0.2.13/24"));
+    assert!(lines[2].contains("1400"));
+    assert!(lines[3].contains("203.0.113.1/32"));
+    assert!(lines[4].contains("interface 40"));
+    assert!(lines[5].contains("IPv6"));
+    assert!(lines[6].contains("192.0.2.1"));
+    assert!(lines[7].contains("0.0.0.0/1"));
+    assert!(lines[8].contains("128.0.0.0/1"));
+    assert!(lines[9].contains("UNDO"));
+    assert!(lines[10].contains("128.0.0.0/1"));
+    assert!(lines[12].contains("198.51.100.53"));
+    assert!(lines.last().unwrap().contains("remove"));
+    assert_eq!(before, initial);
+    assert!(
+        plan.dry_run(std::io::Cursor::new(&mut [0u8; 1][..]))
+            .is_err()
+    );
+}

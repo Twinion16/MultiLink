@@ -232,3 +232,45 @@ impl Plan {
         Ok(plan)
     }
 }
+
+impl std::fmt::Display for Change {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let op = match (&self.before, &self.after) {
+            (None, Some(_)) => "add",
+            (Some(_), None) => "remove",
+            _ => "set",
+        };
+        write!(f, "{op} ")?;
+        match self.key {
+            Key::Address(id, ip) => {
+                let Some(Value::Prefix(bits)) = self.after.as_ref().or(self.before.as_ref()) else {
+                    return Err(std::fmt::Error);
+                };
+                write!(f, "IPv4 {ip}/{bits} on interface {id}")?;
+            }
+            Key::Route(id, dst, prefix, gateway) => {
+                write!(f, "IPv4 {dst}/{prefix} via {gateway} interface {id}")?
+            }
+            Key::Mtu(id) => write!(f, "IPv4 MTU on interface {id}")?,
+            Key::Dns(id) => write!(f, "DNS on interface {id}")?,
+            Key::BlockIpv6(id) => write!(f, "session {id} outbound IPv6 block on all interfaces")?,
+        }
+        write!(f, " from {:?} to {:?}", self.before, self.after)
+    }
+}
+
+impl Plan {
+    /// Print locally only. Contains configuration addresses. No calls
+    /// to a backend, journal, resolver or discovery service are made.
+    pub fn dry_run(&self, mut out: impl std::io::Write) -> std::io::Result<()> {
+        writeln!(out, "DRY RUN (no changes, keep this output local)")?;
+        for (index, change) in self.steps().iter().enumerate() {
+            writeln!(out, "{}. {change}", index + 1)?;
+        }
+        writeln!(out, "UNDO (only if owned and still matching)")?;
+        for (index, change) in self.steps().iter().rev().enumerate() {
+            writeln!(out, "{}. {}", index + 1, change.undo())?;
+        }
+        Ok(())
+    }
+}
