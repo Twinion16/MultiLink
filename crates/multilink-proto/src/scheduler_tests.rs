@@ -1289,3 +1289,25 @@ fn estimate_returns_after_a_random_miss_but_not_after_an_overload() {
     assert_eq!(rate_after(300_000, 0), 500_000, "heavy loss");
     assert_eq!(rate_after(0, 50_000), 500_000, "standing queue");
 }
+
+#[test]
+fn a_queue_lowers_the_estimate_of_a_well_used_path_when_it_stays() {
+    let update = |delivered| PathMetricsUpdate {
+        queue_delay_us: Some(30_000),
+        delivery_rate_bps: Some(delivered),
+        ..PathMetricsUpdate::new(0)
+    };
+    // 8 Mbps estimated: 5 Mbps is well used, 2 Mbps is not.
+    for (delivered, once, twice) in [
+        (5_000_000, 8_000_000, 4_750_000),
+        (2_000_000, 8_000_000, 8_000_000),
+    ] {
+        let mut sched = scheduler(SchedulingPolicy::Balanced);
+        add_path(&mut sched, 0, 8_000_000, 20_000);
+        for (now, expected) in [(1_000_000, once), (2_000_000, twice)] {
+            sched.apply_metrics(update(delivered), now).unwrap();
+            let snapshot = sched.path_snapshot(0, now).unwrap();
+            assert_eq!(snapshot.effective_rate_bps, expected, "{delivered} bps");
+        }
+    }
+}

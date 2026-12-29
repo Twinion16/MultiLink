@@ -28,7 +28,7 @@ pub struct Link {
     /// Largest datagram offered in each direction.
     pub largest: [usize; 2],
     bps: u64,
-    delay_us: u64,
+    pub delay_us: u64,
     max_queue_us: u64,
     busy_until: [u64; 2],
 }
