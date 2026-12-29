@@ -84,7 +84,9 @@ Known limits, not fixed:
 - BE-4 finished in PR #9 (simulated): one session per client key, and one failing session no longer affects others. Every device now needs its own key.
 - BE-5 finished in PR #11 (simulated): every client key has one inner address, replies find the right client, and packets fit the smallest path.
 - BE-6 finished in PR #12 (simulated, local sockets): one socket error no longer stops the rest. Two 50 Mbps paths with a 150 ms difference deliver 80 of 80 Mbps, up from 57.
-- All planned backend fixes are written. Next: UI-3, UI-4, then a trial merge of everything.
+- All planned backend fixes are written. Next: UI-3 and UI-4.
+- Trial merge of main, BE-1 to BE-6, UI-1, UI-2 and this file: no conflicts, 232 Rust tests and 92 simulator checks pass. The desktop tests have not been run on the merged code yet.
+- Review measurements repeated on the merged code (simulated): 50+20 Mbps links deliver 66.5 of 68 Mbps, up from 50.2. After one of two links is cut, delivery is back to 2 of 2 Mbps in the fourth second.
 
 ### 2026-12-29
 
