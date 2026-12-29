@@ -27,12 +27,12 @@ test.beforeAll(() => {
   app.stderr?.on("data", (chunk) => (output += chunk));
 });
 
-test.afterAll(() => {
+test.afterAll(async () => {
   // WebView2 runs in child processes that outlive a plain kill and hold the profile open.
   if (app.pid && app.exitCode === null) {
     spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]);
   }
-  rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  await expect(() => rmSync(profile, { recursive: true, force: true })).toPass({ timeout: 20000 });
 });
 
 test("built Tauri app reaches the Rust stubs and reports them as not connected", async () => {
