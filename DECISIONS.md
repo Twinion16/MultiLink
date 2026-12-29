@@ -86,7 +86,7 @@ Status values:
 
 ## ADR-0002 — Wintun Layer-3 adapter
 
-**Status:** Accepted, amended in [PR #18](https://github.com/Twinion16/MultiLink/pull/18)
+**Status:** Accepted, amended in [PR #18](https://github.com/Twinion16/MultiLink/pull/18) and again on 2026-12-30
 **Date:** 2026-11-24
 **Context:** The client needs a system-wide virtual interface. Options include Wintun, TAP-Windows6, WinDivert, WFP callouts and NDIS filters.
 **Original decision:** Use Wintun 0.14.1, official signed amd64 DLL, stable adapter GUID, loaded through `wintun-bindings` (MIT). Verify Authenticode and a pinned SHA-256 before loading.
@@ -111,9 +111,35 @@ commit, header version, findings and resolution in the PR. Repeat for
 changes to the ABI, driver, or target. Build and Clippy results alone
 cannot satisfy this review.
 
-**G3 remains closed.** Independent FFI/ABI review is pending. A separate
-owner approval of the exact native test plan is also required. This amendment
-only changes the binding choice and its review conditions.
+**G3 remains closed.** The first independent FFI/ABI review
+([findings](https://github.com/Twinion16/MultiLink/pull/18#issuecomment-8202952885))
+found one problem that blocks G3. The code that fixes it changes the bindings,
+so another reviewer who did not write it must repeat the review. A separate
+owner approval of the exact native test plan is also required.
+
+### Amendment to ADR-0002 — Trust policy and safe loading
+
+**Status:** Trust policy accepted by both owners (2026-12-30). The rules for
+loading and creating follow from the review findings.
+
+**Trust policy:** The client loads the DLL only with the exact pinned hash and
+a valid Authenticode signature.
+
+| Result | What happens |
+|---|---|
+| Any certificate in the signing or timestamp chain is known to be revoked | Refuse |
+| Revocation data is missing or expired | Load, and log a clear warning |
+| Any other signature, chain, timestamp or trust error | Refuse |
+
+- The check uses only data that Windows has already stored. It never uses the network.
+- Windows can stop its own check because revocation data is missing. The signature must then pass a second time without that check, and MultiLink still looks at each certificate.
+- Accepted risk: on a computer without revocation data, a revocation stays unnoticed. The pinned hash still allows only the one reviewed file.
+
+**Loading and creating:**
+
+- The DLL stays loaded until the process ends. This replaces the earlier rule to unload it last. Wintun runs a cleanup routine on a system thread after closing an adapter, and unloading its code then would crash the process.
+- Before loading, the client refuses if another interface has the name "MultiLink" or our GUID, if any other Wintun adapter exists, or if a Wintun driver is installed that MultiLink did not record as its own. Otherwise Wintun could rename, remove or replace things that belong to other programs, such as another VPN.
+- After closing, the client checks that the adapter is gone and reports an error if not.
 
 **Consequences:**
 - No custom kernel driver.
@@ -1015,6 +1041,7 @@ only changes the binding choice and its review conditions.
 | 2026-12-30 | The receiver learns how long to wait for a slower path | Proposed | ADR-0049; amends ADR-0035 and ADR-0048; no wire change |
 | 2026-12-30 | A lasting queue lowers the speed estimate | Proposed | ADR-0050; amends ADR-0044 |
 | 2026-12-30 | Linux server without an asynchronous runtime | Proposed | ADR-0051; `nix` and `toml`; device rules decided, with two Linux exceptions |
+| 2026-12-30 | Wintun trust policy: missing revocation data gives a warning, a revoked certificate blocks | Accepted | ADR-0002 amendment; decided by both owners |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

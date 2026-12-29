@@ -10,7 +10,8 @@ use super::{
 use session::{Adapter, Session};
 
 /// Holds an adapter without packet I/O while the external journal owner
-/// configures the interface. Drop closes the created adapter.
+/// configures the interface. Drop closes the created adapter, but only
+/// [`Prepared::close`] reports whether Windows removed it.
 pub struct Prepared(Adapter);
 
 impl Prepared {
@@ -19,31 +20,65 @@ impl Prepared {
     /// for the stable, deployment-specific adapter GUID, and an approved
     /// installation of the pinned Wintun image. Never call in CI or tests.
     ///
+    /// Refuses with `AlreadyExists` if another interface has our name or
+    /// GUID, if another program uses Wintun, or if a Wintun driver other
+    /// than `known_driver` is installed. Pass what [`Self::driver_package`]
+    /// returned after an earlier creation, or `None` the first time.
+    ///
+    /// Write every message that `warn` receives to the log.
+    ///
     /// # Safety
     /// The caller must ensure a protected local installation tree (including
     /// all ancestors and DOS drive mappings), trusted loader configuration,
-    /// no prior untrusted modules, and exclusive control until unload.
-    pub unsafe fn create_after_g3_approval(adapter_guid: u128) -> io::Result<Self> {
-        Adapter::create(adapter_guid).map(Self)
+    /// no prior untrusted modules, and exclusive control until the process ends.
+    pub unsafe fn create_after_g3_approval(
+        adapter_guid: u128,
+        known_driver: Option<&str>,
+        warn: &mut dyn FnMut(&str),
+    ) -> io::Result<Self> {
+        Adapter::create(adapter_guid, known_driver, warn).map(Self)
     }
 
     pub fn interface(&self) -> u64 {
         self.0.interface()
     }
 
-    /// Start only after the external plan has configured this adapter.
-    pub fn start(self, expected_mtu: u16) -> io::Result<WintunDevice> {
-        let stop = Arc::new(Signal::new()?);
-        let mtu = self.0.mtu()?;
-        if mtu != expected_mtu {
-            return Err(io::Error::other("adapter MTU mismatch"));
+    /// Name of the installed driver package, to record for the next creation.
+    pub fn driver_package(&self) -> io::Result<String> {
+        let mut packages = crate::system::driver_packages()?;
+        match (packages.pop(), packages.is_empty()) {
+            (Some(package), true) => Ok(package),
+            _ => Err(io::Error::other("expected exactly one Wintun driver")),
         }
-        Ok(WintunDevice {
-            session: Some(self.0.start()?),
-            stop,
-            pending: Pending::default(),
-            link: Link::Active(mtu),
-        })
+    }
+
+    /// Close the adapter. An error means that it may still exist: keep the
+    /// journal and check again at the next start.
+    pub fn close(self) -> io::Result<()> {
+        self.0.close()
+    }
+
+    /// Start only after the external plan has configured this adapter. A
+    /// failure returns the adapter unchanged, so that the caller can undo its
+    /// settings in order.
+    pub fn start(self, expected_mtu: u16) -> Result<WintunDevice, (Self, io::Error)> {
+        let checked = Signal::new().and_then(|stop| match self.0.mtu()? {
+            mtu if mtu == expected_mtu => Ok((stop, mtu)),
+            _ => Err(io::Error::other("adapter MTU mismatch")),
+        });
+        let (stop, mtu) = match checked {
+            Ok(checked) => checked,
+            Err(error) => return Err((self, error)),
+        };
+        match self.0.start() {
+            Ok(session) => Ok(WintunDevice {
+                session: Some(session),
+                stop: Arc::new(stop),
+                pending: Pending::default(),
+                link: Link::Active(mtu),
+            }),
+            Err((adapter, error)) => Err((Self(adapter), error)),
+        }
     }
 }
 
@@ -98,11 +133,14 @@ impl PacketDevice for WintunDevice {
         self.link.mtu()
     }
 
+    /// Can take up to two seconds. The first call reports an error if the
+    /// adapter still exists afterwards; keep the journal then.
     fn shutdown(&mut self) -> io::Result<()> {
         self.link = Link::Closed(self.mtu());
         self.pending = Pending::default();
-        self.session = None;
-        self.stop.set()
+        let closed = self.session.take().map_or(Ok(()), Session::close);
+        self.stop.set()?;
+        closed
     }
 }
 

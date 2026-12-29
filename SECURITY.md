@@ -267,7 +267,7 @@ Rules:
 - Verify Authenticode **and** a pinned SHA-256 before loading in release builds.
 - Do not load from the current working directory, `PATH`, or a user-writable directory.
 - Keep the expected hash in the binary and in `third_party/wintun/SHA256SUMS`.
-- Fail closed if verification fails; show an actionable error.
+- Fail closed if verification fails; show an actionable error. The one exception is missing or expired revocation data, which gives a logged warning (ADR-0002).
 
 ### 9.2 Named pipe IPC
 

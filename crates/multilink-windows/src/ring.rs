@@ -33,12 +33,12 @@ impl Pending {
     }
 }
 
-pub(super) fn verify_image(
+pub(super) fn verify_image<T>(
     file: impl Read,
     size: u64,
     pin: [u8; 32],
-    trust: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
+    trust: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     let mut bytes = Vec::new();
     file.take(size + 1).read_to_end(&mut bytes)?;
     let actual: [u8; 32] = Sha256::digest(&bytes).into();
@@ -51,33 +51,97 @@ pub(super) fn verify_image(
     trust()
 }
 
-#[derive(Clone, Copy)]
+const CRYPT_E_REVOKED: u32 = 0x8009_2010;
+const CRYPT_E_NO_REVOCATION_CHECK: u32 = 0x8009_2012;
+const CRYPT_E_REVOCATION_OFFLINE: u32 = 0x8009_2013;
+const CERT_E_REVOCATION_FAILURE: u32 = 0x800B_010E;
+
+/// Evidence about the certificates, in rising order of weight: the worst
+/// certificate decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TrustCheck {
+    /// Not revoked, according to current data.
     Current,
+    /// There is no current revocation data. The only tolerated gap.
     Unavailable,
+    /// The chain, the timestamp or the check itself is not usable.
+    Invalid,
     Revoked,
 }
 
-/// Keep the decision independent of Win32 so tests can exercise missing
-/// evidence without executing a trust provider or loading a DLL.
-pub(super) fn check_trust(
-    signature: i32,
-    cached: impl FnOnce() -> TrustCheck,
-    close: impl FnOnce() -> i32,
-) -> io::Result<()> {
-    let verdict = if signature == 0 { Some(cached()) } else { None };
-    let closed = close();
-    let reason = match verdict {
-        Some(TrustCheck::Current) if closed == 0 => return Ok(()),
-        Some(TrustCheck::Current) => "Wintun trust cleanup failed",
-        Some(TrustCheck::Unavailable) => "Wintun revocation evidence missing or expired in cache",
-        Some(TrustCheck::Revoked) => "Wintun certificate revocation confirmed",
-        None => {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                format!("Wintun Authenticode or revocation check failed ({signature:#010x})"),
-            ));
+impl TrustCheck {
+    /// Result of a revocation check for one certificate.
+    pub fn from_status(ok: bool, error: u32) -> Self {
+        match error {
+            0 if ok => Self::Current,
+            CRYPT_E_REVOKED => Self::Revoked,
+            CRYPT_E_NO_REVOCATION_CHECK | CRYPT_E_REVOCATION_OFFLINE => Self::Unavailable,
+            _ => Self::Invalid,
         }
-    };
-    Err(io::Error::new(ErrorKind::PermissionDenied, reason))
+    }
+}
+
+/// One complete signature verification, including its cleanup.
+pub(super) struct Pass {
+    pub signature: i32,
+    pub evidence: TrustCheck,
+    pub closed: i32,
+}
+
+impl Pass {
+    /// `evidence` runs only for a valid signature, before `close`.
+    pub fn run(
+        signature: i32,
+        evidence: impl FnOnce() -> TrustCheck,
+        close: impl FnOnce() -> i32,
+    ) -> Self {
+        let evidence = match signature {
+            0 => evidence(),
+            _ => TrustCheck::Invalid,
+        };
+        Self {
+            signature,
+            evidence,
+            closed: close(),
+        }
+    }
+}
+
+/// Decide whether the pinned image may load (ADR-0002). `Ok(Some(_))` is a
+/// warning that the caller must log.
+///
+/// `verify` gets `true` to include the revocation check of Windows. If only
+/// revocation data is missing, the signature must pass again without it.
+pub(super) fn check_trust(
+    mut verify: impl FnMut(bool) -> Pass,
+) -> io::Result<Option<&'static str>> {
+    let deny = |reason: String| Err(io::Error::new(ErrorKind::PermissionDenied, reason));
+    let mut pass = verify(true);
+    let no_data = pass.closed == 0
+        && matches!(
+            pass.signature as u32,
+            CRYPT_E_NO_REVOCATION_CHECK | CRYPT_E_REVOCATION_OFFLINE | CERT_E_REVOCATION_FAILURE
+        );
+    if no_data {
+        pass = verify(false);
+    }
+    if pass.signature != 0 {
+        return deny(format!(
+            "Wintun signature check failed ({:#010x})",
+            pass.signature
+        ));
+    }
+    if pass.closed != 0 {
+        return deny("Wintun signature check could not finish".into());
+    }
+    match pass.evidence {
+        TrustCheck::Revoked => deny("Wintun certificate is revoked".into()),
+        TrustCheck::Invalid => deny("Wintun certificate chain is not usable".into()),
+        TrustCheck::Current if !no_data => Ok(None),
+        _ => Ok(Some(
+            "Windows has no current revocation data for the Wintun certificate, so it is \
+             unknown whether the certificate was revoked. Loading continues because the \
+             file matches the pinned hash and its signature is valid.",
+        )),
+    }
 }

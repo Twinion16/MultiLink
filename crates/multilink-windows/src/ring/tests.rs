@@ -78,34 +78,155 @@ fn simulated_session_event_after_probe_wakes_native_wait() -> io::Result<()> {
     Ok(())
 }
 
+fn trusted(evidence: TrustCheck) -> Pass {
+    Pass {
+        signature: 0,
+        evidence,
+        closed: 0,
+    }
+}
+
+fn failed(signature: u32) -> Pass {
+    Pass {
+        signature: signature as i32,
+        evidence: TrustCheck::Invalid,
+        closed: 0,
+    }
+}
+
+const NO_CHECK: u32 = 0x8009_2012;
+const OFFLINE: u32 = 0x8009_2013;
+const REVOCATION_FAILURE: u32 = 0x800B_010E;
+
 #[test]
-fn offline_cache_gaps_and_all_nonzero_trust_results_block_loading() {
-    use super::TrustCheck::*;
-    let decide = |status, revocation, close| check_trust(status, || revocation, || close);
-    assert!(decide(0, Current, 0).is_ok());
-    for verdict in [Unavailable, Revoked] {
-        let err = decide(0, verdict, 0).unwrap_err();
-        assert_eq!(err.kind(), PermissionDenied);
-        assert!(err.to_string().contains("revocation"));
-    }
-    for status in [1, -1, 0x80092013u32 as i32, 0x800B010Eu32 as i32] {
-        assert!(check_trust(status, || panic!("no signer on failed trust"), || 0).is_err());
-    }
-    assert!(decide(0, Current, 1).is_err());
+fn a_checked_certificate_loads_without_a_warning() {
+    let passes = Cell::new(0);
+    let warning = check_trust(|check_revocation| {
+        assert!(check_revocation);
+        passes.set(passes.get() + 1);
+        trusted(TrustCheck::Current)
+    });
+    assert_eq!(warning.unwrap(), None);
+    assert_eq!(passes.get(), 1);
 }
 
 #[test]
-fn missing_cache_still_closes_the_verification_state() {
-    let closed = Cell::new(false);
-    let e = check_trust(
-        0,
-        || TrustCheck::Unavailable,
-        || {
-            closed.set(true);
-            0
+fn missing_revocation_data_loads_with_a_warning() {
+    let warning = check_trust(|_| trusted(TrustCheck::Unavailable));
+    assert!(warning.unwrap().unwrap().contains("revo"));
+
+    // Windows itself can stop at the missing data. The signature then has to
+    // pass a second time without that check.
+    for code in [NO_CHECK, OFFLINE, REVOCATION_FAILURE] {
+        let warning = check_trust(|check_revocation| match check_revocation {
+            true => failed(code),
+            false => trusted(TrustCheck::Current),
+        });
+        assert!(warning.unwrap().is_some(), "{code:#x}");
+    }
+}
+
+#[test]
+fn missing_revocation_data_does_not_hide_another_problem() {
+    let second = |pass: fn() -> Pass| {
+        check_trust(move |check_revocation| match check_revocation {
+            true => failed(OFFLINE),
+            false => pass(),
+        })
+    };
+    for pass in [
+        || failed(0x800B_0100),
+        || failed(OFFLINE),
+        || trusted(TrustCheck::Revoked),
+        || trusted(TrustCheck::Invalid),
+        || Pass {
+            closed: 1,
+            ..trusted(TrustCheck::Current)
         },
-    )
-    .unwrap_err();
-    assert!(closed.get());
-    assert!(e.to_string().contains("cache"));
+    ] {
+        assert_eq!(second(pass).unwrap_err().kind(), PermissionDenied);
+    }
+}
+
+#[test]
+fn every_other_trust_problem_blocks_loading_at_once() {
+    let once = |pass: fn() -> Pass| {
+        check_trust(move |check_revocation| {
+            assert!(check_revocation, "no second try");
+            pass()
+        })
+    };
+    for pass in [
+        || failed(1),
+        || failed(u32::MAX),
+        || failed(0x8009_2010), // revoked
+        || failed(0x800B_010C), // revoked
+        || failed(0x800B_0109), // untrusted root
+        || trusted(TrustCheck::Revoked),
+        || trusted(TrustCheck::Invalid),
+        || Pass {
+            closed: 1,
+            ..trusted(TrustCheck::Current)
+        },
+        || Pass {
+            closed: 1,
+            ..failed(OFFLINE)
+        },
+    ] {
+        assert_eq!(once(pass).unwrap_err().kind(), PermissionDenied);
+    }
+}
+
+#[test]
+fn only_missing_data_counts_as_unavailable() {
+    assert_eq!(TrustCheck::from_status(true, 0), TrustCheck::Current);
+    assert_eq!(
+        TrustCheck::from_status(false, NO_CHECK),
+        TrustCheck::Unavailable
+    );
+    assert_eq!(
+        TrustCheck::from_status(false, OFFLINE),
+        TrustCheck::Unavailable
+    );
+    for ok in [true, false] {
+        assert_eq!(
+            TrustCheck::from_status(ok, 0x8009_2010),
+            TrustCheck::Revoked
+        );
+    }
+    for error in [0, 5, 0x8009_2011, 0x8009_2014, REVOCATION_FAILURE] {
+        assert_eq!(TrustCheck::from_status(false, error), TrustCheck::Invalid);
+    }
+}
+
+#[test]
+fn a_revoked_certificate_wins_over_missing_data_for_another() {
+    use TrustCheck::*;
+    assert_eq!(
+        [Current, Unavailable, Revoked, Current].into_iter().max(),
+        Some(Revoked)
+    );
+    assert_eq!([Invalid, Unavailable].into_iter().max(), Some(Invalid));
+    assert_eq!([Current, Unavailable].into_iter().max(), Some(Unavailable));
+}
+
+#[test]
+fn the_verification_state_is_always_closed() {
+    for signature in [0, OFFLINE as i32] {
+        let closed = Cell::new(false);
+        let pass = Pass::run(
+            signature,
+            || {
+                assert_eq!(signature, 0, "no signer after a failure");
+                assert!(!closed.get(), "evidence needs the open state");
+                TrustCheck::Unavailable
+            },
+            || {
+                closed.set(true);
+                0
+            },
+        );
+        assert!(closed.get());
+        assert_eq!(pass.signature, signature);
+    }
 }

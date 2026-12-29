@@ -1,6 +1,10 @@
 //! The only owner of the DLL, adapter, ring and packet pointers.
 //! ABI: https://git.zx2c4.com/wintun/plain/api/wintun.h?h=0.14.1
-use super::image::Module;
+use super::image;
+use crate::{
+    guard::{Surroundings, confirm_removed},
+    system,
+};
 use std::{
     ffi::c_void,
     io,
@@ -20,6 +24,23 @@ use windows_sys::{
     core::GUID,
 };
 
+// The only types with a layout that cross the interface, as wintun.h and the
+// Windows headers define them. Everything else is a pointer or a DWORD.
+const _: () = {
+    assert!(size_of::<GUID>() == 16 && align_of::<GUID>() == 4);
+    assert!(std::mem::offset_of!(GUID, data4) == 8);
+    assert!(size_of::<NET_LUID_LH>() == 8 && align_of::<NET_LUID_LH>() == 8);
+    assert!(size_of::<HANDLE>() == 8 && size_of::<Raw>() == 8);
+    assert!(size_of::<Option<Close>>() == size_of::<Raw>());
+    // WINTUN_MIN_RING_CAPACITY and WINTUN_MAX_RING_CAPACITY
+    assert!(RING_CAPACITY.is_power_of_two());
+    assert!(RING_CAPACITY >= 0x20000 && RING_CAPACITY <= 0x4000000);
+    // The image stays loaded, so nothing may unload it with the table.
+    assert!(!std::mem::needs_drop::<Api>());
+};
+
+const RING_CAPACITY: u32 = 4 * 1024 * 1024;
+
 type Raw = *mut c_void;
 type Close = unsafe extern "system" fn(Raw);
 type SendPacket = unsafe extern "system" fn(Raw, *const u8);
@@ -35,21 +56,20 @@ struct Api {
     release: SendPacket,
     allocate: unsafe extern "system" fn(Raw, u32) -> *mut u8,
     send: SendPacket,
-    _module: Module,
 }
 
 impl Api {
-    fn load() -> io::Result<Self> {
-        let module = Module::load()?;
+    fn load(warn: &mut dyn FnMut(&str)) -> io::Result<Self> {
+        let module = image::load(warn)?;
         macro_rules! export {
             ($name:literal, $ty:ty) => {{
                 // SAFETY: pinned module, static NUL-terminated ASCII name.
                 // Each target signature below follows wintun.h exactly.
                 let address =
-                    unsafe { GetProcAddress(module.0, concat!("Wintun", $name, "\0").as_ptr()) }
+                    unsafe { GetProcAddress(module, concat!("Wintun", $name, "\0").as_ptr()) }
                         .ok_or_else(io::Error::last_os_error)?;
-                // SAFETY: same-sized Windows function pointers. Api owns
-                // the module for the lifetime of every call.
+                // SAFETY: same-sized Windows function pointers. The module
+                // stays loaded until the process ends.
                 unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, $ty>(address) }
             }};
         }
@@ -76,26 +96,35 @@ impl Api {
                 unsafe extern "system" fn(Raw, u32) -> *mut u8
             ),
             send: export!("SendPacket", SendPacket),
-            _module: module,
         })
     }
 }
 
 pub(super) struct Adapter {
-    api: Api,
+    /// Boxed so that an error can hand the adapter back cheaply.
+    api: Box<Api>,
     handle: NonNull<c_void>,
+    guid: u128,
 }
 
-// SAFETY: Wintun handles are process-scoped. Ownership moves with the DLL
-// reference. No alias is exposed, and all packet operations require &mut.
+// SAFETY: Wintun handles are process-scoped. The DLL stays
+// loaded. No alias is exposed, and all packet operations require &mut.
 unsafe impl Send for Adapter {}
 
 impl Adapter {
-    pub(super) fn create(guid: u128) -> io::Result<Self> {
+    /// Another program can still add an adapter between the check and the
+    /// creation. Windows offers no way to rule that out.
+    pub(super) fn create(
+        guid: u128,
+        known_driver: Option<&str>,
+        warn: &mut dyn FnMut(&str),
+    ) -> io::Result<Self> {
         if guid == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let api = Api::load()?;
+        // Before loading: the DLL already removes old-style adapters then.
+        Surroundings::read()?.check(guid, known_driver)?;
+        let api = Box::new(Api::load(warn)?);
         let id = GUID::from_u128(guid);
         // SAFETY: static terminated strings and a valid GUID for the
         // duration of the synchronous call. Only newly created adapters.
@@ -109,7 +138,18 @@ impl Adapter {
         Ok(Self {
             api,
             handle: NonNull::new(raw).ok_or_else(io::Error::last_os_error)?,
+            guid,
         })
+    }
+
+    /// Close the adapter and check that Windows removed it.
+    pub(super) fn close(self) -> io::Result<()> {
+        let guid = self.guid;
+        drop(self);
+        confirm_removed(
+            || Ok(system::interfaces()?.contains(&guid)),
+            || std::thread::sleep(std::time::Duration::from_millis(100)),
+        )
     }
 
     fn luid(&self) -> NET_LUID_LH {
@@ -141,13 +181,23 @@ impl Adapter {
             .ok_or_else(|| io::Error::other("unusable interface MTU"))
     }
 
-    pub(super) fn start(self) -> io::Result<Session> {
+    /// A failure returns the adapter, which stays open.
+    pub(super) fn start(self) -> Result<Session, (Self, io::Error)> {
         // SAFETY: live adapter and power-of-two capacity in the API range.
-        let raw = unsafe { (self.api.start)(self.handle.as_ptr(), 4 * 1024 * 1024) };
-        Ok(Session {
-            handle: NonNull::new(raw).ok_or_else(io::Error::last_os_error)?,
-            adapter: self,
-        })
+        let raw = unsafe { (self.api.start)(self.handle.as_ptr(), RING_CAPACITY) };
+        match NonNull::new(raw) {
+            Some(handle) => Ok(Session {
+                running: Running {
+                    handle,
+                    end: self.api.end,
+                },
+                adapter: self,
+            }),
+            None => {
+                let error = io::Error::last_os_error();
+                Err((self, error))
+            }
+        }
     }
 }
 
@@ -158,8 +208,21 @@ impl Drop for Adapter {
     }
 }
 
-pub(super) struct Session {
+struct Running {
     handle: NonNull<c_void>,
+    end: Close,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // SAFETY: one end per successful start, before the adapter closes.
+        unsafe { (self.end)(self.handle.as_ptr()) };
+    }
+}
+
+pub(super) struct Session {
+    /// Declared first: the session must end before the adapter closes.
+    running: Running,
     pub(super) adapter: Adapter,
 }
 
@@ -167,17 +230,16 @@ pub(super) struct Session {
 // exclude ending the session during wait. Ring pointers never escape.
 unsafe impl Send for Session {}
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        // SAFETY: one end per successful start, before adapter/module drop.
-        unsafe { (self.adapter.api.end)(self.handle.as_ptr()) };
-    }
-}
-
 impl Session {
+    /// End the session, close the adapter and check that it is gone.
+    pub fn close(self) -> io::Result<()> {
+        drop(self.running);
+        self.adapter.close()
+    }
+
     pub fn event(&self) -> io::Result<BorrowedHandle<'_>> {
         // SAFETY: session owns the event. Never close it or reset it.
-        let raw = unsafe { (self.adapter.api.event)(self.handle.as_ptr()) };
+        let raw = unsafe { (self.adapter.api.event)(self.running.handle.as_ptr()) };
         if raw.is_null() {
             return Err(io::Error::other("missing Wintun event"));
         }
@@ -188,7 +250,7 @@ impl Session {
     pub fn receive(&mut self) -> io::Result<Vec<u8>> {
         let mut size = 0u32;
         let api = &self.adapter.api;
-        let session = self.handle.as_ptr();
+        let session = self.running.handle.as_ptr();
         // SAFETY: unique session owner and valid writable size.
         let packet = unsafe { (api.receive)(session, &mut size) };
         if packet.is_null() {
@@ -211,7 +273,7 @@ impl Session {
     pub fn inject(&mut self, packet: &[u8]) -> io::Result<()> {
         let size = u16::try_from(packet.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
         let api = &self.adapter.api;
-        let session = self.handle.as_ptr();
+        let session = self.running.handle.as_ptr();
         // SAFETY: live session. Caller validated the full packet before
         // reserving space. A reservation must always be submitted.
         let slot = unsafe { (api.allocate)(session, u32::from(size)) };

@@ -2,8 +2,9 @@
 
 Both owners accepted option 2 for the Windows 11 x64 adapter. The
 [amended ADR-0002](../../DECISIONS.md#adr-0002--wintun-layer-3-adapter)
-controls. Independent FFI/ABI review against the official header is
-pending and mandatory before any G3 run. G3 remains closed.
+controls, including its later trust and loading rules. A repeated independent
+FFI/ABI review against the official header is mandatory before any G3 run.
+G3 remains closed.
 
 ## Scope
 
@@ -19,9 +20,9 @@ The adapter still requires explicit approval before use.
 The wrapper needs to verify a file before executing its loader entrypoint,
 hold its protected path stable across that check, and control dependency
 search. It resolves only the exports required for the adapter, session,
-wait event and packet rings. The function table keeps the verified module
-alive. The owner releases each borrowed packet before another operation,
-ends the session before closing the adapter and unloads the library last.
+wait event and packet rings. The verified module stays loaded until the
+process ends. The owner releases each borrowed packet before another operation,
+and ends the session before closing the adapter.
 A borrowed read event can join the same wait as shutdown and UDP. A
 one-packet lookahead handles a partially drained ring.
 
@@ -50,9 +51,9 @@ control and explicit ownership. Performance remains unmeasured.
 
 A wrong declaration or invalid pointer lifetime can crash a privileged
 process. Compile and Clippy checks cannot verify the ABI against a real
-image. Cache-only revocation policy can deny an otherwise correctly pinned
-file on a clean or offline machine. Keep both checks fail-closed and record
-native evidence using the future [G3 plan](G3_TEST_PLAN.md). The opt-in
+image. Without cached revocation data the client loads the pinned file and
+logs a warning. Every other trust problem blocks loading. Record native
+evidence using the future [G3 plan](G3_TEST_PLAN.md). The opt-in
 module stays outside the default build. CI only compiles and lints that
 module. Portable tests cover synthetic decisions, waiting and packet queues.
 
