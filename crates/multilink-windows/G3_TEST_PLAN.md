@@ -3,7 +3,9 @@
 **G3 is closed.** Before any G3 run, a reviewer independent of the
 bindings author must check the FFI/ABI against the official Wintun 0.14.1
 `wintun.h` and record the result as required by [ADR-0002](../../DECISIONS.md#adr-0002--wintun-layer-3-adapter).
-Both owners accepted direct bindings. Independent review is still pending.
+Both owners accepted direct bindings. The first review found a problem that
+blocks G3. Its fix changed the bindings, so the review must be repeated by
+someone who did not write the fix.
 
 **Blocked.** The manual adapter harness and native network executor do
 not exist yet. These are future experiments. They require separate review
@@ -39,7 +41,8 @@ Run this before permitting any adapter call. Start from a clean offline VM
 checkpoint with isolated switches and a local console. Use the fixed path
 and approved image from the staging plan below. Hold the network disconnected
 for every verification. Do not clear the host's certificate cache, disable
-revocation, install a test root or allow a network fallback. A clean VM can
+revocation, install a test root or allow a network fallback. The expected
+results follow the trust policy in ADR-0002. A clean VM can
 already have cached material, so establish cache state independently for
 the exact execution identity and Windows build. Keep results local.
 
@@ -52,17 +55,18 @@ The expected load, adapter and network write counts in this matrix are zero.
 | Checkpoint | Required result |
 | --- | --- |
 | Clean OS without a trusted root or available intermediate | Deny. Record the actual chain or trust error. |
-| Trusted chain with no cached revocation evidence, online-capable but isolated | Deny, including if Authenticode succeeds on its own. |
-| Offline with missing, expired or partial evidence for either the code signer or timestamp authority | Deny. Record any offline, unknown or unsupported revocation status. |
+| Trusted chain with no cached revocation evidence, online-capable but isolated | Allow with exactly one warning. |
+| Offline with missing, expired or partial evidence for either the code signer or timestamp authority | Allow with a warning. Record the actual status. Deny if it is anything other than missing or offline data. |
+| Missing evidence for one certificate and a revoked other one | Deny. |
 | Offline with a revoked certificate in either chain | Deny. Verify with synthetic provider evidence if an approved revoked fixture is unavailable. |
-| Offline with a valid timestamp, trusted root, complete cached current evidence and the pinned file | Only a successful signature, affirmative cache checks for every non-root certificate, and successful state close can pass the trust gate. |
+| Offline with a valid timestamp, trusted root, complete cached current evidence and the pinned file | Allow without a warning. |
 
 From the clean checkpoint repeat on each supported VM build. The actual
 Windows error can vary with the chain, local policy, timestamp and cache.
 Record it rather than assuming a specific HRESULT. Explicitly check that
 the cache did not fetch data and the driver inventory matches baseline.
-If the timestamp chain is missing, an expired signer lacks adequate
-evidence, or the trust provider cannot supply details, stop before load.
+If the timestamp chain is missing or the trust provider cannot supply
+details, stop before load.
 Record the compatibility failure for the owners. Never retry with weaker
 flags. Revert the VM to its clean checkpoint after each case.
 
@@ -116,8 +120,12 @@ Get-FileHash -Algorithm SHA256 -LiteralPath "$dir\wintun.dll"
 Get-AuthenticodeSignature -LiteralPath "$dir\wintun.dll"
 ```
 
-4. The exact Rust entry is `Prepared::create_after_g3_approval(guid)` using
-   a new nonzero test GUID recorded before creation. It verifies the
+4. The exact Rust entry is `Prepared::create_after_g3_approval(guid,
+   known_driver, warn)` using a new nonzero test GUID recorded before
+   creation, `None` as the known driver, and a `warn` that prints. It first
+   refuses if another interface has the name or GUID, or if a foreign
+   Wintun adapter or driver exists. Check each refusal in a separate lab
+   run, and that nothing was loaded or changed. It then verifies the
    locked file's length, SHA-256 and WinVerifyTrust status before
    LoadLibraryExW, resolves the documented API, calls WintunCreateAdapter
    with name and type MultiLink and reads WintunGetAdapterLUID. Check that
@@ -128,7 +136,13 @@ Get-AuthenticodeSignature -LiteralPath "$dir\wintun.dll"
    GetIpInterfaceEntry. Call Prepared::start with that value, then wait for
    a shutdown request from another thread. Check two consecutive shutdowns
    and Drop. The expected order is WintunEndSession, WintunCloseAdapter,
-   FreeLibrary. Verify removal with the preflight commands. Repeat with
+   then a check that the interface is gone. The DLL must stay loaded until
+   the process ends: Wintun still runs a cleanup routine after the close.
+   Keep the process alive for 30 seconds after closing and confirm that it
+   does not crash. Verify removal with the preflight commands. Record
+   `Prepared::driver_package` and pass it as the known driver when creating
+   the adapter again in the same checkpoint. Check that a wrong MTU returns
+   the adapter with its settings intact. Repeat with
    forced process exit and a cold VM reboot. Stop if the adapter survives.
    Revert to the checkpoint between independent experiments.
 

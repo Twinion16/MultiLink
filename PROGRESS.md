@@ -41,6 +41,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #18 | M4 Windows, first part | Merged |
 | #19 | M3 Linux server | Merged |
 | #20 | M4 one shared device interface | Draft |
+| #21 | M4 fixes from the Wintun review | Draft, needs an independent review |
 
 ## Backend bugs
 
@@ -92,13 +93,14 @@ Known limits, not fixed:
 
 1. Decide ADR-0044 to ADR-0051. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
-3. M4: fix the findings of the Wintun review, then connect the Windows client to the engine. The findings must be fixed before G3.
+3. M4: someone other than the author of PR #21 must review the Wintun code again before G3. Then connect the Windows client to the engine.
 4. Two-phone test, when the phones are available.
 
 ## Log
 
 ### 2026-12-30
 
+- M4: all 8 findings of the Wintun review are addressed in PR #21, but only compiled and tested without Wintun. The owners decided what happens without revocation data: load and log a warning (ADR-0002).
 - M4: the server and the Windows code now share one device interface and one set of rule tests (PR #20). The server also counts damaged packets from the device and goes on.
 - The Wintun code of PR #18 was reviewed by someone who did not write it, as ADR-0002 requires. The declarations match the official ones. There are 8 findings, and one of them blocks G3: [review](https://github.com/Twinion16/MultiLink/pull/18#issuecomment-8202952885).
 - M3 finished in PR #19 (local): the Linux server carries one TCP connection over two emulated links of 50 and 20 Mbps at 48 to 60 Mbps, more than the faster link alone can. It survives a cut link and a restart. The tests found B17 and B18. Details: [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md).
