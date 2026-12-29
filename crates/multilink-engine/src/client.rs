@@ -50,6 +50,8 @@ pub enum ClientEvent {
     ReconnectAttempt,
     /// Existing session was lost and reconnect was scheduled.
     SessionLost,
+    /// An internal error ended the session.
+    SessionFailed { reason: String },
     /// Reconnect backoff scheduled.
     Reconnecting { backoff_us: u64 },
     /// Client was explicitly stopped.
@@ -122,7 +124,8 @@ impl ClientEngine {
         })
     }
 
-    /// Begin the initial handshake. Returns the HANDSHAKE_INIT datagram for path 0.
+    /// Begin the initial handshake on the first open path. Retries use every
+    /// open path.
     pub fn start(&mut self, now_us: u64) -> Result<ClientOutput, EngineError> {
         if !matches!(self.state, ClientState::Idle) {
             return Ok(ClientOutput::default());
@@ -138,7 +141,7 @@ impl ClientEngine {
         };
         let mut output = ClientOutput::default();
         output.outbound.push(ClientOutbound {
-            path_id: 0,
+            path_id: self.first_path(),
             datagram,
         });
         output
@@ -188,6 +191,10 @@ impl ClientEngine {
             .paths
             .iter()
             .filter(|path| !self.closed_paths.contains(&path.path_id))
+    }
+
+    fn first_path(&self) -> u8 {
+        self.open_paths().next().map_or(0, |path| path.path_id)
     }
 
     fn configured_path(&self, path_id: u8) -> Result<&ClientPathConfig, EngineError> {
@@ -246,13 +253,9 @@ impl ClientEngine {
                 next_retry_at_us,
                 reconnect_backoff_us,
             } => {
-                let handshake_response = if ingress_path == 0 {
-                    match decode_outer_frame(datagram) {
-                        Ok(frame @ OuterFrame::HandshakeResp { .. }) => Some(frame),
-                        _ => None,
-                    }
-                } else {
-                    None
+                let handshake_response = match decode_outer_frame(datagram) {
+                    Ok(frame @ OuterFrame::HandshakeResp { .. }) => Some(frame),
+                    _ => None,
                 };
                 if let Some(response) = handshake_response {
                     match pending.finish(&response, now_us) {
@@ -286,8 +289,14 @@ impl ClientEngine {
                 }
             }
             ClientState::Connected(mut core) => {
-                let core_output =
-                    core.handle_datagram(Arrival::Path(ingress_path), datagram, now_us)?;
+                let result = core.handle_datagram(Arrival::Path(ingress_path), datagram, now_us);
+                let core_output = match result {
+                    Ok(core_output) => core_output,
+                    Err(error) => {
+                        self.on_session_error(&error, now_us, &mut output);
+                        return Ok(output);
+                    }
+                };
                 let closed = core_output
                     .events
                     .iter()
@@ -327,6 +336,13 @@ impl ClientEngine {
         output.events.push(ClientEvent::Reconnecting { backoff_us });
     }
 
+    fn on_session_error(&mut self, error: &EngineError, now_us: u64, output: &mut ClientOutput) {
+        output.events.push(ClientEvent::SessionFailed {
+            reason: error.to_string(),
+        });
+        self.on_session_lost(now_us, output);
+    }
+
     fn on_session_lost(&mut self, now_us: u64, output: &mut ClientOutput) {
         output.events.push(ClientEvent::SessionLost);
         if self.config.reconnect_enabled {
@@ -364,10 +380,13 @@ impl ClientEngine {
                         let next_delay =
                             retry_delay_us.saturating_mul(2).min(HANDSHAKE_RETRY_MAX_US);
                         let next_retry = now_us.saturating_add(next_delay);
-                        output.outbound.push(ClientOutbound {
-                            path_id: 0,
-                            datagram,
-                        });
+                        // The first path may be the broken one.
+                        for path in self.open_paths() {
+                            output.outbound.push(ClientOutbound {
+                                path_id: path.path_id,
+                                datagram: datagram.clone(),
+                            });
+                        }
                         output.events.push(ClientEvent::HandshakeRetry {
                             attempt: next_attempt,
                         });
@@ -402,7 +421,13 @@ impl ClientEngine {
                 }
             }
             ClientState::Connected(mut core) => {
-                let core_output = core.tick(now_us)?;
+                let core_output = match core.tick(now_us) {
+                    Ok(core_output) => core_output,
+                    Err(error) => {
+                        self.on_session_error(&error, now_us, &mut output);
+                        return Ok(output);
+                    }
+                };
                 let session_lost = self.config.reconnect_enabled && core.has_no_usable_path(now_us);
                 append_core_output(core_output, &mut output);
                 if session_lost {
@@ -419,7 +444,7 @@ impl ClientEngine {
                     let (pending, frame, datagram) = self.begin_handshake(now_us)?;
                     self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
                     output.outbound.push(ClientOutbound {
-                        path_id: 0,
+                        path_id: self.first_path(),
                         datagram,
                     });
                     output.events.push(ClientEvent::ReconnectAttempt);
@@ -455,7 +480,13 @@ impl ClientEngine {
         let state = std::mem::replace(&mut self.state, ClientState::Idle);
         match state {
             ClientState::Connected(mut core) => {
-                let core_output = core.submit_data(payload, now_us)?;
+                let core_output = match core.submit_data(payload, now_us) {
+                    Ok(core_output) => core_output,
+                    Err(error) => {
+                        self.state = ClientState::Connected(core);
+                        return Err(error);
+                    }
+                };
                 let mut output = ClientOutput::default();
                 let closed = core_output
                     .events
@@ -481,9 +512,13 @@ impl ClientEngine {
         let state = std::mem::replace(&mut self.state, ClientState::Idle);
         let mut output = ClientOutput::default();
         if let ClientState::Connected(mut core) = state
-            && core.has_registered_path(0)
-            && let Ok(outbound) =
-                core.send_session_close(0, SessionCloseReason::ClientShutdown, "disconnect", now_us)
+            && let Some(path_id) = core.best_path()
+            && let Ok(outbound) = core.send_session_close(
+                path_id,
+                SessionCloseReason::ClientShutdown,
+                "disconnect",
+                now_us,
+            )
         {
             output.outbound.push(ClientOutbound {
                 path_id: outbound.path_id,
