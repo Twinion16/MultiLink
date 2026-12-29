@@ -6,6 +6,7 @@ members = [
   "crates/multilink-engine",
   "crates/multilink-proto",
   "crates/multilink-sim",
+  "crates/multilink-windows",
 ]
 
 [workspace.package]
