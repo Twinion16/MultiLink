@@ -46,7 +46,7 @@ function Test-LicenseExpression {
 
 Push-Location (Join-Path $desktopRoot 'src-tauri')
 try {
-    $treeLines = @(& cargo tree --locked --target $Target --edges normal,build,dev --prefix none --format '{p}|{l}')
+    $treeLines = @(& cargo tree --color never --locked --target $Target --edges normal,build,dev --prefix none --format '{p}|{l}')
     if ($LASTEXITCODE -ne 0) {
         throw "cargo tree failed with exit code $LASTEXITCODE"
     }
