@@ -29,9 +29,19 @@ import type {
   DashboardSnapshot,
   DiagnosticBundlePreview,
   DiagnosticEvent,
+  LifecycleEvent,
   PathPreferencePatch,
   ProbeRequest,
 } from "@/contracts/backend";
+import {
+  expectsUpdates,
+  isEventOlderThanSnapshot,
+  isOlderSnapshot,
+  isSnapshotOlderThanEvent,
+  sessionMayExist,
+  staleAfterMs,
+  withoutLiveRates,
+} from "@/lib/session";
 import {
   appendDiagnosticLog,
   applyLifecycleEvent,
@@ -55,6 +65,11 @@ interface AppStateContextValue {
   theme: "dark" | "light";
   connectPlan: ConnectDryRunPlan | null;
   diagnosticsPreview: DiagnosticBundlePreview | null;
+  /** A real tunnel may be up, even if the backend stopped answering. */
+  sessionPossible: boolean;
+  connecting: boolean;
+  canConnect: boolean;
+  canDisconnect: boolean;
   switchAdapterMode: (mode: AdapterMode) => Promise<void>;
   recheckBackend: () => Promise<void>;
   retryLastAction: () => Promise<void>;
@@ -102,9 +117,17 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const loadSeqRef = useRef<number>(0);
   const lastRetryFnRef = useRef<(() => Promise<void>) | null>(null);
   const pushedLogsRef = useRef<DiagnosticEvent[]>([]);
+  const snapshotRef = useRef<DashboardSnapshot | null>(null);
+  const lastEventRef = useRef<LifecycleEvent | null>(null);
+  const pushCountRef = useRef<number>(0);
+  const receivedAtRef = useRef<{ wall: number; monotonic: number } | null>(null);
+  const attemptRef = useRef<{ cancelled: boolean } | null>(null);
 
   const [capabilities, setCapabilities] = useState<BackendCapabilities | null>(null);
-  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [rawSnapshot, setRawSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [silent, setSilent] = useState<boolean>(false);
+  const [sessionPossible, setSessionPossible] = useState<boolean>(false);
+  const [connecting, setConnecting] = useState<boolean>(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [settingsError, setSettingsError] = useState<ContractError | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -137,9 +160,86 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return normalized;
   }, []);
 
-  const commitSnapshot = useCallback((next: DashboardSnapshot) => {
-    setSnapshot(mergeDiagnosticLogs(next, pushedLogsRef.current));
+  const storeSnapshot = useCallback((next: DashboardSnapshot | null) => {
+    snapshotRef.current = next;
+    setRawSnapshot(next);
+    if (next) {
+      setSessionPossible((prev) => sessionMayExist(prev, next.connection.lifecycle));
+    }
   }, []);
+
+  const commitSnapshot = useCallback(
+    (incoming: DashboardSnapshot) => {
+      const current = snapshotRef.current;
+      if (current && isOlderSnapshot(incoming, current)) return;
+      let next = mergeDiagnosticLogs(incoming, pushedLogsRef.current);
+      const event = lastEventRef.current;
+      if (!current && event && isSnapshotOlderThanEvent(next, event)) {
+        next = applyLifecycleEvent(next, event);
+      }
+      receivedAtRef.current = { wall: Date.now(), monotonic: performance.now() };
+      setSilent(false);
+      storeSnapshot(next);
+    },
+    [storeSnapshot],
+  );
+
+  /** Reads a snapshot, dropping a failed read that a newer push has already overtaken. */
+  const pullSnapshot = useCallback(
+    async (adapter: BackendAdapter) => {
+      const pushesBefore = pushCountRef.current;
+      const next = await adapter.getSnapshot(analyticsWindowRef.current);
+      if (adapterRef.current !== adapter) return;
+      if (next.evidence_source === "unavailable" && pushCountRef.current !== pushesBefore) return;
+      commitSnapshot(next);
+    },
+    [commitSnapshot],
+  );
+
+  const refreshIntervalMs = settings?.preferences.refresh_interval_ms;
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const current = snapshotRef.current;
+      const received = receivedAtRef.current;
+      if (!current || !received || !expectsUpdates(current.connection.lifecycle)) {
+        setSilent(false);
+        return;
+      }
+      // The wall clock covers sleep; the monotonic clock covers the wall clock being set back.
+      const elapsed = Math.max(
+        Date.now() - received.wall,
+        performance.now() - received.monotonic,
+      );
+      setSilent(elapsed + (current.freshness.age_ms ?? 0) > staleAfterMs(refreshIntervalMs));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [refreshIntervalMs]);
+
+  const snapshot = useMemo(() => {
+    if (!rawSnapshot || rawSnapshot.evidence_source === "unavailable") return rawSnapshot;
+    if (!silent && !rawSnapshot.freshness.stale) return rawSnapshot;
+    return withoutLiveRates(
+      rawSnapshot,
+      silent
+        ? `No update from the backend since ${rawSnapshot.freshness.captured_at_utc}.`
+        : (rawSnapshot.freshness.note ?? "The backend reported this data as stale."),
+    );
+  }, [rawSnapshot, silent]);
+
+  const lifecycle = rawSnapshot?.connection.lifecycle ?? "unavailable";
+  const tunnelControl = Boolean(capabilities?.features.tunnel_control);
+  const canConnect =
+    !loading && tunnelControl && lifecycle === "disconnected" && !connecting && !sessionPossible;
+  // Lost contact also clears the capabilities, but Disconnect must stay available then.
+  const contactLost = !capabilities || capabilities.evidence_source === "unavailable";
+  const canDisconnect =
+    (connecting || sessionPossible) &&
+    (tunnelControl || contactLost) &&
+    lifecycle !== "disconnecting" &&
+    actionPending !== "disconnect";
+  const sessionLocked = adapterMode !== "demo" && (connecting || sessionPossible);
+  const guardsRef = useRef({ canConnect, sessionLocked });
+  guardsRef.current = { canConnect, sessionLocked };
 
   const clearError = useCallback(() => {
     lastRetryFnRef.current = null;
@@ -159,7 +259,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       try {
         const [capsRes, snapRes, cfgRes] = await Promise.allSettled([
           adapter.getCapabilities(),
-          adapter.getSnapshot(analyticsWindowRef.current),
+          pullSnapshot(adapter),
           adapter.getSettings(),
         ]);
         if (seq !== loadSeqRef.current) return;
@@ -171,10 +271,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           recordActionError(capsRes.reason, () => loadAdapter(adapter));
         }
 
-        if (snapRes.status === "fulfilled") {
-          commitSnapshot(snapRes.value);
-        } else {
-          setSnapshot(null);
+        if (snapRes.status === "rejected") {
+          storeSnapshot(null);
           recordActionError(snapRes.reason, () => loadAdapter(adapter));
         }
 
@@ -191,7 +289,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [clearError, commitSnapshot, recordActionError],
+    [clearError, pullSnapshot, recordActionError, storeSnapshot],
   );
 
   useEffect(() => {
@@ -203,12 +301,19 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     const unsubscribe = subscribeToAdapterEvents(adapter, {
       onSnapshot: (nextSnap) => {
         if (adapterRef.current === adapter && loadSeqRef.current >= seqAtMount) {
+          pushCountRef.current += 1;
           commitSnapshot(nextSnap);
         }
       },
       onLifecycle: (lifecycleEvent) => {
         if (adapterRef.current === adapter && loadSeqRef.current >= seqAtMount) {
-          setSnapshot((prev) => (prev ? applyLifecycleEvent(prev, lifecycleEvent) : prev));
+          const current = snapshotRef.current;
+          if (current && isEventOlderThanSnapshot(lifecycleEvent, current)) return;
+          pushCountRef.current += 1;
+          lastEventRef.current = lifecycleEvent;
+          if (current) {
+            storeSnapshot(applyLifecycleEvent(current, lifecycleEvent));
+          }
         }
       },
       onLog: (logEvent) => {
@@ -217,7 +322,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             logEvent,
             ...pushedLogsRef.current.filter((e) => e.id !== logEvent.id),
           ].slice(0, 120);
-          setSnapshot((prev) => (prev ? appendDiagnosticLog(prev, logEvent) : prev));
+          if (snapshotRef.current) {
+            storeSnapshot(appendDiagnosticLog(snapshotRef.current, logEvent));
+          }
         }
       },
     });
@@ -225,21 +332,25 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubscribe();
     };
-  }, [adapterMode, commitSnapshot, loadAdapter]);
+  }, [adapterMode, commitSnapshot, loadAdapter, storeSnapshot]);
 
   const switchAdapterMode = useCallback(
     async (mode: AdapterMode) => {
+      // Leaving the real adapter would hide a tunnel that is still routing traffic.
+      if (guardsRef.current.sessionLocked) return;
       setConnectPlan(null);
       setDiagnosticsPreview(null);
       pushedLogsRef.current = [];
       clearError();
-      setSnapshot(null);
+      lastEventRef.current = null;
+      storeSnapshot(null);
+      setSessionPossible(false);
       setCapabilities(null);
       setSettings(null);
       setSettingsError(null);
       setAdapterMode(mode);
     },
-    [clearError],
+    [clearError, storeSnapshot],
   );
 
   const recheckBackend = useCallback(async () => {
@@ -251,6 +362,11 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     const retry = lastRetryFnRef.current;
     if (!retry) return;
     await retry();
+  }, []);
+
+  /** Ends one action without hiding another that started in the meantime. */
+  const clearPending = useCallback((key: string) => {
+    setActionPending((current) => (current === key ? null : current));
   }, []);
 
   const runAction = useCallback(
@@ -269,10 +385,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           throw err;
         }
       } finally {
-        setActionPending(null);
+        clearPending(pendingKey);
       }
     },
-    [clearError, recordActionError],
+    [clearError, clearPending, recordActionError],
   );
 
   const switchDemoScenario = useCallback(
@@ -291,55 +407,100 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const refreshSnapshot = useCallback(async () => {
     await runAction("refresh", async () => {
-      const next = await adapterRef.current.getSnapshot(analyticsWindowRef.current);
-      commitSnapshot(next);
+      await pullSnapshot(adapterRef.current);
     });
-  }, [commitSnapshot, runAction]);
+  }, [pullSnapshot, runAction]);
 
   const requestConnectPlan = useCallback(async () => {
+    if (!guardsRef.current.canConnect) return;
     await runAction("plan", async () => {
       const plan = await adapterRef.current.planConnect();
+      if (!plan.plan_id) {
+        throw {
+          code: "INTERNAL_ERROR",
+          message: "The backend returned a connection plan without an ID, so it cannot be confirmed.",
+          action_hint: null,
+          retryable: false,
+        } satisfies ContractError;
+      }
       setConnectPlan(plan);
     });
   }, [runAction]);
 
+  const disconnect = useCallback(async () => {
+    const attempt = attemptRef.current;
+    if (attempt) attempt.cancelled = true;
+    setConnectPlan(null);
+    await runAction("disconnect", async () => {
+      commitSnapshot(await adapterRef.current.disconnect());
+    });
+  }, [commitSnapshot, runAction]);
+
   const cancelConnectPlan = useCallback(() => {
     setConnectPlan(null);
-  }, []);
+    if (attemptRef.current && !attemptRef.current.cancelled) {
+      void disconnect();
+    }
+  }, [disconnect]);
 
   const confirmConnect = useCallback(async () => {
+    const planId = connectPlan?.plan_id;
+    if (!planId || attemptRef.current) return;
+    if (!guardsRef.current.canConnect) {
+      setConnectPlan(null);
+      recordActionError(
+        {
+          code: "VALIDATION_ERROR",
+          message: "The connection state changed while the plan was open.",
+          action_hint: "Check the current state, then review a new plan.",
+          retryable: false,
+        } satisfies ContractError,
+        null,
+      );
+      return;
+    }
+
+    const attempt = { cancelled: false };
+    attemptRef.current = attempt;
+    setConnecting(true);
     setActionPending("connect");
     clearError();
     try {
-      const next = await adapterRef.current.connect(true);
+      const next = await adapterRef.current.connect(planId);
       commitSnapshot(next);
-      setConnectPlan(null);
+      if (attempt.cancelled) {
+        // The tunnel can come up after the first disconnect was answered, so take it down again.
+        await disconnect();
+      }
     } catch (err) {
-      recordActionError(err, confirmConnect);
-      setConnectPlan(null);
+      // A failed attempt that was already cancelled is what the user asked for.
+      // Otherwise Retry must go back through a new plan, never straight to connect.
+      if (!attempt.cancelled) recordActionError(err, requestConnectPlan);
     } finally {
-      setActionPending(null);
+      attemptRef.current = null;
+      setConnecting(false);
+      clearPending("connect");
+      if (!attempt.cancelled) setConnectPlan(null);
     }
-  }, [clearError, commitSnapshot, recordActionError]);
-
-  const disconnect = useCallback(async () => {
-    await runAction("disconnect", async () => {
-      const next = await adapterRef.current.disconnect();
-      commitSnapshot(next);
-    });
-  }, [commitSnapshot, runAction]);
+  }, [
+    clearError,
+    clearPending,
+    commitSnapshot,
+    connectPlan,
+    disconnect,
+    recordActionError,
+    requestConnectPlan,
+  ]);
 
   const refreshDiscovery = useCallback(
     async (overrides?: Record<string, AdapterClass>) => {
       await runAction("discover", async () => {
         await adapterRef.current.discoverAdapters(overrides);
         const [snapRes, cfgRes] = await Promise.allSettled([
-          adapterRef.current.getSnapshot(analyticsWindowRef.current),
+          pullSnapshot(adapterRef.current),
           adapterRef.current.getSettings(),
         ]);
-        if (snapRes.status === "fulfilled") {
-          commitSnapshot(snapRes.value);
-        } else {
+        if (snapRes.status === "rejected") {
           throw snapRes.reason;
         }
         if (cfgRes.status === "fulfilled") {
@@ -351,7 +512,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         }
       });
     },
-    [commitSnapshot, runAction],
+    [pullSnapshot, runAction],
   );
 
   const setAnalyticsWindowSeconds = useCallback(
@@ -359,32 +520,29 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       setAnalyticsWindowState(seconds);
       analyticsWindowRef.current = seconds;
       try {
-        const next = await adapterRef.current.getSnapshot(seconds);
-        commitSnapshot(next);
+        await pullSnapshot(adapterRef.current);
       } catch (err) {
         recordActionError(err, () => setAnalyticsWindowSeconds(seconds));
       }
     },
-    [commitSnapshot, recordActionError],
+    [pullSnapshot, recordActionError],
   );
 
   const runDoctor = useCallback(async () => {
     await runAction("doctor", async () => {
       await adapterRef.current.runDoctor();
-      const next = await adapterRef.current.getSnapshot(analyticsWindowRef.current);
-      commitSnapshot(next);
+      await pullSnapshot(adapterRef.current);
     });
-  }, [commitSnapshot, runAction]);
+  }, [pullSnapshot, runAction]);
 
   const runProbes = useCallback(
     async (req?: ProbeRequest) => {
       await runAction("probes", async () => {
         await adapterRef.current.runProbes(req);
-        const next = await adapterRef.current.getSnapshot(analyticsWindowRef.current);
-        commitSnapshot(next);
+        await pullSnapshot(adapterRef.current);
       });
     },
-    [commitSnapshot, runAction],
+    [pullSnapshot, runAction],
   );
 
   const saveSettings = useCallback(
@@ -396,13 +554,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           setSettings(saved);
           setSettingsError(null);
           setThemeState(saved.preferences.theme === "light" ? "light" : "dark");
-          const nextSnap = await adapterRef.current.getSnapshot(analyticsWindowRef.current);
-          commitSnapshot(nextSnap);
+          await pullSnapshot(adapterRef.current);
         },
         { rethrow: true },
       );
     },
-    [commitSnapshot, runAction],
+    [pullSnapshot, runAction],
   );
 
   const updatePathPreference = useCallback(
@@ -450,6 +607,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       theme,
       connectPlan,
       diagnosticsPreview,
+      sessionPossible,
+      connecting,
+      canConnect,
+      canDisconnect,
       switchAdapterMode,
       recheckBackend,
       retryLastAction,
@@ -487,6 +648,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       theme,
       connectPlan,
       diagnosticsPreview,
+      sessionPossible,
+      connecting,
+      canConnect,
+      canDisconnect,
       switchAdapterMode,
       recheckBackend,
       retryLastAction,

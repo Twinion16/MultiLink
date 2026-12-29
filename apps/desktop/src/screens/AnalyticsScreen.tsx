@@ -37,7 +37,7 @@ export function AnalyticsScreen() {
     return (
       <UnavailableStatePanel
         title="Analytics unavailable without an active telemetry stream"
-        detail="Connect the Rust telemetry backend via Tauri IPC or switch to Demo Data mode to inspect charts."
+        detail="Connect the Rust telemetry backend via Tauri IPC to inspect charts."
         busy={loading}
         onRecheck={() => void recheckBackend()}
       />

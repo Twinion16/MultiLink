@@ -172,7 +172,7 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
       {isUnavailable ? (
         <UnavailableStatePanel
           title="Interface discovery unavailable"
-          detail="Connect the Rust backend (`multilink-core`) via Tauri IPC or switch to Demo Data mode to inspect interface cards."
+          detail="Connect the Rust backend (`multilink-core`) via Tauri IPC to inspect interface cards."
           busy={loading}
           onRecheck={() => void recheckBackend()}
         />

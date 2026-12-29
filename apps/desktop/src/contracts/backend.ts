@@ -176,6 +176,9 @@ export interface LifecycleEvent {
   lifecycle: ConnectionLifecycleState;
   reason: string | null;
   timestamp_utc: string;
+  /** Same counter as `FreshnessMeta.sequence`. */
+  instance_id?: string | null;
+  sequence?: number | null;
 }
 
 export interface ReorderStats {
@@ -255,6 +258,10 @@ export interface FreshnessMeta {
   age_ms: number | null;
   stale: boolean;
   note: string | null;
+  /** Changes when the backend restarts, so a reset `sequence` is not read as old data. */
+  instance_id?: string | null;
+  /** Increases with every snapshot and lifecycle event of one backend instance. */
+  sequence?: number | null;
 }
 
 export interface BondedPathView {
@@ -373,6 +380,8 @@ export interface DashboardSnapshot {
 }
 
 export interface ConnectDryRunPlan {
+  /** Single-use ID that `ml_connect` must return, so only a reviewed plan can run. */
+  plan_id: string;
   requires_elevation: boolean;
   simulated_only: boolean;
   selected_paths: Array<{

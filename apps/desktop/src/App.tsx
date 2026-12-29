@@ -23,6 +23,7 @@ import {
   LifecycleBadge,
   ScreenLoadingPanel,
 } from "@/components/shared/StatusHelpers";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -109,6 +110,10 @@ function DesktopShell() {
     theme,
     connectPlan,
     diagnosticsPreview,
+    sessionPossible,
+    connecting,
+    canConnect,
+    canDisconnect,
     switchAdapterMode,
     recheckBackend,
     retryLastAction,
@@ -140,20 +145,8 @@ function DesktopShell() {
     lifecycle === "discovering" ||
     lifecycle === "reconnecting" ||
     lifecycle === "disconnecting";
-  const isConnected =
-    lifecycle === "connected" ||
-    lifecycle === "degraded" ||
-    lifecycle === "handshaking" ||
-    lifecycle === "reconnecting";
+  const showDisconnect = sessionPossible || connecting;
   const tunnelEnabled = Boolean(capabilities?.features.tunnel_control);
-  const canConnectAction =
-    !loading &&
-    tunnelEnabled &&
-    lifecycle !== "unavailable" &&
-    lifecycle !== "disconnecting" &&
-    actionPending !== "connect" &&
-    actionPending !== "disconnect" &&
-    actionPending !== "plan";
   const tauriHostDetected = isTauriRuntime();
 
   const handleDownloadDiagnostics = () => {
@@ -232,18 +225,26 @@ function DesktopShell() {
             </SelectField>
           ) : null}
 
-          <SelectField
-            aria-label="Backend data adapter"
-            value={adapterMode}
-            onChange={(e) => void switchAdapterMode(e.target.value as "demo" | "tauri-ipc")}
-            className="h-7 text-xs bg-[var(--bg-surface)]"
-          >
-            {adapterDescriptors.map((desc) => (
-              <option key={desc.mode} value={desc.mode}>
-                {desc.label}
-              </option>
-            ))}
-          </SelectField>
+          {adapterDescriptors.length > 1 ? (
+            <SelectField
+              aria-label="Backend data adapter"
+              value={adapterMode}
+              disabled={adapterMode !== "demo" && showDisconnect}
+              title={
+                adapterMode !== "demo" && showDisconnect
+                  ? "Disconnect the current session before changing the data source"
+                  : undefined
+              }
+              onChange={(e) => void switchAdapterMode(e.target.value as "demo" | "tauri-ipc")}
+              className="h-7 text-xs bg-[var(--bg-surface)]"
+            >
+              {adapterDescriptors.map((desc) => (
+                <option key={desc.mode} value={desc.mode}>
+                  {desc.label}
+                </option>
+              ))}
+            </SelectField>
+          ) : null}
         </div>
       </div>
 
@@ -359,30 +360,35 @@ function DesktopShell() {
                 <>
                   <EvidenceSourceBadge source={snapshot.evidence_source} />
                   <LifecycleBadge state={snapshot.connection.lifecycle} />
+                  {snapshot.freshness.stale && lifecycle !== "unavailable" ? (
+                    <Badge tone="warn">Last known</Badge>
+                  ) : null}
                 </>
               ) : null}
 
-              {isConnected || lifecycle === "disconnecting" ? (
+              {showDisconnect ? (
                 <Button
                   variant="destructive"
                   size="sm"
-                  disabled={!canConnectAction}
+                  disabled={!canDisconnect}
                   onClick={() => void disconnect()}
                 >
                   <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
                     {actionPending === "disconnect" || lifecycle === "disconnecting"
                       ? "Disconnecting..."
-                      : lifecycle === "handshaking" || lifecycle === "reconnecting"
+                      : connecting || lifecycle === "handshaking" || lifecycle === "reconnecting"
                         ? "Cancel Connect"
-                        : "Disconnect"}
+                        : lifecycle === "error"
+                          ? "Reset Session"
+                          : "Disconnect"}
                   </span>
                 </Button>
               ) : (
                 <Button
                   variant="default"
                   size="sm"
-                  disabled={!canConnectAction}
+                  disabled={!canConnect || Boolean(connectPlan) || actionPending === "plan"}
                   title={
                     tunnelEnabled
                       ? "Review connection dry-run plan and connect"
