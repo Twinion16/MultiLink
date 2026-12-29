@@ -431,6 +431,28 @@ export interface AppSettings {
   };
 }
 
+/**
+ * Changed settings only. Omitted fields keep their stored value, so a save cannot undo a
+ * change made elsewhere. `null` removes one adapter override.
+ */
+export interface AppSettingsPatch
+  extends Partial<
+    Pick<
+      AppSettings,
+      | "bonding_mode"
+      | "policy"
+      | "redundant_copies"
+      | "reorder_timeout_ms"
+      | "configured_inner_mtu"
+      | "fallback_inner_mtu"
+      | "ipv6_policy"
+    >
+  > {
+  server?: Partial<Omit<AppSettings["server"], "psk_configured">>;
+  preferences?: Partial<AppSettings["preferences"]>;
+  adapter_overrides?: Record<string, AdapterClass | null>;
+}
+
 export interface DiagnosticBundlePreview {
   filename: string;
   redacted_fields: string[];

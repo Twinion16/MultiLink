@@ -8,6 +8,8 @@ export interface FakeBackendOptions {
   connectFails?: boolean;
   /** The backend reports a session but does not offer tunnel control. */
   readOnly?: boolean;
+  /** Dotted snapshot field that is dropped from every snapshot, e.g. "connection.lifecycle". */
+  dropField?: string;
   /** Milliseconds each command takes, keyed by command name. */
   delays?: Record<string, number>;
 }
@@ -52,6 +54,11 @@ export async function openWithFakeBackend(page: Page, options: FakeBackendOption
       snap.freshness = { ...snap.freshness, instance_id: "fake-1", sequence: stamp };
       snap.connection.lifecycle = lifecycle;
       if (lifecycle === "disconnected") snap.connection.session_id = null;
+      if (opts.dropField) {
+        const keys = opts.dropField.split(".");
+        const last = keys.pop() as string;
+        delete keys.reduce<any>((node, key) => node[key], snap)[last];
+      }
       return snap;
     };
 
@@ -109,6 +116,12 @@ export async function openWithFakeBackend(page: Page, options: FakeBackendOption
         case "ml_disconnect":
           fake.tunnel = "disconnected";
           return snapshot();
+        case "ml_set_path_preference":
+          return snapshot();
+        case "ml_update_settings": {
+          const current = (await base("ml_get_settings")) as Record<string, unknown>;
+          return { ...current, ...(args.patch as Record<string, unknown>), server: current.server, preferences: current.preferences };
+        }
         default:
           return base(cmd, args);
       }

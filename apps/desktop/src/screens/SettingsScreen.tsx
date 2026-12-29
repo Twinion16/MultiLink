@@ -10,6 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAppState } from "@/context/AppStateContext";
 import type { AdapterClass, AppSettings, SchedulingPolicy } from "@/contracts/backend";
 import { adapterClassLabel } from "@/lib/format";
+import { applySettingsPatch, diffSettings, hasEdits, validateSettingsPatch } from "@/lib/settings";
 
 const POLICIES: Array<{ value: SchedulingPolicy; label: string; hint: string }> = [
   { value: "balanced", label: "Balanced (WDRR)", hint: "Weighted across healthy paths" },
@@ -30,9 +31,80 @@ const CLASSES: AdapterClass[] = [
   "other",
 ];
 
+const GIB = 1024 ** 3;
+/** Largest cap whose byte count is still exact in JavaScript. */
+const MAX_CAP_GB = Math.floor(Number.MAX_SAFE_INTEGER / GIB);
+
+/** An empty field is NaN, not 0, so validation can tell "blank" from a real zero. */
+const parseNumber = (text: string) => (text.trim() === "" ? Number.NaN : Number(text));
+const numberText = (value: number) => (Number.isNaN(value) ? "" : value);
+
+/** Keeps typing local and reports the cap once, on blur or Enter. */
+function DataCapField({
+  pathName,
+  limitBytes,
+  disabled,
+  onCommit,
+}: {
+  pathName: string;
+  limitBytes: number | null;
+  disabled: boolean;
+  onCommit: (gb: number | null) => void;
+}) {
+  const stored = limitBytes ? String(Math.round(limitBytes / GIB)) : "";
+  const [text, setText] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState(false);
+
+  const reset = () => {
+    setText(null);
+    setInvalid(false);
+  };
+
+  const commit = (input: HTMLInputElement) => {
+    if (text === null) return;
+    const value = text.trim();
+    // Unreadable input such as "1e" reports an empty value; it must not clear the cap.
+    if (
+      input.validity.badInput ||
+      (value !== "" && (!/^[1-9]\d*$/.test(value) || Number(value) > MAX_CAP_GB))
+    ) {
+      setInvalid(true);
+      return;
+    }
+    reset();
+    if (value !== stored) onCommit(value === "" ? null : Number(value));
+  };
+
+  return (
+    <Input
+      type="number"
+      min={1}
+      step={1}
+      disabled={disabled}
+      placeholder="No cap (GB)"
+      aria-label={`Data cap GB for ${pathName}`}
+      aria-invalid={invalid || undefined}
+      title={invalid ? "Enter a whole number of GB, or leave empty for no cap" : undefined}
+      value={text ?? stored}
+      onChange={(e) => {
+        setText(e.target.value);
+        setInvalid(false);
+      }}
+      onBlur={(e) => commit(e.currentTarget)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") reset();
+      }}
+      className="h-8 w-28 text-xs tabular-nums aria-invalid:border-[var(--status-error)]"
+    />
+  );
+}
+
 export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId) => void }) {
   const {
     settings,
+    settingsEdits,
+    setSettingsEdits,
     settingsError,
     snapshot,
     capabilities,
@@ -43,7 +115,6 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
     recheckBackend,
     setTheme,
   } = useAppState();
-  const [draft, setDraft] = useState<AppSettings | null>(settings);
   const [savedNotice, setSavedNotice] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [newSelector, setNewSelector] = useState("");
@@ -54,17 +125,16 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
     snapshot?.evidence_source !== "unavailable";
 
   useEffect(() => {
-    setDraft(settings);
     if (!canSave) {
       setSavedNotice(false);
     }
-  }, [settings, canSave]);
+  }, [canSave]);
 
   if (loading) {
     return <ScreenLoadingPanel label="Loading desktop and backend configuration..." />;
   }
 
-  if (!draft || !settings) {
+  if (!settings) {
     const detail = settingsError
       ? `[${settingsError.code}] ${settingsError.message}${settingsError.action_hint ? ` ${settingsError.action_hint}` : ""}`
       : "No settings were loaded because the Rust networking backend is unavailable. No demo fallback values are displayed.";
@@ -78,7 +148,9 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
     );
   }
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(settings);
+  const draft = applySettingsPatch(settings, settingsEdits);
+  const setDraft = (next: AppSettings) => setSettingsEdits(diffSettings(settings, next));
+  const dirty = hasEdits(settingsEdits);
   const wanPaths = (snapshot?.paths ?? []).filter(
     (p) =>
       p.adapter_class !== "loopback" &&
@@ -88,33 +160,11 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
 
   const handleSave = async () => {
     if (!canSave) return;
-    setValidationError(null);
-    if (draft.configured_inner_mtu < 576 || draft.configured_inner_mtu > 1400) {
-      setValidationError("Configured inner MTU must be between 576 and 1400 bytes (PROTOCOL.md §10).");
-      return;
-    }
-    if (draft.fallback_inner_mtu < 576 || draft.fallback_inner_mtu > 1400) {
-      setValidationError("Fallback inner MTU must be between 576 and 1400 bytes (PROTOCOL.md §10).");
-      return;
-    }
-    if (draft.reorder_timeout_ms < 0 || draft.reorder_timeout_ms > 64) {
-      setValidationError("Reorder timeout must be between 0 and 64 ms.");
-      return;
-    }
-    if (draft.policy === "redundant" && (draft.redundant_copies < 2 || draft.redundant_copies > 8)) {
-      setValidationError("Redundant copies must be between 2 and 8 paths.");
-      return;
-    }
-    if (draft.server.port < 1 || draft.server.port > 65535) {
-      setValidationError("Server UDP port must be between 1 and 65535.");
-      return;
-    }
-    if (!draft.server.host.trim()) {
-      setValidationError("Server host or IP address is required.");
-      return;
-    }
+    const problem = validateSettingsPatch(settingsEdits, draft);
+    setValidationError(problem);
+    if (problem) return;
     try {
-      await saveSettings(draft);
+      await saveSettings(settingsEdits);
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 2500);
     } catch {
@@ -127,28 +177,18 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
     if (!canSave) return;
     const trimmed = newSelector.trim();
     if (!trimmed) return;
-    setDraft((prev) =>
-      prev
-        ? {
-            ...prev,
-            adapter_overrides: {
-              ...prev.adapter_overrides,
-              [trimmed]: newClass,
-            },
-          }
-        : prev,
-    );
+    setDraft({
+      ...draft,
+      adapter_overrides: { ...draft.adapter_overrides, [trimmed]: newClass },
+    });
     setNewSelector("");
   };
 
   const removeOverride = (selector: string) => {
     if (!canSave) return;
-    setDraft((prev) => {
-      if (!prev) return prev;
-      const copy = { ...prev.adapter_overrides };
-      delete copy[selector];
-      return { ...prev, adapter_overrides: copy };
-    });
+    const copy = { ...draft.adapter_overrides };
+    delete copy[selector];
+    setDraft({ ...draft, adapter_overrides: copy });
   };
 
   return (
@@ -188,7 +228,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               size="sm"
               disabled={!dirty}
               onClick={() => {
-                setDraft(settings);
+                setSettingsEdits({});
                 setValidationError(null);
               }}
             >
@@ -289,9 +329,9 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   min={576}
                   max={1400}
                   disabled={!canSave}
-                  value={draft.configured_inner_mtu}
+                  value={numberText(draft.configured_inner_mtu)}
                   onChange={(e) =>
-                    setDraft({ ...draft, configured_inner_mtu: Number(e.target.value) })
+                    setDraft({ ...draft, configured_inner_mtu: parseNumber(e.target.value) })
                   }
                   className="tabular-nums"
                 />
@@ -306,9 +346,9 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   min={0}
                   max={64}
                   disabled={!canSave}
-                  value={draft.reorder_timeout_ms}
+                  value={numberText(draft.reorder_timeout_ms)}
                   onChange={(e) =>
-                    setDraft({ ...draft, reorder_timeout_ms: Number(e.target.value) })
+                    setDraft({ ...draft, reorder_timeout_ms: parseNumber(e.target.value) })
                   }
                   className="tabular-nums"
                 />
@@ -326,9 +366,9 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   min={2}
                   max={8}
                   disabled={!canSave}
-                  value={draft.redundant_copies}
+                  value={numberText(draft.redundant_copies)}
                   onChange={(e) =>
-                    setDraft({ ...draft, redundant_copies: Number(e.target.value) })
+                    setDraft({ ...draft, redundant_copies: parseNumber(e.target.value) })
                   }
                   className="tabular-nums"
                 />
@@ -395,11 +435,11 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   min={1}
                   max={65535}
                   disabled={!canSave}
-                  value={draft.server.port}
+                  value={numberText(draft.server.port)}
                   onChange={(e) =>
                     setDraft({
                       ...draft,
-                      server: { ...draft.server, port: Number(e.target.value) },
+                      server: { ...draft.server, port: parseNumber(e.target.value) },
                     })
                   }
                   className="tabular-nums"
@@ -464,9 +504,6 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
             ) : (
               <div className="divide-y divide-[var(--border-subtle)]">
                 {wanPaths.map((path) => {
-                  const currentLimitGb = path.data_limit_bytes
-                    ? Math.round(path.data_limit_bytes / 1024 ** 3)
-                    : "";
                   return (
                     <div
                       key={path.adapter_luid}
@@ -502,22 +539,16 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                           ))}
                         </SelectField>
 
-                        <Input
-                          type="number"
-                          min={1}
+                        <DataCapField
+                          pathName={path.name}
+                          limitBytes={path.data_limit_bytes}
                           disabled={!canSave || actionPending === "preference"}
-                          placeholder="No cap (GB)"
-                          aria-label={`Data cap GB for ${path.name}`}
-                          value={currentLimitGb}
-                          onChange={(e) => {
-                            if (!canSave) return;
-                            const raw = e.target.value.trim();
+                          onCommit={(gb) =>
                             void updatePathPreference({
                               selector: path.adapter_luid,
-                              data_limit_gb: raw === "" ? null : Math.max(1, Number(raw)),
-                            });
-                          }}
-                          className="h-8 w-28 text-xs tabular-nums"
+                              data_limit_gb: gb,
+                            })
+                          }
                         />
                       </div>
                     </div>

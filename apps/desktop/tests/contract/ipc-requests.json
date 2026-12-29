@@ -1,0 +1,60 @@
+[
+  { "command": "ml_get_capabilities", "args": {} },
+  { "command": "ml_get_snapshot", "args": { "request": { "window_seconds": 300 } } },
+  { "command": "ml_discover_adapters", "args": { "request": { "overrides": { "Wi-Fi": "ethernet" } } } },
+  { "command": "ml_run_doctor", "args": { "request": { "overrides": { "Wi-Fi": "ethernet" } } } },
+  {
+    "command": "ml_run_probes",
+    "args": {
+      "request": {
+        "interface": "Wi-Fi",
+        "timeout_ms": 1500,
+        "ipv4_target": "192.0.2.1:443",
+        "ipv6_target": "[2001:db8::1]:443"
+      }
+    }
+  },
+  { "command": "ml_plan_connect", "args": {} },
+  { "command": "ml_connect", "args": { "request": { "plan_id": "plan-1", "confirmed": true } } },
+  { "command": "ml_disconnect", "args": {} },
+  { "command": "ml_get_settings", "args": {} },
+  {
+    "command": "ml_update_settings",
+    "args": {
+      "patch": {
+        "bonding_mode": "manual",
+        "policy": "latency",
+        "redundant_copies": 3,
+        "reorder_timeout_ms": 8,
+        "configured_inner_mtu": 1300,
+        "fallback_inner_mtu": 1280,
+        "ipv6_policy": "block_v1",
+        "server": {
+          "host": "198.51.100.7",
+          "port": 51821,
+          "server_public_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+        },
+        "adapter_overrides": { "Wi-Fi": "ethernet", "Old": null },
+        "preferences": {
+          "theme": "light",
+          "refresh_interval_ms": 2000,
+          "minimize_to_tray": false,
+          "auto_refresh_discovery": true
+        }
+      }
+    }
+  },
+  {
+    "command": "ml_set_path_preference",
+    "args": {
+      "patch": {
+        "selector": "0x0047008000000000",
+        "enabled": true,
+        "priority": 2,
+        "backup": false,
+        "data_limit_gb": 250
+      }
+    }
+  },
+  { "command": "ml_export_diagnostics_preview", "args": {} }
+]

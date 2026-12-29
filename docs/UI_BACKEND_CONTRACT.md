@@ -238,6 +238,14 @@ Managed by `ml_get_settings` and `ml_update_settings`:
   - `minimize_to_tray`: boolean
   - `auto_refresh_discovery`: boolean
 
+`ml_update_settings` takes an `AppSettingsPatch`, not a whole `AppSettings`:
+
+- Only changed fields are sent, including inside `server` and `preferences`. The backend keeps every omitted field, so a save cannot undo a change made elsewhere.
+- In `adapter_overrides`, a class sets one override and `null` removes it. Unlisted adapters keep theirs.
+- `path_preferences` and `server.psk_configured` are not part of the patch and are refused. Path preferences change only through `ml_set_path_preference`.
+- Limits: `host` is non-empty without spaces or `/`; `port` is `1..=65535`; `server_public_key` is 32 bytes as padded base64 or 64 hex digits.
+- The reply is the complete stored `AppSettings`.
+
 ### 4.5 Error Contract
 
 All IPC command rejections or failure payloads MUST conform to `ContractError`:
@@ -269,19 +277,25 @@ export interface ContractError {
 
 ### 5.1 Invoke Commands
 
+A command with input takes exactly one argument, named `request` or `patch`. Field names inside it are `snake_case`, and unknown fields are refused. The wrapper is required even when every field is optional (`{ request: {} }`): Tauri turns a missing *optional* top-level argument into `None` without an error, so loose arguments would hide a wrong name.
+
+[`apps/desktop/tests/contract/ipc-requests.json`](../apps/desktop/tests/contract/ipc-requests.json) holds one example per command. The frontend tests, the Rust tests and the test on the built executable all use it. The Rust argument types are in `apps/desktop/src-tauri/src/ipc.rs`. An argument that has the right type but breaks a rule is refused with `VALIDATION_ERROR`; one that does not fit the type is refused by Tauri with plain text.
+
+The frontend also checks what it receives. A snapshot with a missing field, a wrong type or an unknown enum value is shown as `unavailable` with the name of that field. An invalid event is dropped.
+
 | Tauri Command | Input | Output | Milestone |
 |---|---|---|---|
 | `ml_get_capabilities` | `void` | `BackendCapabilities` | M3+ / Stub now |
-| `ml_get_snapshot` | `{ window_seconds?: number }` | `DashboardSnapshot` | M3+ / Stub now |
-| `ml_discover_adapters` | `{ overrides?: Record<string, AdapterClass> }` | `DiscoverySnapshot` | M1/M3+ (`multilink-core`) |
-| `ml_run_doctor` | `{ overrides?: Record<string, AdapterClass> }` | `DoctorReport` | M1/M3+ (`multilink-core`) |
-| `ml_run_probes` | `{ interface?: string; timeout_ms?: number; ipv4_target?: string; ipv6_target?: string }` | `ProbeReport` | M1/M3+ (`multilink-core`) |
+| `ml_get_snapshot` | `{ request: { window_seconds?: number } }` (`1..=3600`) | `DashboardSnapshot` | M3+ / Stub now |
+| `ml_discover_adapters` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DiscoverySnapshot` | M1/M3+ (`multilink-core`) |
+| `ml_run_doctor` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DoctorReport` | M1/M3+ (`multilink-core`) |
+| `ml_run_probes` | `{ request: { interface?: string; timeout_ms?: number; ipv4_target?: string; ipv6_target?: string } }` (targets are `address:port`; timeout `1..=60000`) | `ProbeReport` | M1/M3+ (`multilink-core`) |
 | `ml_plan_connect` | `void` | `ConnectDryRunPlan` | M4/G3 |
 | `ml_connect` | `{ request: { plan_id: string; confirmed: true } }` | `DashboardSnapshot` | M3/M4 |
 | `ml_disconnect` | `void` | `DashboardSnapshot` | M3/M4 |
 | `ml_get_settings` | `void` | `AppSettings` | M3/M4 |
-| `ml_update_settings` | `{ settings: AppSettings }` | `AppSettings` | M3/M4 |
-| `ml_set_path_preference` | `{ selector: string; enabled?: boolean; priority?: number; backup?: boolean; data_limit_gb?: number | null }` | `DashboardSnapshot` | M3/M4 |
+| `ml_update_settings` | `{ patch: AppSettingsPatch }` (§4.4) | `AppSettings` | M3/M4 |
+| `ml_set_path_preference` | `{ patch: { selector: string; enabled?: boolean; priority?: number; backup?: boolean; data_limit_gb?: number \| null } }` (omitted keeps the cap, `null` removes it, `1..=8388607`) | `DashboardSnapshot` | M3/M4 |
 | `ml_export_diagnostics_preview` | `void` | `{ filename: string; redacted_fields: string[]; json_preview: string }` | M4/M6 |
 
 ### 5.2 Events (Backend → UI)

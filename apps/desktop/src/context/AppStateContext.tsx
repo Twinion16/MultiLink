@@ -23,6 +23,7 @@ import {
 import type {
   AdapterClass,
   AppSettings,
+  AppSettingsPatch,
   BackendCapabilities,
   ConnectDryRunPlan,
   ContractError,
@@ -83,7 +84,10 @@ interface AppStateContextValue {
   refreshDiscovery: (overrides?: Record<string, AdapterClass>) => Promise<void>;
   runDoctor: () => Promise<void>;
   runProbes: (req?: ProbeRequest) => Promise<void>;
-  saveSettings: (next: AppSettings) => Promise<void>;
+  /** Unsaved changes, kept here so they survive leaving the settings screen. */
+  settingsEdits: AppSettingsPatch;
+  setSettingsEdits: (edits: AppSettingsPatch) => void;
+  saveSettings: (patch: AppSettingsPatch) => Promise<void>;
   updatePathPreference: (patch: PathPreferencePatch) => Promise<void>;
   requestDiagnosticsExport: () => Promise<void>;
   closeDiagnosticsPreview: () => void;
@@ -129,6 +133,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [sessionPossible, setSessionPossible] = useState<boolean>(false);
   const [connecting, setConnecting] = useState<boolean>(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [settingsEdits, setSettingsEdits] = useState<AppSettingsPatch>({});
   const [settingsError, setSettingsError] = useState<ContractError | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [actionPending, setActionPending] = useState<string | null>(null);
@@ -347,6 +352,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       setSessionPossible(false);
       setCapabilities(null);
       setSettings(null);
+      setSettingsEdits({});
       setSettingsError(null);
       setAdapterMode(mode);
     },
@@ -415,14 +421,6 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     if (!guardsRef.current.canConnect) return;
     await runAction("plan", async () => {
       const plan = await adapterRef.current.planConnect();
-      if (!plan.plan_id) {
-        throw {
-          code: "INTERNAL_ERROR",
-          message: "The backend returned a connection plan without an ID, so it cannot be confirmed.",
-          action_hint: null,
-          retryable: false,
-        } satisfies ContractError;
-      }
       setConnectPlan(plan);
     });
   }, [runAction]);
@@ -468,6 +466,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     try {
       const next = await adapterRef.current.connect(planId);
       commitSnapshot(next);
+      // An unreadable reply to an accepted connect must not hide that a tunnel may be up.
+      if (next.evidence_source === "unavailable") setSessionPossible(true);
       if (attempt.cancelled) {
         // The tunnel can come up after the first disconnect was answered, so take it down again.
         await disconnect();
@@ -546,12 +546,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   );
 
   const saveSettings = useCallback(
-    async (nextSettings: AppSettings) => {
+    async (patch: AppSettingsPatch) => {
       await runAction(
         "settings",
         async () => {
-          const saved = await adapterRef.current.updateSettings(nextSettings);
+          const saved = await adapterRef.current.updateSettings(patch);
           setSettings(saved);
+          // Keep anything typed while the save was running.
+          setSettingsEdits((current) => (current === patch ? {} : current));
           setSettingsError(null);
           setThemeState(saved.preferences.theme === "light" ? "light" : "dark");
           await pullSnapshot(adapterRef.current);
@@ -599,6 +601,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       capabilities,
       snapshot,
       settings,
+      settingsEdits,
+      setSettingsEdits,
       settingsError,
       loading,
       actionPending,
@@ -640,6 +644,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       capabilities,
       snapshot,
       settings,
+      settingsEdits,
       settingsError,
       loading,
       actionPending,

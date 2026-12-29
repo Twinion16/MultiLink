@@ -1,3 +1,5 @@
+pub mod ipc;
+
 use serde::Serialize;
 
 /// Error returned when the Rust networking backend / named-pipe service is not yet wired.
@@ -40,11 +42,25 @@ fn not_connected_error(command: &str) -> ContractError {
             "Command '{command}' cannot run yet because the Rust networking service is not connected."
         ),
         action_hint: Some(
-            "Wire multilink-core and multilinkd named-pipe IPC in apps/desktop/src-tauri/src/lib.rs, or switch to Demo Data in the desktop UI."
+            "Wire multilink-core and multilinkd named-pipe IPC in apps/desktop/src-tauri/src/lib.rs."
                 .into(),
         ),
         retryable: false,
     }
+}
+
+/// Checks the arguments first, so a contract mistake is visible before the backend exists.
+fn not_connected(
+    command: &str,
+    args: &impl ipc::Validate,
+) -> Result<serde_json::Value, ContractError> {
+    args.validate().map_err(|message| ContractError {
+        code: "VALIDATION_ERROR",
+        message,
+        action_hint: None,
+        retryable: false,
+    })?;
+    Err(not_connected_error(command))
 }
 
 #[tauri::command]
@@ -73,23 +89,25 @@ fn ml_get_capabilities() -> BackendCapabilities {
 }
 
 #[tauri::command]
-fn ml_get_snapshot() -> Result<serde_json::Value, ContractError> {
-    Err(not_connected_error("ml_get_snapshot"))
+fn ml_get_snapshot(request: ipc::SnapshotRequest) -> Result<serde_json::Value, ContractError> {
+    not_connected("ml_get_snapshot", &request)
 }
 
 #[tauri::command]
-fn ml_discover_adapters() -> Result<serde_json::Value, ContractError> {
-    Err(not_connected_error("ml_discover_adapters"))
+fn ml_discover_adapters(
+    request: ipc::DiscoveryRequest,
+) -> Result<serde_json::Value, ContractError> {
+    not_connected("ml_discover_adapters", &request)
 }
 
 #[tauri::command]
-fn ml_run_doctor() -> Result<serde_json::Value, ContractError> {
-    Err(not_connected_error("ml_run_doctor"))
+fn ml_run_doctor(request: ipc::DiscoveryRequest) -> Result<serde_json::Value, ContractError> {
+    not_connected("ml_run_doctor", &request)
 }
 
 #[tauri::command]
-fn ml_run_probes() -> Result<serde_json::Value, ContractError> {
-    Err(not_connected_error("ml_run_probes"))
+fn ml_run_probes(request: ipc::ProbeRequest) -> Result<serde_json::Value, ContractError> {
+    not_connected("ml_run_probes", &request)
 }
 
 #[tauri::command]
@@ -98,8 +116,8 @@ fn ml_plan_connect() -> Result<serde_json::Value, ContractError> {
 }
 
 #[tauri::command]
-fn ml_connect() -> Result<serde_json::Value, ContractError> {
-    Err(not_connected_error("ml_connect"))
+fn ml_connect(request: ipc::ConnectRequest) -> Result<serde_json::Value, ContractError> {
+    not_connected("ml_connect", &request)
 }
 
 #[tauri::command]
@@ -113,13 +131,15 @@ fn ml_get_settings() -> Result<serde_json::Value, ContractError> {
 }
 
 #[tauri::command]
-fn ml_update_settings() -> Result<serde_json::Value, ContractError> {
-    Err(not_connected_error("ml_update_settings"))
+fn ml_update_settings(patch: ipc::SettingsPatch) -> Result<serde_json::Value, ContractError> {
+    not_connected("ml_update_settings", &patch)
 }
 
 #[tauri::command]
-fn ml_set_path_preference() -> Result<serde_json::Value, ContractError> {
-    Err(not_connected_error("ml_set_path_preference"))
+fn ml_set_path_preference(
+    patch: ipc::PathPreferencePatch,
+) -> Result<serde_json::Value, ContractError> {
+    not_connected("ml_set_path_preference", &patch)
 }
 
 #[tauri::command]
