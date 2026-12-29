@@ -350,6 +350,24 @@ impl UdpServer {
         Ok(())
     }
 
+    /// The socket, for waiting until a datagram arrives.
+    pub fn socket(&self) -> &UdpSocket {
+        &self.socket
+    }
+
+    /// When `poll` has work to do next, unless a datagram arrives earlier.
+    pub fn next_timer_us(&self) -> Option<u64> {
+        self.engine.next_timer_us()
+    }
+
+    /// Say goodbye to every client and end all sessions.
+    pub fn shutdown(&mut self, now_us: u64) -> ServerUdpPoll {
+        let mut poll = ServerUdpPoll::default();
+        let out = self.engine.shutdown(now_us);
+        self.send_output(out, &mut poll);
+        poll
+    }
+
     /// Number of active sessions.
     pub fn session_count(&self) -> usize {
         self.engine.session_count()
