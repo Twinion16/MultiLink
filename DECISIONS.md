@@ -802,6 +802,22 @@ Status values:
 
 ---
 
+## ADR-0045 — Validate a new path address before using it
+
+**Status:** Proposed, not implemented (2026-12-30). Needs a decision before any public server.
+**Context:** The server sends a path's traffic to the source address of its newest `PATH_HELLO`. Someone on the network path can capture a fresh `PATH_HELLO` and deliver it first from their own address. They cannot read the traffic, but the path stops working for the client until it sends another `PATH_HELLO`. Comparing the source address with the address in the packet does not help, because NAT changes it.
+**Proposal:**
+- Add two control messages, `PATH_CHALLENGE` and `PATH_RESPONSE`, each carrying 8 random bytes.
+- When a `PATH_HELLO` arrives from a new address, the server sends a challenge there and keeps using the old address until the response arrives from the new one.
+- Limit what is sent to an unvalidated address to three times what was received from it.
+**Consequences:**
+- Changing address takes one more round trip.
+- Someone who can relay in both directions can still place themselves on the path, as on any network. They can only drop or delay encrypted traffic.
+- This adds message types, so client and server must be updated together or negotiate a capability.
+**Alternatives:** Keep the current behaviour (acceptable only on trusted networks), reject address changes (rejected; breaks NAT rebinding).
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -832,6 +848,7 @@ Status values:
 | 2026-12-29 | Resolve v1 overhead/failover/reorder/redundant/scope decisions | Accepted | ADR-0042; protocol & requirement wording clarified; caveats retained |
 | 2026-12-29 | Independent Noise cipher-suite vector test | Accepted | ADR-0043; cacophony IKpsk2 BLAKE2s vector passes; full MultiLink interop still pending |
 | 2026-12-29 | Path speed estimate separate from delivery rate | Proposed | ADR-0044; amends ADR-0034; simulated evidence only |
+| 2026-12-30 | Validate a new path address before using it | Proposed | ADR-0045; protocol change, not implemented |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

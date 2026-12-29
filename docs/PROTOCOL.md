@@ -243,9 +243,12 @@ stateDiagram-v2
 
 - A path is identified by `path_id` (0–7) within a session.
 - `path_id` 0 is the initial path used for the handshake.
-- The client chooses path IDs; the server rejects duplicates or IDs ≥ `max_paths`.
+- The client chooses path IDs. The server accepts at most `max_paths` registered paths, whatever their IDs.
 - A path is bound to a server-observed source address `(IP, port)` and a client local interface.
-- A path MAY be re-registered with the same `path_id` after a NAT rebind or interface change.
+- A path MAY be re-registered with the same `path_id` after a NAT rebind or interface change. A repeated `path_id` is therefore never an error; status 3 (duplicate) is not used in v1.
+- The server applies a `PATH_HELLO` or `PATH_CLOSE` only if its `seq` is higher than the last one applied to that path. A late one cannot move or reopen the path.
+- DATA is accepted from any registered address of the session and counted for the path it arrived on. In redundant mode each authentic copy counts once per path. `PING`, `PONG`, `PATH_ACK` and `PATH_CLOSE` are accepted only on the path they describe.
+- A relayed `PATH_HELLO` can still register the relay's address; see ADR-0045.
 
 ### 6.2 PATH_HELLO
 
@@ -289,13 +292,15 @@ Client rules:
 
 ### 6.4 PATH_CLOSE
 
-Sent when a path is intentionally removed. The server frees the path state after a short grace period (3× heartbeat interval) to allow in-flight packets.
+Sent when a path is intentionally removed. Both sides stop sending on the path at once. The server still accepts packets from its address for a grace period (3× heartbeat interval), then frees the path state. The path returns with a newer `PATH_HELLO`.
+
+If the client receives a `PING` for a path it closed, it answers with `PATH_CLOSE` instead of `PONG`.
 
 ### 6.5 Path health
 
 - `PING` every 1 s on every registered path, regardless of data activity.
 - `PONG` echoes the ping ID and timestamps and carries receiver statistics.
-- A path becomes `Suspect` after 2 missed heartbeats (≈2 s) and is removed from scheduling immediately. It becomes `Dead` after 3 misses (≈3 s) and its path state is released.
+- A path becomes `Suspect` after 2 missed heartbeats (≈2 s) and is removed from scheduling immediately. It becomes `Dead` after 3 misses (≈3 s). Its state is kept so that it can be probed.
 - A `Dead` path is probed every 2 s; it becomes `Ready` after 2 consecutive successful `PONG`s.
 - A path with loss >20% or queue delay > `min_rtt + 100 ms` for 2 s becomes `Degraded` and its weight is reduced.
 - A path marked `Backup` by policy is not used unless all primary paths are unavailable.
