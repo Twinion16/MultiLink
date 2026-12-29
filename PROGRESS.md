@@ -11,8 +11,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | M0 Research and architecture | Done |
 | M1 Discovery tool | Code done; two-phone test pending |
 | M2 Protocol core and simulator | Code done; fuzz tests pending |
-| M3 Real networking | Linux server done and tested locally; in review |
-| M4 Wintun, routes, DNS, service | In progress in PR #18; needs approval gate G3 |
+| M3 Real networking | Linux server merged; tested locally only |
+| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; the rest is in progress; needs approval gate G3 |
 | M5 Server and phone field tests | Not started; needs approval gate G4 |
 | M6 Desktop app | In progress: UI merged; not connected to the engine |
 | M7 Installer and release | Not started; needs approval gate G5 |
@@ -38,8 +38,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #15 | BE-7 client recovery | Merged |
 | #16 | UI-5 saved theme | Merged |
 | #17 | Project status | Merged |
-| #18 | M4 Windows, first part | Draft |
-| #19 | M3 Linux server | In review |
+| #18 | M4 Windows, first part | Merged |
+| #19 | M3 Linux server | Merged |
+| #20 | M4 one shared device interface | Draft |
 
 ## Backend bugs
 
@@ -62,8 +63,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | B14 | High | A forged login reply ends the client's login | BE-7 (PR #15) | Merged (local test) |
 | B15 | Low | An internal error during a login leaves the client idle | BE-7 (PR #15) | Merged (local test) |
 | B16 | Medium | The next timer ignores packets that wait for link capacity | BE-7 (PR #15) | Merged (simulated) |
-| B17 | Critical | One TCP connection over links with different delays gets about 0.5 Mbps | M3 (PR #19) | In review (local test) |
-| B18 | High | A link's speed estimate stays too high under TCP, and collapses when the delay rises during light traffic | M3 (PR #19) | In review (local test) |
+| B17 | Critical | One TCP connection over links with different delays gets about 0.5 Mbps | M3 (PR #19) | Merged (local test) |
+| B18 | High | A link's speed estimate stays too high under TCP, and collapses when the delay rises during light traffic | M3 (PR #19) | Merged (local test) |
 
 Known limits, not fixed:
 
@@ -91,13 +92,15 @@ Known limits, not fixed:
 
 1. Decide ADR-0044 to ADR-0051. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
-3. Make one `PacketDevice` trait out of the two versions when M4 is connected to the engine. The device rules are decided in ADR-0051.
+3. M4: fix the findings of the Wintun review, then connect the Windows client to the engine. The findings must be fixed before G3.
 4. Two-phone test, when the phones are available.
 
 ## Log
 
 ### 2026-12-30
 
+- M4: the server and the Windows code now share one device interface and one set of rule tests (PR #20). The server also counts damaged packets from the device and goes on.
+- The Wintun code of PR #18 was reviewed by someone who did not write it, as ADR-0002 requires. The declarations match the official ones. There are 8 findings, and one of them blocks G3: [review](https://github.com/Twinion16/MultiLink/pull/18#issuecomment-8202952885).
 - M3 finished in PR #19 (local): the Linux server carries one TCP connection over two emulated links of 50 and 20 Mbps at 48 to 60 Mbps, more than the faster link alone can. It survives a cut link and a restart. The tests found B17 and B18. Details: [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md).
 - Linux tests now also run on GitHub, including the tunnel tests.
 - Everything merged into `main`. The owners decided that the repository stays public until release.

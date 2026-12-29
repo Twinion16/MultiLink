@@ -959,7 +959,7 @@ only changes the binding choice and its review conditions.
 **Decision:**
 - `multilink-server` is a single loop with one `ppoll`. New dependencies are `nix` (MIT; Linux only) and `toml` (MIT OR Apache-2.0).
 - The TUN device is created with `ioctl` calls. This is the only module that allows unsafe code.
-- The trait `PacketDevice` is in `multilink-engine`, so that the server and the Windows client can share it. M4 (PR #18) has its own version, which also contains the waiting and a shutdown handle. On Linux the server loop does both. The two should become one trait when M4 is connected to the engine.
+- The trait `PacketDevice` is in `multilink-engine`, and the server and the Windows client share it. The Windows client also uses `WaitableDevice`, which adds the waiting and a shutdown handle. On Linux the server loop does both. One shared test (`tests/common/device_rules.rs`) checks the common rules on the real Linux device and on the fake devices, but not yet on the real Wintun device.
 - Secrets are in separate files that only their owner may read. The configuration names them.
 - The log is one JSON object per line. Events that strangers can cause are only counted and summarised every 10 s.
 - The status is a JSON file, replaced once per second. There is no Prometheus endpoint yet.
@@ -969,7 +969,7 @@ only changes the binding choice and its review conditions.
 - One processor core handles all sessions. That is enough for the single-tenant v1.
 - The server starts over with new sessions if the system time jumps by more than 30 s, because logins compare clocks.
 - Deployment with systemd or in a container is part of M5.
-**Device rules (decided 2026-12-30):** `BrokenPipe` means the device is gone, on both systems. Reading and writing return it after `shutdown`, and on Linux also after somebody has deleted the interface. The server then stops cleanly: it says goodbye to its clients and does not count a lost packet. Two differences from the plan for Windows (M4) remain as Linux exceptions:
+**Device rules (decided 2026-12-30):** `BrokenPipe` means the device is gone, on both systems. Reading and writing return it after `shutdown`, and on Linux also after somebody has deleted the interface. The server then stops cleanly: it says goodbye to its clients and does not count a lost packet. `InvalidData` from a read means that the device has already dropped one damaged packet: the caller counts it and goes on. Any other read error ends the tunnel. Two differences from the plan for Windows (M4) remain as Linux exceptions:
 
 | `write_packet` returns | Linux server | Windows plan | Reason for the exception |
 |---|---|---|---|

@@ -32,7 +32,7 @@ pub use config::{
     DEFAULT_SERVER_PATH_CAPACITY_BPS, DEFAULT_SERVER_PATH_MAX_CAPACITY_BPS,
     DEFAULT_SERVER_PATH_RTT_US, ServerConfig,
 };
-pub use device::PacketDevice;
+pub use device::{PacketDevice, ShutdownHandle, WaitableDevice, WakeReason};
 pub use error::EngineError;
 pub use server::{
     ServerDelivery, ServerEngine, ServerEvent, ServerMetrics, ServerOutbound, ServerOutput,

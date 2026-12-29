@@ -1,5 +1,8 @@
 //! The service with a fake tunnel device and real UDP over loopback.
 
+#[path = "../../multilink-engine/tests/common/device_rules.rs"]
+mod device_rules;
+
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
@@ -25,7 +28,7 @@ const INTERNET: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
 
 #[derive(Default)]
 struct FakeDevice {
-    waiting: VecDeque<Vec<u8>>,
+    waiting: VecDeque<io::Result<Vec<u8>>>,
     written: Vec<Vec<u8>>,
     read_error: Option<io::ErrorKind>,
     write_error: Option<io::ErrorKind>,
@@ -38,17 +41,26 @@ struct Device(Arc<Mutex<FakeDevice>>);
 impl PacketDevice for Device {
     fn read_packet(&mut self) -> io::Result<Vec<u8>> {
         let mut device = self.0.lock().unwrap();
+        if device.shutdowns > 0 {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         if let Some(kind) = device.read_error {
             return Err(kind.into());
         }
         let packet = device.waiting.pop_front();
-        packet.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+        packet.unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()))
     }
 
     fn write_packet(&mut self, packet: &[u8]) -> io::Result<()> {
         let mut device = self.0.lock().unwrap();
         if let Some(kind) = device.write_error {
             return Err(kind.into());
+        }
+        if device.shutdowns > 0 {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if packet.first().is_none_or(|first| first >> 4 != 4) {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         device.written.push(packet.to_vec());
         Ok(())
@@ -203,8 +215,8 @@ fn packets_pass_in_both_directions() {
 
     let answer = packet(INTERNET, CLIENT, 1_400);
     let mut device = setup.device.0.lock().unwrap();
-    device.waiting.push_back(answer.clone());
-    device.waiting.push_back(packet(INTERNET, SERVER, 100));
+    device.waiting.push_back(Ok(answer.clone()));
+    device.waiting.push_back(Ok(packet(INTERNET, SERVER, 100)));
     drop(device);
     let delivered = setup.run_until(|_, delivered| !delivered.is_empty());
     assert_eq!(delivered, [answer]);
@@ -277,6 +289,30 @@ fn writing_to_a_device_that_is_gone_stops_the_service_cleanly() {
 }
 
 #[test]
+fn the_fake_device_follows_the_shared_rules() {
+    device_rules::check(&mut Device::default());
+}
+
+#[test]
+fn a_damaged_packet_from_the_device_is_counted_and_skipped() {
+    let mut setup = Setup::new("damaged");
+    setup.connect();
+    let answer = packet(INTERNET, CLIENT, 300);
+    let mut device = setup.device.0.lock().unwrap();
+    for _ in 0..2 {
+        let damaged = Err(io::ErrorKind::InvalidData.into());
+        device.waiting.push_back(damaged);
+    }
+    device.waiting.push_back(Ok(answer.clone()));
+    drop(device);
+    let delivered = setup.run_until(|_, delivered| !delivered.is_empty());
+    assert_eq!(delivered, [answer]);
+    let status = setup.service.status(setup.clock.now_us()).unwrap();
+    assert_eq!(status.traffic.device_read_errors, 2);
+    assert_eq!(status.traffic.to_clients_packets, 1);
+}
+
+#[test]
 fn a_read_error_ends_the_service() {
     let mut setup = Setup::new("read");
     setup.connect();
@@ -302,7 +338,7 @@ fn a_service_with_work_to_do_wakes_up_in_time() {
     setup.connect();
     // More than the paths can carry at once: the rest waits for the pacing.
     let reply = packet(INTERNET, CLIENT, 1_400);
-    setup.device.0.lock().unwrap().waiting = vec![reply; 256].into();
+    setup.device.0.lock().unwrap().waiting = (0..256).map(|_| Ok(reply.clone())).collect();
     let now = setup.clock.now_us();
     setup.service.turn(now).unwrap();
     let wait = setup.service.next_turn_us() - now;

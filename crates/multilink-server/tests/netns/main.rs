@@ -9,6 +9,8 @@
 #![cfg(target_os = "linux")]
 
 mod client;
+#[path = "../../../multilink-engine/tests/common/device_rules.rs"]
+mod device_rules;
 mod lab;
 
 use std::io::ErrorKind;
@@ -199,23 +201,9 @@ fn the_tunnel_device_follows_the_shared_rules() {
         assert!(Tun::create(&tunnel).is_err(), "the name is in use");
         assert_eq!(device.mtu(), 1_300);
         assert!(lab::run("ip link show tunnel0").contains("mtu 1300"));
-        // The system may announce itself on a new interface.
-        let empty = loop {
-            if let Err(error) = device.read_packet() {
-                break error.kind();
-            }
-        };
-        assert_eq!(empty, ErrorKind::WouldBlock);
-        assert!(device.write_packet(&[0; 40]).is_err(), "not an IP packet");
-        for _ in 0..2 {
-            device.shutdown().unwrap();
-        }
-        let after = [
-            device.read_packet().unwrap_err(),
-            device.write_packet(&[0x45; 40]).unwrap_err(),
-            device.wait_fd().unwrap_err(),
-        ];
-        assert!(after.iter().all(|e| e.kind() == ErrorKind::BrokenPipe));
+        device_rules::check(&mut device);
+        let after = device.wait_fd().unwrap_err();
+        assert_eq!(after.kind(), ErrorKind::BrokenPipe);
         assert!(!lab::run("ip link").contains("tunnel0"));
 
         let mut device = Tun::create(&tunnel).unwrap();
