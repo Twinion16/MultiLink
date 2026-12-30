@@ -4,10 +4,11 @@ mod fake;
 pub(crate) mod journal;
 #[cfg(any(test, all(windows, target_arch = "x86_64", feature = "wintun")))]
 pub mod network;
+mod paths;
 #[cfg(test)]
 mod recovery;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 use crate::{
     FakeDevice, PacketDevice, PrivateFolder,
     plan::{Change, Key, Plan, Value},
@@ -38,7 +39,7 @@ pub struct Origin {
 
 /// What a [`Session`] needs from the network settings of a computer. The
 /// simulated and the real Windows version implement it.
-pub trait System {
+pub trait System: Send {
     /// The current value, or `None` if the resource does not exist.
     fn read(&self, key: Key) -> io::Result<Option<Value>>;
 
@@ -210,17 +211,13 @@ impl<S: System> Session<S> {
     fn undo_group(&mut self, base: usize, captures: bool) -> Result<(), Failure> {
         let mut failed = BTreeSet::new();
         for i in (base..self.pending()).rev() {
-            let entry = self.entries[i].clone();
-            let key = entry.change.key;
+            let key = self.entries[i].change.key;
             if key.is_capture() != captures || failed.contains(&key) {
                 continue;
             }
-            if self.undo(i, &entry).is_err() {
+            if self.retire(i).is_err() {
                 failed.insert(key);
-                continue;
             }
-            self.system.retired(entry.owner);
-            self.entries.remove(i);
         }
         if !failed.is_empty() {
             Err(Failure::Rollback)
@@ -229,7 +226,15 @@ impl<S: System> Session<S> {
         }
     }
 
-    /// An error keeps the intent.
+    /// Undo one change and forget its intent. An error keeps it.
+    fn retire(&mut self, i: usize) -> Result<(), Failure> {
+        let entry = self.entries[i].clone();
+        self.undo(i, &entry)?;
+        self.system.retired(entry.owner);
+        self.entries.remove(i);
+        Ok(())
+    }
+
     fn undo(&mut self, i: usize, entry: &Entry) -> Result<(), Failure> {
         let key = entry.change.key;
         let read = |system: &S| system.read(key).map_err(|_| Failure::Rollback);

@@ -39,3 +39,6 @@ jobs:
       # administrator rights.
       - run: cargo build --locked -p multilink-windows --lib --features network-writer
       - run: cargo clippy --locked -p multilink-windows --lib --features network-writer -- -D warnings
+      # The installed service. Compiled only, like the code above.
+      - run: cargo build --locked -p multilinkd --features network-writer
+      - run: cargo clippy --locked -p multilinkd --lib --bins --features network-writer -- -D warnings

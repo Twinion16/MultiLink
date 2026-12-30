@@ -27,7 +27,7 @@ A milestone is complete only when its exit criteria are met and the evidence is 
 | **M1** | - | Discovery CLI and environment characterization | 6–10 d | G1 complete; G2 complete | Implementation verified; two-phone field characterization pending |
 | **M2** | — | Protocol core and deterministic simulation | 12–18 d | — | Implementation and simulation verified; M2 review open (fuzz-smoke/zeroization/property gaps) |
 | **M3** | v0.1 | Local Linux server integration | 8–12 d | — | Exit criteria met locally; in review |
-| **M4** | v0.2-alpha | Wintun, routes, DNS, Windows service | 10–16 d | G3 | Not started |
+| **M4** | v0.2-alpha | Wintun, routes, DNS, Windows service | 10–16 d | G3 | Code written and simulated; never run on Windows, needs G3 |
 | **M5** | v0.2 | VPS and two-phone field validation | 6–10 d | G4 | Not started |
 | **M6** | v0.9 | Desktop application | 8–14 d | — | In progress: UI merged; not connected to the engine |
 | **M7** | v1.0 | Hardening, installer, release | 8–12 d | **G5** | Not started |

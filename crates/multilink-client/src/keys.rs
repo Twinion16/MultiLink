@@ -5,11 +5,16 @@
 //! read a file could therefore decrypt it. That is why new files are readable
 //! only by their owner, administrators and Windows itself.
 
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use multilink_proto::key_text::KEY_BYTES;
 use zeroize::Zeroizing;
+
+/// Far more than an encrypted key needs.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 
 /// What a secret file contains. One kind cannot be read as the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +36,21 @@ impl Secret {
 /// Decrypt a secret file. Errors never contain the path: somebody could have
 /// written the key itself instead of a file name.
 pub fn read_secret(path: &Path, kind: Secret) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
-    platform::read(path, kind)
+    open_secret(&read_file(path)?, kind)
+}
+
+/// Decrypt the content of a secret file.
+pub fn open_secret(encrypted: &[u8], kind: Secret) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
+    platform::open(encrypted, kind)
+}
+
+/// Read a secret file without decrypting it. The error contains no path.
+pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>> {
+    let mut content = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAX_FILE_BYTES).read_to_end(&mut content))
+        .context("cannot read the key file")?;
+    Ok(content)
 }
 
 /// Encrypt a secret into a new file. An existing file is never replaced.
@@ -43,7 +62,7 @@ pub fn write_secret(path: &Path, kind: Secret, key: &[u8; KEY_BYTES]) -> Result<
 mod platform {
     use super::*;
 
-    pub(super) fn read(_: &Path, _: Secret) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
+    pub(super) fn open(_: &[u8], _: Secret) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
         anyhow::bail!("secret files of the client need Windows")
     }
 
@@ -55,13 +74,12 @@ mod platform {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod platform {
-    use std::fs::File;
-    use std::io::{self, Read, Write};
+    use std::io::{self, Write};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::FromRawHandle;
     use std::ptr::{null, null_mut};
 
-    use anyhow::{Context, bail};
+    use anyhow::bail;
     use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -77,15 +95,8 @@ mod platform {
 
     use super::*;
 
-    /// Far more than an encrypted key needs.
-    const MAX_FILE_BYTES: u64 = 64 * 1024;
-
-    pub(super) fn read(path: &Path, kind: Secret) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
-        let mut encrypted = Vec::new();
-        File::open(path)
-            .and_then(|file| file.take(MAX_FILE_BYTES).read_to_end(&mut encrypted))
-            .context("cannot read the key file")?;
-        let plain = decrypt(&encrypted, kind.context())
+    pub(super) fn open(encrypted: &[u8], kind: Secret) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
+        let plain = decrypt(encrypted, kind.context())
             .context("the key file is damaged, of another kind, or from another computer")?;
         match <[u8; KEY_BYTES]>::try_from(plain.as_slice()) {
             Ok(key) if key != [0; KEY_BYTES] => Ok(Zeroizing::new(key)),

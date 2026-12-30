@@ -674,6 +674,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "multilink-control",
  "multilink-core",
  "serde_json",
 ]
@@ -692,6 +693,15 @@ dependencies = [
  "toml",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "multilink-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -760,6 +770,26 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "multilinkd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "getrandom 0.4.4",
+ "multilink-client",
+ "multilink-control",
+ "multilink-core",
+ "multilink-engine",
+ "multilink-proto",
+ "multilink-windows",
+ "serde",
+ "serde_json",
+ "toml",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

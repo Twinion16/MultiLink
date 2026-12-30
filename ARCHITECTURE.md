@@ -128,7 +128,7 @@ MultiLink/
    └─ field/                  # recorded field test plans/results
 ```
 
-**Update (2026-12-30):** `multilink-server`, `multilink-windows` (Wintun adapter, never run) and `multilink-client` (Windows client loop, tested with a fake device) exist now. The client cannot connect a real computer yet: the service is missing, and the code that changes routes, DNS settings and filters has only been compiled (feature `network-writer`, off by default). The journal and a read-only view of the Windows settings exist.
+**Update (2026-12-30):** `multilink-server`, `multilink-windows` (Wintun adapter, never run) and `multilink-client` (Windows client loop, tested with a fake device) exist now. `multilinkd` (service) and `multilink-control` (its messages and named pipe) exist too, and `multilink status`, `connect` and `disconnect` control the service. No real computer can connect yet: the code that changes routes, DNS settings and filters, and the entry for the Windows service manager, have only been compiled (feature `network-writer`, off by default), and nothing installs the service. `multilinkd simulate` runs the service without changing Windows. The journal and a read-only view of the Windows settings exist.
 
 **Implementation status (2026-12-29):** the actual workspace has `multilink-core` (M1 Windows discovery/probes/config/doctor), `multilink-cli`, `multilink-proto` (M2: codec, `snow` `IKpsk2` handshake wrapper, replay, transport, reorder, scheduler), `multilink-sim` (M2 deterministic virtual-clock simulator) and **`multilink-engine`** (M3 first slice: portable client/server session state machines — handshake orchestration, session/path management, `PATH_HELLO`/`PATH_ACK`, PING/PONG feedback, scheduler/reorder integration, reconnect, limits/rate-limiting, redundant same-seq copies — plus nonblocking `std::net::UdpSocket` wrappers tested over real loopback UDP). `multilink-discovery`, `multilink-client`, `multilink-server` (Linux TUN/NAT), `multilinkd`, the desktop app, Wintun integration and interface-bound/platform socket code remain planned (M3+/M4); see [PROJECT_STATE.md](PROJECT_STATE.md), [TECH_STACK.md](TECH_STACK.md) and ADR-0041/0042.
 
@@ -143,7 +143,7 @@ MultiLink/
 
 ### Milestone 4+ (product)
 - **`multilinkd`**: Windows service running as `LocalSystem`. Owns Wintun, routes, DNS and the tunnel. Survives user logoff.
-- **`multilink` CLI / desktop UI**: unprivileged. Talks to the service over a named pipe with an ACL restricted to Administrators and Network Configuration Operators.
+- **`multilink` CLI / desktop UI**: unprivileged. Talks to the service over a named pipe that only administrators and the user who installed MultiLink can open (ADR-0055).
 - **Per-tunnel service (optional later)**: WireGuard uses one service per tunnel for fault isolation. For v1, one service with one active tunnel is simpler; the service must still isolate failures and clean up on crash.
 
 Rationale: Wintun adapter creation and route/DNS changes require administrator/LocalSystem. A UI running as the user must not hold those privileges. The split also lets the tunnel survive UI crashes.

@@ -299,10 +299,12 @@ Likelihood and impact are qualitative. "Residual" is what remains after the plan
 
 ### 9.5 Local IPC
 
-- Named pipe ACL restricted to Administrators and Network Configuration Operators.
+- Only administrators and the user who installed MultiLink (matched by SID) can open the named pipe, and not over the network (ADR-0055).
+- A program that runs as this user can connect and disconnect. It cannot change keys, the server, DNS or security settings.
 - Length-prefixed JSON messages with a maximum size.
-- Command allowlist: connect, disconnect, status, logs, diagnostics, key generation (public output only).
+- Command allowlist: status, plan, connect, disconnect.
 - No arbitrary config paths, no shell commands, no secret retrieval.
+- The client checks who owns the pipe, so another program cannot pose as the service.
 - Rate-limit and audit control commands.
 
 ---

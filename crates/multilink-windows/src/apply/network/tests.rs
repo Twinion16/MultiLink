@@ -1,4 +1,6 @@
 //! The rules for a system without owner labels, against a simulated Windows.
+mod paths;
+
 use super::*;
 use crate::{
     apply::{Session, tests::fixture},
@@ -11,27 +13,27 @@ const ADAPTER: u128 = 1 << 100;
 
 /// Keeps values and when they were made, and nothing about who made them.
 #[derive(Clone)]
-struct Simulated {
-    state: BTreeMap<Key, (Value, u64)>,
+pub(crate) struct Simulated {
+    pub state: BTreeMap<Key, (Value, u64)>,
     boot: u32,
-    uptime: u64,
-    actions: usize,
+    pub uptime: u64,
+    pub actions: usize,
     /// The action with this number has an effect, but reports an error.
-    fails_at: Option<usize>,
+    pub fails_at: Option<usize>,
     /// Then it has no effect either.
-    without_effect: bool,
+    pub without_effect: bool,
     /// Adapters that are gone.
-    gone: BTreeSet<Interface>,
+    pub gone: BTreeSet<Interface>,
     /// Windows can keep the identity of an adapter that is gone.
-    remembers_gone: bool,
+    pub remembers_gone: bool,
     /// Windows does not say whether an adapter is there.
-    unclear: bool,
+    pub unclear: bool,
     /// This adapter disappears just before the action with this number.
-    disappears_at: Option<(Interface, usize)>,
+    pub disappears_at: Option<(Interface, usize)>,
 }
 
 impl Simulated {
-    fn new(initial: &Snapshot) -> Self {
+    pub fn new(initial: &Snapshot) -> Self {
         Self {
             state: initial.iter().map(|(k, v)| (*k, (v.clone(), 5))).collect(),
             boot: 1,
@@ -46,26 +48,26 @@ impl Simulated {
         }
     }
 
-    fn values(&self) -> Snapshot {
+    pub fn values(&self) -> Snapshot {
         self.state
             .iter()
             .map(|(k, (v, _))| (*k, v.clone()))
             .collect()
     }
 
-    fn user_adds(&mut self, key: Key, value: Value) {
+    pub fn user_adds(&mut self, key: Key, value: Value) {
         self.state.insert(key, (value, self.uptime));
     }
 
     /// The adapter and the filters end with the process.
-    fn process_ends(mut self) -> Self {
+    pub fn process_ends(mut self) -> Self {
         self.adapter_disappears(101);
         self.state.retain(|key, _| key.interface() != 101);
         self
     }
 
     /// Its settings go with it. Filters belong to the process and stay.
-    fn adapter_disappears(&mut self, gone: Interface) {
+    pub fn adapter_disappears(&mut self, gone: Interface) {
         self.gone.insert(gone);
         self.state
             .retain(|key, _| key.interface() != gone || matches!(key, Key::BlockIpv6(_)));
@@ -163,20 +165,20 @@ impl Os for Simulated {
     }
 }
 
-fn open(os: Simulated, dir: &Temp) -> Result<Session<Network<Simulated>>, Failure> {
+pub(crate) fn open(os: Simulated, dir: &Temp) -> Result<Session<Network<Simulated>>, Failure> {
     Session::open(Network::new(os, ADAPTER), &dir.0)
 }
 
-fn os(session: &Session<Network<Simulated>>) -> &Simulated {
+pub(crate) fn os(session: &Session<Network<Simulated>>) -> &Simulated {
     session.system().os()
 }
 
-fn os_mut(session: &mut Session<Network<Simulated>>) -> &mut Simulated {
+pub(crate) fn os_mut(session: &mut Session<Network<Simulated>>) -> &mut Simulated {
     &mut session.system.os
 }
 
 /// What remains of a snapshot when the adapter is gone.
-fn without_adapter(mut all: Snapshot) -> Snapshot {
+pub(crate) fn without_adapter(mut all: Snapshot) -> Snapshot {
     all.retain(|key, _| key.interface() != 101);
     all
 }

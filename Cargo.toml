@@ -4,11 +4,13 @@ members = [
   "crates/multilink-core",
   "crates/multilink-cli",
   "crates/multilink-client",
+  "crates/multilink-control",
   "crates/multilink-engine",
   "crates/multilink-proto",
   "crates/multilink-server",
   "crates/multilink-sim",
   "crates/multilink-windows",
+  "crates/multilinkd",
 ]
 
 [workspace.package]
@@ -51,5 +53,6 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
 ] }
+multilink-control = { path = "crates/multilink-control", version = "0.1.0" }
 multilink-core = { path = "crates/multilink-core", version = "0.1.0" }
 multilink-proto = { path = "crates/multilink-proto", version = "0.1.0" }

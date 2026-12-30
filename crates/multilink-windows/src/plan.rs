@@ -225,6 +225,15 @@ impl Plan {
         Ok(())
     }
 
+    /// The route of one network that has none yet.
+    pub(crate) fn server_route(server: Ipv4Addr, path: Path) -> Self {
+        Self(vec![Change {
+            key: Key::Route(path.interface, server, 32, path.gateway),
+            before: None,
+            after: Some(Value::Metric(1)),
+        }])
+    }
+
     /// Run while forwarding is paused. Supply the active owned plan so a
     /// user's pre-existing /32 cannot be retired. Resume after verification.
     pub fn replace_server(
