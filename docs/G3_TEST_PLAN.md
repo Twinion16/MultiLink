@@ -60,18 +60,23 @@ All commands are for PowerShell as administrator.
 Changes: three virtual switches and one virtual machine. Private switches have
 no connection to the host or to a real network. Hyper-V must be on already.
 Turning it on changes the host and needs its own approval.
-Undo: `Remove-VM -Name MultiLink-G3`, then `Remove-VMSwitch` for the three.
+Use a dedicated Hyper-V host with local D: storage. Reserve a new empty
+`D:\G3` directory writable only by administrators and SYSTEM. Copy the reviewed
+`crates/multilink-g3/HostLab.ps1` there. Verify its hash. Keep other administrators
+and lab jobs out during setup and removal. Before creating anything the helper
+checks for MultiLink-G3, G3-A, G3-B, G3-C, the VHDX and the inventory. Any collision
+or failed query stops setup. It records the host UUID, VM ID, switch IDs and
+VHDX DiskIdentifier as objects are created in `D:\G3\inventory.json`. Keep an
+independent copy. If interrupted, stop and reconcile only the recorded IDs with
+the owner. Never retry by adopting a name or deleting an unrecorded object.
 
 ```powershell
-'G3-A','G3-B','G3-C' | ForEach-Object { New-VMSwitch -Name $_ -SwitchType Private }
-New-VM -Name MultiLink-G3 -Generation 2 -MemoryStartupBytes 4GB -NewVHDPath D:\G3\disk.vhdx -NewVHDSizeBytes 64GB -SwitchName G3-A
-Set-VMKeyProtector -VMName MultiLink-G3 -NewLocalKeyProtector
-Enable-VMTPM -VMName MultiLink-G3
-Add-VMNetworkAdapter -VMName MultiLink-G3 -SwitchName G3-B
-Add-VMNetworkAdapter -VMName MultiLink-G3 -SwitchName G3-C
-Set-VM -Name MultiLink-G3 -AutomaticCheckpointsEnabled $false
-Enable-VMIntegrationService -VMName MultiLink-G3 -Name 'Guest Service Interface'
+& D:\G3\HostLab.ps1 Create
 ```
+
+Use the VM selected by its recorded ID in Hyper-V Manager for installation.
+After boot, use `& D:\G3\HostLab.ps1 Inspect` to record each assigned MAC by switch.
+Reserve those MACs for this guest throughout the test. Stop on any mismatch.
 
 Install Windows 11 x64 from an image that the owner already trusts, without a
 network and without a Microsoft account. Use a basic session, because an
@@ -89,7 +94,7 @@ Get-FileHash target\release\multilink-g3.exe
 ```
 
 Copy `multilink-g3.exe`, and `wintun.dll` and `LICENSE.txt` from the approved
-Wintun 0.14.1 archive, to `C:\G3` in the virtual machine with `Copy-VMFile`.
+Wintun 0.14.1 archive, to `C:\G3` in the virtual machine with `Copy-VMFile -VM $vm` after resolving `$vm` by the recorded ID as in `HostLab.ps1`.
 Then, in the virtual machine:
 
 ```powershell
@@ -170,16 +175,14 @@ and are no leak.
 
    Both owners confirm the same content in the pull request or the chat first.
 3. On the host, turn the machine off and create the checkpoint:
-   `Stop-VM -Name MultiLink-G3; Checkpoint-VM -Name MultiLink-G3 -SnapshotName clean`
+   `& D:\G3\HostLab.ps1 Clean`
 4. Run the step `baseline`. Then turn the machine off again and create the
-   checkpoint `baseline` in the same way.
+   checkpoint `baseline` with `& D:\G3\HostLab.ps1 Baseline`.
 
 To go back to a checkpoint, on the host:
 
 ```powershell
-Stop-VM -Name MultiLink-G3 -TurnOff
-Restore-VMCheckpoint -VMName MultiLink-G3 -Name baseline -Confirm:$false
-Start-VM -Name MultiLink-G3
+& D:\G3\HostLab.ps1 Restore
 ```
 
 For `recover`, the approval must list the interrupted step in `state.json`.
@@ -401,7 +404,7 @@ The same after a loss of power?
 - **Changes:** The same as `connect`, then you turn the virtual machine off.
 - **Steps:**
   1. The harness connects and waits.
-  2. You, on the host: Stop-VM -Name MultiLink-G3 -TurnOff, then Start-VM -Name MultiLink-G3.
+  2. You, on the host: & D:\G3\HostLab.ps1 PowerCut.
   3. First do the checks for a disconnected computer, see below. Then run `recover`.
 - **Expected:** The same as for `reboot`.
 - **Undo:** `recover` undoes everything and compares all settings with the baseline. If that fails, go back to the checkpoint.
@@ -496,8 +499,20 @@ Write down for every step: date, build of Windows, SHA-256 of the harness,
 checkpoint, result, and notes. Put only these results in PROGRESS.md. Do not
 commit captures, `state.json`, `filters.xml` or the approval file.
 
-At the end, delete the virtual machine, its disk and the switches. Nothing else
-of the host was changed.
+At the end, compare the inventory with the independent copy on the host.
+Shut down the recorded VM. In Hyper-V Manager verify its ID, delete only its
+test checkpoints and wait for disk merges to finish. Stop if any other disks,
+checkpoints or switch users appear. Remove-VM leaves the disk behind. The host
+helper verifies the recorded identities and detached disk before deleting the
+exact VHDX. Disk deletion is irreversible. Keep the inventory for verification.
+
+```powershell
+& D:\G3\HostLab.ps1 Remove
+```
+
+Confirm the recorded VM and switch IDs are absent and the recorded disk path
+is gone. On partial failure, retain the inventory and inspect remaining IDs
+before any further action.
 
 ## Not covered by the harness
 

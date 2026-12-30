@@ -253,7 +253,7 @@ pub const STEPS: &[Step] = &[
         changes: "The same as `connect`, then you turn the virtual machine off.",
         actions: &[
             "The harness connects and waits.",
-            "You, on the host: Stop-VM -Name MultiLink-G3 -TurnOff, then Start-VM -Name MultiLink-G3.",
+            "You, on the host: & D:\\G3\\HostLab.ps1 PowerCut.",
             "First do the checks for a disconnected computer, see below. Then run `recover`.",
         ],
         expected: &["The same as for `reboot`."],
@@ -391,4 +391,42 @@ fn only_guarded_nic_commands_appear_in_guest_instructions() {
         );
     }
     assert!(plan.contains(r"& C:\G3\GuestNic.ps1 Setup"));
+}
+
+#[test]
+fn host_setup_and_teardown_are_bound_to_the_lab_inventory() {
+    let plan = include_str!("../../../docs/G3_TEST_PLAN.md");
+    for raw in [
+        "Remove-VM -Name",
+        "Stop-VM -Name",
+        "Start-VM -Name",
+        "-VMName MultiLink-G3",
+        "New-VMSwitch -Name",
+    ] {
+        assert!(!plan.contains(raw), "{raw}");
+        assert!(!describe_all().contains(raw));
+    }
+    for action in ["Create", "PowerCut", "Remove"] {
+        assert!(plan.contains(&format!(r"& D:\G3\HostLab.ps1 {action}")));
+    }
+    assert!(plan.contains("Remove-VM leaves the disk"));
+    let script = include_str!("../HostLab.ps1");
+    let first = script.find("New-VMSwitch").unwrap();
+    for preflight in [
+        "Get-VM ",
+        "Get-VMSwitch ",
+        "Test-Path -LiteralPath $disk",
+        "CreateNew",
+    ] {
+        assert!(script[..first].contains(preflight), "{preflight}");
+    }
+    for guard in [
+        "DiskIdentifier",
+        "Get-VM -Id",
+        "Remove-VM -VM $vm",
+        "Remove-VMSwitch -VMSwitch",
+        "Remove-Item -LiteralPath $disk",
+    ] {
+        assert!(script.contains(guard), "{guard}");
+    }
 }
