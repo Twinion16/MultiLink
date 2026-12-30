@@ -321,6 +321,101 @@ fn copied_hello_cannot_redirect_an_established_path() {
     assert_eq!(ack.outbound[0].datagram.len(), 80);
 }
 
+/// Drive the authenticated controls directly so the test can vary the token,
+/// MTU and path ID independently of the normal client's checks.
+#[test]
+fn refused_controls_fill_sequence_gaps_without_registering_the_sender() {
+    use multilink_proto::handshake::start_handshake;
+    use multilink_proto::{
+        Body, DEFAULT_INNER_MTU, InitPayload, InnerPacket, PROTOCOL_VERSION_U16, PathHello,
+        PathResponse, TransportSession, decode_outer_frame, encode_outer_frame,
+    };
+    let (client, mut settings) = configs(vec![path(0, 10, 20)]);
+    settings.max_paths = 1;
+    settings.accepted_mtu = DEFAULT_INNER_MTU;
+    let mut server = ServerEngine::new(settings).unwrap();
+    let init = InitPayload {
+        timestamp_us: T0,
+        client_nonce: [3; 16],
+        proto_version: PROTOCOL_VERSION_U16,
+        capabilities: client.capabilities,
+        client_label: client.client_label,
+    };
+    let (login, pending) = start_handshake(&client.initiator, &init).unwrap();
+    let reply = server
+        .handle_datagram(addr(1), &encode_outer_frame(&login.frame).unwrap(), T0)
+        .unwrap()
+        .outbound
+        .remove(0);
+    let session = pending
+        .finish(&decode_outer_frame(&reply.datagram).unwrap(), T0)
+        .unwrap();
+    let mut wire = TransportSession::from_established(session);
+    let introduce = |id, mtu| {
+        Body::PathHello(PathHello {
+            path_id: id,
+            if_index: 1,
+            local_ip: [0; 16],
+            mtu,
+            label: String::new(),
+        })
+    };
+    let excessive = wire
+        .send(&InnerPacket::new(
+            0,
+            T0,
+            introduce(0, DEFAULT_INNER_MTU + 1),
+        ))
+        .unwrap();
+    let rejected = server.handle_datagram(addr(1), &excessive, T0).unwrap();
+    assert_eq!(rejected.outbound.len(), 1);
+    assert_eq!(rejected.outbound[0].datagram.len(), 80);
+    assert!(server.metrics(T0).sessions[0].paths.is_empty());
+    let first = wire
+        .send(&InnerPacket::new(0, T0, introduce(0, DEFAULT_INNER_MTU)))
+        .unwrap();
+    let challenge = server
+        .handle_datagram(addr(1), &first, T0)
+        .unwrap()
+        .outbound
+        .remove(0);
+    let Body::PathChallenge(proof) = wire.receive(&challenge.datagram).unwrap().packet.body else {
+        panic!("proof required")
+    };
+    let mut wrong = proof.token;
+    wrong[0] ^= 1;
+    for (path_id, token) in [(0, wrong), (1, proof.token)] {
+        let body = Body::PathResponse(PathResponse { token });
+        let packet = wire.send(&InnerPacket::new(path_id, T0, body)).unwrap();
+        let refused = server.handle_datagram(addr(1), &packet, T0).unwrap();
+        assert!(refused.outbound.is_empty() && refused.events.is_empty());
+        assert!(server.metrics(T0).sessions[0].paths.is_empty());
+    }
+    let reply = wire
+        .send(&InnerPacket::new(
+            0,
+            T0,
+            Body::PathResponse(PathResponse { token: proof.token }),
+        ))
+        .unwrap();
+    let accepted = server.handle_datagram(addr(1), &reply, T0).unwrap();
+    assert_eq!(accepted.outbound[0].datagram.len(), 80);
+    for value in [1, 2] {
+        let packet = wire
+            .send(&InnerPacket::new(0, T0, Body::Data(vec![value; 100])))
+            .unwrap();
+        let delivered = server.handle_datagram(addr(1), &packet, T0).unwrap();
+        assert_eq!(delivered.delivered[0].payload, vec![value; 100]);
+        let full = wire
+            .send(&InnerPacket::new(1, T0, introduce(1, DEFAULT_INNER_MTU)))
+            .unwrap();
+        let denied = server.handle_datagram(addr(2), &full, T0).unwrap();
+        assert_eq!(denied.outbound.len(), 1);
+        assert_eq!(denied.outbound[0].datagram.len(), 80);
+        assert_eq!(server.metrics(T0).sessions[0].paths.len(), 1);
+    }
+}
+
 #[test]
 fn new_login_replaces_the_old_session_after_its_first_validated_path() {
     let (client, server) = configs(vec![path(0, 10, 20)]);

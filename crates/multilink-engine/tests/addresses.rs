@@ -166,10 +166,39 @@ fn the_route_follows_the_client_and_ends_with_its_session() {
     let (first, _, server) = two_clients();
     let mut server = ServerEngine::new(server).unwrap();
     let reply = || packet(INTERNET, FIRST);
-    Peer::connect(&first, 1, &mut server, T0);
-
+    let old = Peer::connect(&first, 1, &mut server, T0);
     let later = T0 + SECOND;
-    let mut new = Peer::connect(&first, 2, &mut server, later);
+    let mut new = Peer {
+        engine: ClientEngine::new(first).unwrap(),
+        source: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 2)),
+    };
+    let init = new.engine.start(later).unwrap().outbound.remove(0);
+    let response = server
+        .handle_datagram(new.source, &init.datagram, later)
+        .unwrap()
+        .outbound
+        .remove(0);
+    let hello = new
+        .engine
+        .handle_datagram(0, &response.datagram, later)
+        .unwrap()
+        .outbound
+        .remove(0);
+    let challenge = server
+        .handle_datagram(new.source, &hello.datagram, later)
+        .unwrap()
+        .outbound
+        .remove(0);
+    let before = server.route_packet(reply(), later).unwrap().outbound;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].destination, old.source);
+    let proof = new
+        .engine
+        .handle_datagram(0, &challenge.datagram, later)
+        .unwrap()
+        .outbound
+        .remove(0);
+    new.exchange(&mut server, proof.datagram, later);
     let sent = server.route_packet(reply(), later).unwrap().outbound;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].destination, new.source);
