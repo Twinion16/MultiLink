@@ -868,9 +868,9 @@ a valid Authenticode signature.
 
 ## ADR-0045 — Validate a new path address before using it
 
-**Status:** Proposed, not implemented (2026-12-30). Needs a decision before any public server.
+**Status:** Accepted, not implemented (2026-12-30). Accepted by both owners. It must be implemented before any public server. Twinion16's side does this after the investigation of the 6.5 s failover pause.
 **Context:** The server sends a path's traffic to the source address of its newest `PATH_HELLO`. Someone on the network path can capture a fresh `PATH_HELLO` and deliver it first from their own address. They cannot read the traffic, but the path stops working for the client until it sends another `PATH_HELLO`. Comparing the source address with the address in the packet does not help, because NAT changes it.
-**Proposal:**
+**Decision:**
 - Add two control messages, `PATH_CHALLENGE` and `PATH_RESPONSE`, each carrying 8 random bytes.
 - When a `PATH_HELLO` arrives from a new address, the server sends a challenge there and keeps using the old address until the response arrives from the new one.
 - Limit what is sent to an unvalidated address to three times what was received from it.
@@ -1014,13 +1014,13 @@ a valid Authenticode signature.
 
 ## ADR-0052 — Windows client: networks, DNS server and secrets
 
-**Status:** The DNS decision is Accepted (2026-12-30) by both owners. The rest is Proposed (2026-12-30).
+**Status:** Accepted (2026-12-30) by both owners.
 **Context:** The Windows client has to keep one session over several networks that come and go, such as USB phones. The server has no DNS proxy, so something else must say which DNS server is used.
-**Decision (DNS, accepted):**
+**Decision (DNS):**
 - The client configuration names one DNS server by its IPv4 address. It is reached through the tunnel.
 - The address is checked when the configuration is loaded. It is refused if it is missing, not usable, the client's own address, or the outer address of the server, which is reached outside of the tunnel.
 - The client never falls back to another DNS server while it is connected. If the DNS server does not answer, names do not resolve.
-**Decision (proposed):**
+**Decision (client):**
 - `multilink-client` is a library with one loop, like the server. It gets a tunnel device that is ready and never creates an adapter. It changes no Windows setting.
 - The configuration names each network by adapter name or LUID. Every socket is bound to the address and, with `IP_UNICAST_IF`, to the adapter. Two phones can use the same address range, and the adapter index tells them apart.
 - The client reads the list of adapters every 2 s, and earlier after a socket error. A changed address or a failed socket gets a new socket in the same session. Without any network the session ends, and the client logs in again when one returns.
@@ -1039,7 +1039,7 @@ a valid Authenticode signature.
 
 ## ADR-0053 — Journal: proof of what belongs to MultiLink
 
-**Status:** Proposed (2026-12-30)
+**Status:** Accepted (2026-12-30) by both owners. Accepting it does not approve G3.
 **Context:** After a crash the client must remove its own adapter and routes and nothing else. Windows does not say who created a route, an adapter or a driver package. A matching name, GUID or value proves nothing (finding W1).
 **Decision:**
 - Every change starts with an intent in the journal. It is stored before the change is made.
@@ -1062,7 +1062,7 @@ a valid Authenticode signature.
 
 ## ADR-0054 — What the client may change in Windows
 
-**Status:** Proposed (2026-12-30). The filters and the missing kill switch are accepted (ADR-0009, ADR-0027).
+**Status:** Accepted (2026-12-30) by both owners. Accepting it does not approve G3. See also ADR-0009 (filters) and ADR-0027 (no kill switch).
 **Context:** The code that changes Windows settings runs with administrator rights and cannot be tested on the owners' computers before G3.
 **Decision:**
 - All changes go through one short list of actions. Everything else is refused before Windows is called:
@@ -1093,12 +1093,12 @@ a valid Authenticode signature.
 
 ## ADR-0055 — Background service and who may control it
 
-**Status:** Who may control it is Accepted (2026-12-30) by both owners. The rest is Proposed (2026-12-30).
+**Status:** Accepted (2026-12-30) by both owners. Accepting it does not approve installing the service.
 **Context:** Only a process with administrator rights can create the adapter and change routes, but the user should not need these rights every day. The earlier documents allowed Administrators and Network Configuration Operators.
-**Decision (accepted):**
+**Decision (access):**
 - Administrators and the Windows user who installed MultiLink may control the service. The user is matched by SID, not by name.
 - This user may only connect, disconnect and see the status. Keys, the server, DNS and security settings need an administrator.
-**Decision (proposed):**
+**Decision (service):**
 - `multilinkd` holds the only connection. `multilink` and later the desktop app send it commands over a named pipe (ADR-0025). There are four: status, plan, connect and disconnect. No command takes a path, an address or a setting, so not even an administrator can change settings over the pipe.
 - **Settings** are files in `%ProgramData%\MultiLink`, which only SYSTEM and administrators own and can open. `service.toml` names the adapter GUID and the SID of the allowed user. `client.toml` is the client configuration, with its key files next to it. The service refuses a folder with other rules, links, and names with a path.
 - If the allowed user is missing, unknown or not the SID of one user account, only administrators can control the service.
@@ -1123,7 +1123,7 @@ a valid Authenticode signature.
 
 ## ADR-0056 — Test program and safety gate for G3
 
-**Status:** Proposed (2026-12-30). This is not an approval of G3.
+**Status:** Accepted (2026-12-30) by both owners. This is not an approval of G3.
 **Context:** The code for the adapter, routes, DNS and filters has never run. The first run must happen in a disposable virtual machine and must not be possible anywhere else by mistake.
 **Decision:**
 - `multilink-g3` carries out the steps of `docs/G3_TEST_PLAN.md`. A test compares the program with the plan, so they cannot differ.
@@ -1170,7 +1170,7 @@ a valid Authenticode signature.
 | 2026-12-29 | Resolve v1 overhead/failover/reorder/redundant/scope decisions | Accepted | ADR-0042; protocol & requirement wording clarified; caveats retained |
 | 2026-12-29 | Independent Noise cipher-suite vector test | Accepted | ADR-0043; cacophony IKpsk2 BLAKE2s vector passes; full MultiLink interop still pending |
 | 2026-12-29 | Path speed estimate separate from delivery rate | Proposed | ADR-0044; amends ADR-0034; simulated evidence only |
-| 2026-12-30 | Validate a new path address before using it | Proposed | ADR-0045; protocol change, not implemented |
+| 2026-12-30 | Validate a new path address before using it | Accepted, not implemented | ADR-0045; decided by both owners; protocol change |
 | 2026-12-30 | One session per client key | Proposed | ADR-0046; replayed or repeated logins cannot use up sessions |
 | 2026-12-30 | Fixed inner addresses and one MTU for all paths | Accepted | ADR-0047; decided by both owners; no wire change; client and server configuration must agree |
 | 2026-12-30 | Maximum hold time and a larger replay window | Proposed | ADR-0048; amends ADR-0035; simulated evidence only |
@@ -1179,17 +1179,17 @@ a valid Authenticode signature.
 | 2026-12-30 | Linux server without an asynchronous runtime | Accepted | ADR-0051; `nix` and `toml`; device rules decided, with two Linux exceptions; decided by both owners |
 | 2026-12-30 | Wintun trust policy: missing revocation data gives a warning, a revoked certificate blocks | Accepted | ADR-0002 amendment; decided by both owners |
 | 2026-12-30 | The client configuration names the only DNS server, reached through the tunnel; no fallback | Accepted | ADR-0052; decided by both owners |
-| 2026-12-30 | Windows client: one loop, sockets bound to adapters, DPAPI key files | Proposed | ADR-0052; tested with a fake device and loopback only |
+| 2026-12-30 | Windows client: one loop, sockets bound to adapters, DPAPI key files | Accepted | ADR-0052; tested with a fake device and loopback only; decided by both owners |
 | 2026-12-30 | Keep the `/32` host routes to the server | Accepted | ADR-0010 amendment; decided by both owners |
-| 2026-12-30 | Journal: an intent before every change, and only proven leftovers are ours | Proposed | ADR-0053; simulated, and read-only on Windows |
+| 2026-12-30 | Journal: an intent before every change, and only proven leftovers are ours | Accepted | ADR-0053; simulated, and read-only on Windows; decided by both owners |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-12-30 | IPv4 only, with temporary filters against IPv6 and DNS leaks | Accepted | ADR-0009 amendment; decided by both owners |
 | 2026-12-30 | No kill switch in v1; traffic is unprotected after a crash | Accepted | ADR-0027 amendment; decided by both owners |
-| 2026-12-30 | Short list of what the client may change in Windows | Proposed | ADR-0054; simulated, the Windows calls are compiled only |
+| 2026-12-30 | Short list of what the client may change in Windows | Accepted | ADR-0054; simulated, the Windows calls are compiled only; decided by both owners |
 | 2026-12-30 | Administrators and the installing user, matched by SID, may control the service. The user may only connect, disconnect and see the status | Accepted | ADR-0055, amends ADR-0025; decided by both owners |
-| 2026-12-30 | Service with four commands, protected settings files and a separate simulation | Proposed | ADR-0055; simulated, the part for the Windows service manager is compiled only |
-| 2026-12-30 | G3 test program that refuses to run without a virtual machine and an approval of both owners | Proposed | ADR-0056; simulated, never run for real |
+| 2026-12-30 | Service with four commands, protected settings files and a separate simulation | Accepted | ADR-0055; simulated, the part for the Windows service manager is compiled only; decided by both owners |
+| 2026-12-30 | G3 test program that refuses to run without a virtual machine and an approval of both owners | Accepted | ADR-0056; simulated, never run for real; decided by both owners |
 | 2026-11-24 | Windows 11 only v1 | Proposed | Revisit after v1 |
 
 ---

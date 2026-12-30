@@ -47,8 +47,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #22 | M4 repeated check before loading Wintun | Merged |
 | #24 | M4 journal and reading Windows settings | Merged |
 | #25 | M4 changing Windows settings | Merged. The fixes for W3 and W4 still need a check |
-| #27 | M4 background service and its commands | Draft |
-| #28 | M4 G3 test program and test plan, on top of #27 | Draft |
+| #27 | M4 background service and its commands | Merged |
+| #28 | M4 G3 test program and test plan | Merged |
+| #29 | M4 fix: a late plan could undo a live connection | Draft |
 
 ## Backend bugs
 
@@ -58,7 +59,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | B2 | High | Client keeps sending on a path the server refused | BE-2 (PR #7) | Merged (simulated) |
 | B3 | High | PATH_CLOSE does not close the path | BE-3 (PR #8) | Merged (simulated) |
 | B4 | High | A late PATH_HELLO moves a path back to an old address | BE-3 (PR #8) | Merged (simulated) |
-| B4b | High | A relayed PATH_HELLO can redirect a path | Needs a decision on ADR-0045 before any public server | Open |
+| B4b | High | A relayed PATH_HELLO can redirect a path | ADR-0045 is accepted, not implemented. Needed before any public server | Open |
 | B5 | High | No return routing or source-address check | BE-5 (PR #11) | Merged (local test) |
 | B6 | Medium | Per-path MTU is stored but not used | BE-5 (PR #11) | Merged (simulated) |
 | B7 | High | Session limits can be defeated | BE-4 (PR #9) | Merged (simulated) |
@@ -116,15 +117,18 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ## Next
 
-1. Decide ADR-0044, ADR-0045, ADR-0046 and ADR-0048. ADR-0045 must be decided before any public server.
+1. Decide ADR-0044, ADR-0046 and ADR-0048. ADR-0045 is accepted and must be implemented before any public server. Twinion16's side does this after the investigation of the 6.5 s failover pause.
 2. Connect the desktop app to the engine.
-3. M4: decide the proposed parts of ADR-0052, ADR-0053, ADR-0054 and ADR-0055. Before G3, close W1, W2, W3 and W4 and let someone other than the author check those changes, the service, and the G3 test program with its plan. Then the owners decide about G3.
+3. M4: before G3, close W1, W2, W3 and W4 and let someone other than the author check those changes, the service, and the G3 test program with its plan. Then the owners decide about G3.
 4. Two-phone test, when the phones are available.
 
 ## Log
 
 ### 2026-12-30
 
+- Both owners accepted ADR-0045 (not implemented yet), ADR-0052, ADR-0053, ADR-0054, ADR-0055 and ADR-0056. This does not approve G3 or installing the service.
+- M4: a review of PR #27 found that two overlapping plan requests could undo the network changes of a connection that had just started. PR #29 fixes it (simulated): the check and the recovery are one step, and nobody can open the journal a second time while a connection uses it.
+- M4: PR #27 and PR #28 are merged. G3 is still not approved.
 - M4: the test program and the written plan for G3 exist (PR #28, simulated). `docs/G3_TEST_PLAN.md` has 15 steps with their changes, expected results, undo and stop rules. They cover W1 to W4, crashes at every change, restarts, a loss of power, and a network that is switched off but not unplugged. The program refuses to run outside of the approved virtual machine (ADR-0056). G3 is not approved, and no step has been run.
 - The simulation found a mistake in the test program before any real run: it opened the locked journal folder twice, so no connection would have worked.
 - M4: the background service is written (PR #27, simulated). `multilink status`, `connect` and `disconnect` control it over a named pipe. Administrators and the user who installed MultiLink may do this, and this user may do nothing else (decision of both owners, ADR-0055). After a crash the service undoes the leftovers before it connects again. The part for the Windows service manager is compiled, never run, and nothing installs it.

@@ -131,7 +131,7 @@ scripts/linux/server-network.sh show --wan eth0    # "apply" asks before changin
 multilink-server run server.toml       # needs CAP_NET_ADMIN
 ```
 
-Do not run it on a public address before ADR-0045 is decided.
+Do not run it on a public address before ADR-0045 is implemented. It is accepted, but not built yet.
 
 ## What is not true yet
 

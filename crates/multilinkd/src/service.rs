@@ -80,7 +80,7 @@ impl Control {
         result
     }
 
-    fn stop(&self) -> std::io::Result<()> {
+    pub(crate) fn stop(&self) -> std::io::Result<()> {
         let mut running = self.lock();
         running.stopped = true;
         match &running.client {
