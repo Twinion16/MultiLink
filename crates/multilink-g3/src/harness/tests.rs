@@ -547,7 +547,13 @@ fn permit() -> Permit {
     let text = gate::template(&facts)
         .replace("statement = \"\"", &format!("statement = \"{STATEMENT}\""))
         .replace("approved_by = []", "approved_by = [\"One\", \"Two\"]")
-        .replace("steps = []", "steps = [\"connect\"]");
+        .replace(
+            "steps = []",
+            &format!(
+                "steps = {:?}",
+                steps::STEPS.iter().map(|s| s.name).collect::<Vec<_>>()
+            ),
+        );
     let approval = Approval::parse(&text).unwrap();
     gate::check(Some(&approval), &facts, None).unwrap()
 }
@@ -648,6 +654,30 @@ fn the_program_can_end_at_every_change() {
 }
 
 #[test]
+fn recovery_requires_the_interrupted_step_and_the_original_executable() {
+    let mut test = Test::new();
+    assert_eq!(test.run("keep-user-route").unwrap(), End::Halted);
+    let settings = test.lab.values();
+    let state = test.state();
+    for (step, hash) in [("connect", "cd"), ("keep-user-route", "de")] {
+        let mut facts = gate::tests::facts();
+        facts.harness = Some(hash.repeat(32));
+        let text = gate::template(&facts)
+            .replace("statement = \"\"", &format!("statement = \"{STATEMENT}\""))
+            .replace("approved_by = []", "approved_by = [\"One\", \"Two\"]")
+            .replace("steps = []", &format!("steps = [\"{step}\"]"));
+        let approval = Approval::parse(&text).unwrap();
+        let allowed = gate::check(Some(&approval), &facts, None).unwrap();
+        test.lab.lock().halted = false;
+        let mut harness =
+            Harness::new(&test.lab, &test.lab.folder, &mut test.person, &allowed).unwrap();
+        assert!(harness.recover().is_err());
+        assert_eq!(test.state(), state);
+        assert_eq!(test.lab.values(), settings);
+    }
+}
+
+#[test]
 fn recovery_after_each_planned_end() {
     for step in ["crash-creating", "keep-user-route", "reboot", "power-off"] {
         let mut test = Test::new();
@@ -669,6 +699,7 @@ fn an_unplanned_end_is_cleaned_up_but_not_passed() {
     assert_eq!(test.run("keep-user-route").unwrap(), End::Halted);
     state.running = Some(Running {
         step: "connect".to_owned(),
+        harness: permit().harness().to_owned(),
         since_unix: 2_000,
     });
     state.save(&test.lab.folder).unwrap();

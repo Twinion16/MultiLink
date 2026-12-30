@@ -46,6 +46,7 @@ pub struct Harness<'a, L: Lab> {
     folder: &'a FilePath,
     owner: &'a mut dyn Owner,
     state: State,
+    permit: Permit,
     /// What a step wants to have written down.
     notes: Vec<String>,
 }
@@ -73,7 +74,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
         lab: &'a L,
         folder: &'a FilePath,
         owner: &'a mut dyn Owner,
-        _: &Permit,
+        permit: &Permit,
     ) -> Result<Self> {
         let state = State::load(folder)
             .context("the state of the harness is damaged. Go back to the checkpoint")?;
@@ -82,11 +83,15 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
             folder,
             owner,
             state,
+            permit: permit.clone(),
             notes: Vec::new(),
         })
     }
 
     pub fn run(&mut self, step: &'static Step) -> Result<End> {
+        if !self.permit.allows(step.name) {
+            bail!("the approval does not include this step");
+        }
         if self.state.stopped {
             bail!("an earlier step failed. Go back to the checkpoint before anything else");
         }
@@ -111,6 +116,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
             return Ok(End::Declined);
         }
         self.state.running = Some(Running {
+            harness: self.permit.harness().to_owned(),
             step: step.name.to_owned(),
             since_unix: self.lab.now_unix(),
         });
@@ -124,6 +130,9 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
         let Some(running) = self.state.running.clone() else {
             bail!("no step was interrupted");
         };
+        if !self.permit.allows(&running.step) || self.permit.harness() != running.harness {
+            bail!("recovery requires approval for the interrupted step and its original build");
+        }
         let result = self.clean_up(&running);
         let end = self.finish(&running.step, result)?;
         match running.step.as_str() {

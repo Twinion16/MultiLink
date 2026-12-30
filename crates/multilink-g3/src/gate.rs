@@ -77,8 +77,21 @@ pub struct Facts {
 }
 
 /// Proof that the gate was passed. Only `check` can make one.
-#[derive(Debug)]
-pub struct Permit(());
+#[derive(Clone, Debug)]
+pub struct Permit {
+    harness: String,
+    steps: Vec<String>,
+}
+
+impl Permit {
+    pub(crate) fn harness(&self) -> &str {
+        &self.harness
+    }
+
+    pub(crate) fn allows(&self, step: &str) -> bool {
+        self.steps.iter().any(|name| name == step)
+    }
+}
 
 /// Networks for documentation. No real network uses them.
 fn is_lab_address(address: &[u8; 4]) -> bool {
@@ -155,7 +168,13 @@ pub fn check(
         Some(approval) => check_approval(approval, facts, step, &mut need),
     }
     match against.is_empty() {
-        true => Ok(Permit(())),
+        true => {
+            let approved = approval.expect("missing approval was refused");
+            Ok(Permit {
+                harness: approved.harness.clone(),
+                steps: approved.steps.clone(),
+            })
+        }
         false => Err(against),
     }
 }
@@ -280,7 +299,7 @@ pub(crate) mod tests {
     #[test]
     fn a_complete_approval_in_the_right_machine_is_enough() {
         assert_eq!(refusals(&text(), &facts(), Some("adapter")), [""; 0]);
-        // Cleaning up belongs to every approved run.
+        // The harness checks the interrupted step after reading private state.
         assert_eq!(refusals(&text(), &facts(), None), [""; 0]);
     }
 

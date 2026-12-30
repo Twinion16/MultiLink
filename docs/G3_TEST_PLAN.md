@@ -182,6 +182,10 @@ Restore-VMCheckpoint -VMName MultiLink-G3 -Name baseline -Confirm:$false
 Start-VM -Name MultiLink-G3
 ```
 
+For `recover`, the approval must list the interrupted step in `state.json`.
+Use the original executable. Its SHA-256 must match both the recorded build
+and the approval. If the record is missing or damaged, restore the checkpoint.
+
 An approval file older than 24 hours needs a new approval, and not a new date.
 
 ## Steps
