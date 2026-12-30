@@ -1,16 +1,18 @@
 use super::*;
 use crate::{
-    apply::{Session, journal::Journal},
+    apply::{Entry, Failure, Session, System, journal::Journal, network::Network},
     folder::tests::Temp,
+    plan::Change,
 };
 
 const ADAPTER: u128 = 0x4d4c_0000_0000_0000_0000_0000_0000_0001;
 
-fn system() -> Windows {
-    Windows {
-        adapter: ADAPTER,
-        boot: Some(1),
-    }
+fn with(adapter: u128, boot: Option<u32>) -> Network<Windows> {
+    Network::new(Windows { boot }, adapter)
+}
+
+fn system() -> Network<Windows> {
+    with(ADAPTER, Some(1))
 }
 
 /// Every Windows has this route on its software loopback interface.
@@ -41,8 +43,7 @@ fn claim(key: Key, value: Value, made: u64) -> Entry {
 
 #[test]
 fn the_snapshot_describes_this_computer() {
-    let system = Windows::new(ADAPTER);
-    let all = system.snapshot().unwrap();
+    let all = Windows::new().snapshot().unwrap();
     let count = |kind: fn(&Key) -> bool| all.keys().filter(|key| kind(key)).count();
     println!(
         "{} addresses, {} routes, {} packet sizes, {} DNS settings",
@@ -78,7 +79,7 @@ fn the_snapshot_describes_this_computer() {
 #[test]
 fn single_values_match_the_snapshot() {
     let system = system();
-    let all = system.snapshot().unwrap();
+    let all = system.os().snapshot().unwrap();
     for (key, value) in &all {
         // Routes and addresses can come and go while this runs.
         if let Some(now) = system.read(*key).unwrap() {
@@ -108,6 +109,46 @@ fn single_values_match_the_snapshot() {
 }
 
 #[test]
+fn only_an_unknown_or_unplugged_adapter_is_missing() {
+    let windows = Windows::new();
+    for (interface, _) in packet_sizes().unwrap() {
+        assert!(windows.present(interface).unwrap());
+    }
+    // An Ethernet adapter with a number that nobody uses.
+    assert!(!windows.present(6 << 48 | 0xFFFFF0 << 24).unwrap());
+    // This names no adapter at all, so Windows cannot answer.
+    windows.present(0).unwrap_err();
+
+    // Windows lists adapters that were unplugged. Disconnected ones are there.
+    let mut table = null_mut();
+    // SAFETY: Windows allocates the table; its rows are copied before it is
+    // freed once.
+    let rows: Vec<MIB_IF_ROW2> = unsafe {
+        status(GetIfTable2(&mut table)).unwrap();
+        let first = (&raw const (*table).Table).cast();
+        let rows = std::slice::from_raw_parts(first, (*table).NumEntries as usize).to_vec();
+        FreeMibTable(table.cast());
+        rows
+    };
+    let mut unplugged = 0;
+    for row in rows {
+        let there = row.OperStatus != IfOperStatusNotPresent;
+        unplugged += usize::from(!there);
+        assert_eq!(windows.present(luid(row.InterfaceLuid)).unwrap(), there);
+    }
+    println!("{unplugged} unplugged adapters");
+}
+
+#[test]
+fn a_missing_adapter_that_is_in_use_is_unclear() {
+    assert!(presence(true, true).unwrap());
+    // Without IPv4, but plugged in.
+    assert!(presence(true, false).unwrap());
+    assert!(!presence(false, false).unwrap());
+    presence(false, true).unwrap_err();
+}
+
+#[test]
 fn writing_is_not_possible() {
     let (key, found) = loopback();
     let change = Change {
@@ -115,7 +156,10 @@ fn writing_is_not_possible() {
         before: Some(found.value.clone()),
         after: None,
     };
+    // Refused twice: this is no change of ours, and tests cannot write at all.
     let error = system().write(&change, Some(1)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    let error = Windows::new().act(&Action::Unblock).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     assert_eq!(system().read(key).unwrap(), Some(found.value));
 }
@@ -156,10 +200,7 @@ fn settings_without_an_age_are_ours_only_on_our_adapter() {
     let entry = claim(own.0, own.1, now.uptime);
     let entries = [entry];
     assert_eq!(system().owner(own.0, &entries), Ok(None));
-    let ours = Windows {
-        adapter: now.interface,
-        ..system()
-    };
+    let ours = with(now.interface, Some(1));
     assert_eq!(ours.owner(own.0, &entries), Ok(Some(1)));
 }
 
@@ -190,10 +231,7 @@ fn a_restart_keeps_what_it_cannot_undo_or_decide() {
         Session::open(system(), &dir.0).err(),
         Some(Failure::Rollback)
     );
-    let unsure = Windows {
-        boot: None,
-        ..system()
-    };
+    let unsure = with(ADAPTER, None);
     assert_eq!(
         Session::open(unsure, &dir.0).err(),
         Some(Failure::RecoveryRequired)

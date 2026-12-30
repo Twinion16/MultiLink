@@ -7,8 +7,8 @@ Both owners accepted direct bindings. The first review found a problem that
 blocks G3. Its fix changed the bindings, so the review must be repeated by
 someone who did not write the fix.
 
-**Blocked.** The manual adapter harness and native network executor do
-not exist yet. These are future experiments. They require separate review
+**Blocked.** The manual adapter harness does not exist yet, and the network
+writer (`native::Writer`) has only been compiled. These are future experiments. They require separate review
 of the actual harness, executor, checkpoint, and owner-approved commands.
 Compilation and synthetic trust decisions are the only current DLL evidence.
 
@@ -27,10 +27,10 @@ It prints the simulated snapshot delta and its inverse.
 ```powershell
 cargo run -p multilink-windows --example preview --locked
 cargo test -p multilink-windows --locked
-cargo build -p multilink-windows --features wintun --locked
+cargo build -p multilink-windows --features network-writer --locked
 ```
 
-Only the last command compiles the optional wrapper. The build has no
+Only the last command compiles the optional wrapper and the network writer. The build has no
 installer or runtime entrypoint. On Linux use
 `cargo +stable test --locked -p multilink-windows` from the workspace root
 with a current Linux toolchain. The test sockets use loopback.
@@ -151,9 +151,9 @@ Get-AuthenticodeSignature -LiteralPath "$dir\wintun.dll"
 
 ## Subsequent network experiment requiring a separate reviewed backend
 
-The planner and apply backend in this PR are simulated. The commands below
-describe a future isolated experiment. There is no privileged apply CLI in
-this crate. Require an owner-approved native executor, protected journal,
+The commands below describe a future isolated experiment and what the writer
+is meant to do. There is no privileged apply CLI in this crate. Require a
+reviewed `native::Writer`, protected journal,
 startup recovery, tested out-of-band rollback and a working local peer
 before capturing any traffic. Running individual commands alone bypasses
 the journal. Require a fresh topological snapshot, matching action and undo
@@ -183,11 +183,11 @@ New-NetRoute -DestinationPrefix 0.0.0.0/1 -InterfaceIndex $t -NextHop 0.0.0.0 -R
 New-NetRoute -DestinationPrefix 128.0.0.0/1 -InterfaceIndex $t -NextHop 0.0.0.0 -RouteMetric 1 -PolicyStore ActiveStore
 ```
 
-This manual VM substitute uses a persistent named firewall rule. It
+The firewall rule is only a manual substitute. It is persistent: it
 survives process exit and reboot until removed. Include this effect in
-the separate approval. Production needs session-scoped WFP policy with
-independent crash tests. Verify the rule is effective in ActiveStore
+the separate approval. Verify the rule is effective in ActiveStore
 before DNS or capture changes. Abort on conflicting Group Policy.
+The writer uses temporary filters instead, see the next section.
 New-NetIPAddress can disable DHCP, so require DHCP already disabled on
 the fresh virtual interface. Wait for Preferred before proceeding.
 Preserve both existing default
@@ -201,6 +201,27 @@ steps in separate checkpoint runs. Reconcile twice before reconnecting.
 Recreate an identical host route and change a DNS value manually after a
 crash. Recovery must preserve both. A backend without ownership evidence
 must report a conflict and leave ambiguous entries alone.
+
+### Checks for the network writer
+
+Run these with the harness instead of the commands above, each from the clean
+checkpoint. They cover what compiling and simulated tests cannot show.
+
+| Check | Required result |
+| --- | --- |
+| Read back every value after each write | Equal to the plan. The address is usable at once |
+| `Age` of a new route, right away and after 60 s | Created at most 10 s after the intent (ADR-0053) |
+| `netsh wfp show filters` while connected | 10 filters named MultiLink, or 6 with `DnsPolicy::System`, in one sublayer |
+| Capture on both switches: IPv6 to a public address, DNS to the router over UDP and TCP | Nothing leaves. Also for connections that were open before connecting |
+| Capture: neighbour discovery and DHCPv6 | Still work, and IPv6 works again after disconnecting |
+| DNS server of the configuration, through our adapter | Answers |
+| End the process with Task Manager, and stop the Base Filtering Engine service in a separate run if Windows allows it | The filters are gone. Traffic is unprotected (ADR-0027). The next start recovers |
+| Remove our adapter while connected, then disconnect | The filters are gone, IPv6 and DNS work again, and the journal is empty |
+| Change the server, remove one of the two user adapters, then disconnect. Repeat with the adapter switched off in Windows, and with the adapter back before disconnecting | Removed: disconnecting works and the journal is empty (ADR-0054). Switched off: record what `GetIfEntry2` and the IPv4 interface table report. Back: no route of ours is left |
+| Fail each write and end the process between each pair of steps | The next start removes only our leftovers |
+| Same `/32` route or a DNS value set by hand after a crash | Preserved |
+| Restart Windows while connected | No address, route or filter of ours is left |
+| Registry below `Tcpip\Parameters\Interfaces` after the adapter is closed | Record whether our DNS value stays, and that a new adapter with the same GUID starts with automatic DNS |
 
 ### Verification and teardown
 

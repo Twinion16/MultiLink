@@ -23,7 +23,7 @@ pub struct Path {
 pub enum DnsPolicy {
     /// Preserve system settings. Queries may use physical paths.
     System,
-    /// Set only the owned adapter. Strict DNS isolation requires more policy.
+    /// Set only the owned adapter, and block DNS on all others.
     Tunnel(Ipv4Addr),
 }
 
@@ -54,6 +54,16 @@ pub enum Key {
 }
 
 impl Key {
+    pub fn interface(self) -> Interface {
+        match self {
+            Self::Address(id, _)
+            | Self::Mtu(id)
+            | Self::Route(id, ..)
+            | Self::Dns(id)
+            | Self::BlockIpv6(id) => id,
+        }
+    }
+
     pub(crate) fn is_capture(self) -> bool {
         matches!(self, Self::Route(_, _, 1, _))
     }
@@ -67,6 +77,8 @@ pub enum Value {
     Automatic,
     Servers(Vec<Ipv4Addr>),
     BlockOutboundIpv6,
+    /// Also blocks DNS that does not go through our adapter.
+    BlockOutboundIpv6AndDns,
 }
 
 pub type Snapshot = BTreeMap<Key, Value>;
@@ -165,7 +177,11 @@ impl Plan {
         )?;
         plan.add(initial, Key::Mtu(id), Value::Mtu(cfg.mtu))?;
         plan.bypasses(cfg, initial)?;
-        plan.add(initial, Key::BlockIpv6(id), Value::BlockOutboundIpv6)?;
+        let block = match cfg.dns {
+            DnsPolicy::System => Value::BlockOutboundIpv6,
+            DnsPolicy::Tunnel(_) => Value::BlockOutboundIpv6AndDns,
+        };
+        plan.add(initial, Key::BlockIpv6(id), block)?;
         if let DnsPolicy::Tunnel(ip) = cfg.dns {
             plan.add(initial, Key::Dns(id), Value::Servers(vec![ip]))?;
         }

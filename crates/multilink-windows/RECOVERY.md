@@ -63,15 +63,24 @@ same adapter keeps the safeguards in place until its owner removes it.
 
 ## What the real computer can prove
 
-`FakeSystem` keeps ownership markers. Windows has none, so `native::Windows`
-compares each leftover with its intent, as ADR-0053 describes. It only reads.
-Every write is refused until the real writer exists.
+`FakeSystem` keeps ownership markers. Windows has none, so `apply::network`
+compares each leftover with its intent, as ADR-0053 describes. Its tests use a
+simulated Windows without markers.
+
+`native::Windows` only reads. `native::Writer` can change settings. It exists
+only with the feature `network-writer`, and nothing uses it yet. ADR-0054 lists
+what it may change.
+
+While the process runs, it also remembers its own changes. After a crash only
+the journal counts, so a route that was removed and added again during a failed
+server change is no longer recognised. It is a `/32` route to one server, is
+left alone, and disappears when Windows restarts.
 
 | Leftover | Ours if | Otherwise |
 | --- | --- | --- |
 | Route | Same adapter GUID, same boot number, created within 10 s after the intent | Left alone, and the intent is deleted. A `/1` route on our adapter keeps its intent until it is gone |
 | Address, packet size, DNS | On our own adapter, same boot number | Left alone, and the intent is deleted |
-| IPv6 block | Never. It ends with the process that made it | Nothing to do |
+| IPv6 and DNS filters | Never. They end with the process that made them, and the computer is unprotected from then on | Nothing to do |
 | Any of these, but without a boot number | Cannot be decided | `RecoveryRequired`. Nothing is changed |
 
 `RecoveryRequired` also blocks new connections. Restart Windows and try again:
@@ -98,4 +107,5 @@ belongs to another program, remove that program and its driver. If the record
 is damaged, keep a copy of the folder and find out what happened before
 deleting anything. Do not write a record by hand to get past a refusal.
 
-The manual harness and the code that changes Windows settings are pending G3.
+The manual harness does not exist yet. The code that changes Windows settings
+has never run and must not run before G3.

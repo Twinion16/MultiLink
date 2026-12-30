@@ -1,18 +1,31 @@
-//! The network settings of this computer, as Windows reports them. Reads
-//! only: every write is refused until the real writer exists.
+//! The network settings of this computer, as Windows reports them. This part
+//! only reads.
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "network-writer"))]
+mod rows;
+#[cfg(all(feature = "network-writer", not(test)))]
+mod writer;
+#[cfg(all(feature = "network-writer", not(test)))]
+pub use writer::Writer;
+
 use crate::{
-    apply::{Entry, Failure, Origin, System, evidence::is_ours},
-    plan::{Change, Interface, Key, Snapshot, Value},
+    apply::{
+        Origin,
+        network::{Action, Found, Os},
+    },
+    plan::{Interface, Key, Snapshot, Value},
     system::{guid_value, status, text},
 };
 use std::{io, net::Ipv4Addr, ptr::null_mut};
 use windows_sys::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND},
-        NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH},
+        NetworkManagement::{
+            IpHelper::*,
+            Ndis::{IfOperStatusNotPresent, NET_LUID_LH},
+        },
         Networking::WinSock::{AF_INET, SOCKADDR_INET},
         System::{
             Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
@@ -24,22 +37,12 @@ use windows_sys::{
 
 /// The network settings of this computer.
 pub struct Windows {
-    /// GUID of the MultiLink adapter. Settings without an age count as ours
-    /// only there.
-    adapter: u128,
     boot: Option<u32>,
 }
 
-/// One resource, and for routes its age in seconds.
-struct Found {
-    value: Value,
-    age: Option<u64>,
-}
-
 impl Windows {
-    pub fn new(adapter: u128) -> Self {
+    pub fn new() -> Self {
         Self {
-            adapter,
             boot: boot_number(),
         }
     }
@@ -63,7 +66,15 @@ impl Windows {
         }
         Ok(all)
     }
+}
 
+impl Default for Windows {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Os for Windows {
     fn find(&self, key: Key) -> io::Result<Option<Found>> {
         let value = match key {
             Key::Route(..) => {
@@ -88,67 +99,51 @@ impl Windows {
         };
         Ok(value.map(|value| Found { value, age: None }))
     }
-}
-
-impl System for Windows {
-    fn read(&self, key: Key) -> io::Result<Option<Value>> {
-        Ok(self.find(key)?.map(|found| found.value))
-    }
-
-    fn write(&mut self, _: &Change, _: Option<u64>) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "this version cannot change network settings",
-        ))
-    }
 
     fn origin(&self, key: Key) -> io::Result<Origin> {
-        let (Key::Address(interface, _)
-        | Key::Mtu(interface)
-        | Key::Route(interface, ..)
-        | Key::Dns(interface)
-        | Key::BlockIpv6(interface)) = key;
         Ok(Origin {
-            interface: guid_value(&guid(interface)?),
+            interface: guid_value(&guid(key.interface())?),
             boot: self.boot,
             // SAFETY: no arguments, cannot fail.
             uptime: unsafe { GetTickCount64() } / 1000,
         })
     }
 
-    fn check(&self, entries: &[Entry]) -> Result<(), Failure> {
-        for entry in entries {
-            self.owner(entry.change.key, entries)?;
-        }
-        Ok(())
+    /// Windows can keep the name and GUID of an unplugged adapter, so they
+    /// prove nothing. It must say that the device is not there.
+    fn present(&self, interface: Interface) -> io::Result<bool> {
+        let mut row = MIB_IF_ROW2 {
+            InterfaceLuid: NET_LUID_LH { Value: interface },
+            ..Default::default()
+        };
+        // SAFETY: a writable row that names the interface.
+        let device = match unsafe { GetIfEntry2(&mut row) } {
+            ERROR_FILE_NOT_FOUND => false,
+            code => {
+                status(code)?;
+                row.OperStatus != IfOperStatusNotPresent
+            }
+        };
+        let used = packet_sizes()?.iter().any(|(found, _)| *found == interface);
+        presence(device, used)
     }
 
-    fn owner(&self, key: Key, entries: &[Entry]) -> Result<Option<u64>, Failure> {
-        let unknown = |_| Failure::RecoveryRequired;
-        let Some(entry) = entries.iter().rfind(|entry| entry.change.key == key) else {
-            return Ok(None);
-        };
-        let Some(found) = self.find(key).map_err(unknown)? else {
-            return Ok(None);
-        };
-        let now = self.origin(key).map_err(unknown)?;
-        // Windows tells no age for these. Nobody else configures our adapter
-        // while it exists, and it does not outlive a restart.
-        let age = match found.age {
-            Some(age) => age,
-            None if now.interface == self.adapter => now.uptime.saturating_sub(entry.origin.uptime),
-            None => return Ok(None),
-        };
-        Ok(is_ours(entry.origin, now, age)?.then_some(entry.owner))
+    fn act(&mut self, _: &Action) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this version cannot change network settings",
+        ))
     }
+}
 
-    fn next_owner(&mut self, entries: &[Entry]) -> Option<u64> {
-        entries
-            .iter()
-            .map(|entry| entry.owner)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
+/// Whether an adapter is there, from its device and its use for IPv4. A missing
+/// adapter that is in use is a contradiction and decides nothing.
+fn presence(device: bool, used: bool) -> io::Result<bool> {
+    match (device, used) {
+        (false, true) => Err(io::Error::other(
+            "Windows still uses an adapter that it reports as missing",
+        )),
+        _ => Ok(device),
     }
 }
 

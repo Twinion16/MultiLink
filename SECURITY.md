@@ -358,7 +358,7 @@ Options:
 
 | Mode | Behavior | Leak risk |
 |---|---|---|
-| `tunnel` (default) | Wintun DNS points to the DNS server of the client configuration, reached through the tunnel (ADR-0052); strict mode adds NRPT/firewall/WFP rules | Low if strict mode works; medium otherwise |
+| `tunnel` (default) | Wintun DNS points to the DNS server of the client configuration, reached through the tunnel (ADR-0052); temporary filters block port 53 on all other adapters (ADR-0054) | Low once a capture at G3 confirms it |
 | `system` | Leave DNS unchanged; document the leak | High |
 | `block` | Block DNS on physical interfaces while connected; fail closed | Low, but breaks resolution if the DNS server is down |
 
@@ -366,7 +366,7 @@ Planned v1 behavior:
 
 - Default to `tunnel`.
 - Show a clear warning if the user selects `system`.
-- Implement a strict mode that forces DNS through the tunnel using the least invasive working mechanism (NRPT, Windows Firewall, or WFP), tested on build 26200.
+- Block IPv4 to port 53 on every adapter except ours and loopback, with temporary Windows filters (written, never run). Encrypted DNS of an application is not covered. A server on port 53 cannot be used in this mode.
 - Never fall back to another DNS server while connected. The configured address is checked when the configuration is loaded (implemented in `multilink-client`).
 - The server has no DNS proxy. The configured DNS server sees the queries.
 - Test with a local authoritative resolver and packet capture; do not rely on a third-party "DNS leak test" website alone.
@@ -377,7 +377,7 @@ Options:
 
 | Mode | Behavior | Leak risk |
 |---|---|---|
-| `off` (v1 default) | Do not assign IPv6 to Wintun; block IPv6 for tunneled traffic with consent | Low, but IPv6-only apps fail |
+| `off` (v1 default) | Do not assign IPv6 to Wintun; block outgoing IPv6 with consent, using temporary filters (ADR-0054) | Low, but IPv6-only apps fail |
 | `tunnel` (future) | Carry IPv6 inside the tunnel | Low if implemented and tested |
 | `system` | Leave IPv6 unchanged | High; documented as unsupported |
 
@@ -387,6 +387,9 @@ Rules:
 - Do not claim "no leaks" until a packet-capture test proves it.
 - Blocking IPv6 can break applications; the user must consent and see the trade-off.
 - A future version should carry IPv6 and avoid blocking.
+- Connections that other computers open to this one over IPv6 are not blocked.
+
+**No protection after a crash:** the filters disappear when the MultiLink process ends, for whatever reason, and there is no kill switch (ADR-0027). Traffic then uses the normal connections: IPv6 and DNS are not blocked, and the internet provider can see the traffic. The app must tell the user when the connection is lost.
 
 ### 11.3 Other leaks
 
@@ -627,9 +630,9 @@ MultiLink does **not** provide:
 1. Real security contact, PGP key and disclosure policy.
 2. Bug bounty or vulnerability reward program.
 3. Code-signing certificate and release-signing process.
-4. DNS leak-prevention mechanism: NRPT vs Windows Firewall vs WFP.
-5. IPv6 v1 policy: block vs carry.
-6. Kill switch at v1: yes/no, and how to avoid lockout.
+4. ~~DNS leak-prevention mechanism.~~ Resolved: temporary WFP filters (ADR-0009, ADR-0054).
+5. ~~IPv6 v1 policy: block vs carry.~~ Resolved: block (ADR-0009).
+6. ~~Kill switch at v1.~~ Resolved: none in v1 (ADR-0027).
 7. Crash-dump policy for the service.
 8. Key rotation UX and whether to add key IDs to the protocol.
 9. Multi-tenant server isolation design.

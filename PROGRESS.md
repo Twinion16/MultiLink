@@ -12,7 +12,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | M1 Discovery tool | Code done; two-phone test pending |
 | M2 Protocol core and simulator | Code done; fuzz tests pending |
 | M3 Real networking | Linux server merged; tested locally only |
-| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; the rest is in progress; needs approval gate G3 |
+| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service missing; needs approval gate G3 |
 | M5 Server and phone field tests | Not started; needs approval gate G4 |
 | M6 Desktop app | In progress: UI merged; not connected to the engine |
 | M7 Installer and release | Not started; needs approval gate G5 |
@@ -43,9 +43,10 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #19 | M3 Linux server | Merged |
 | #20 | M4 one shared device interface | Merged |
 | #21 | M4 fixes from the Wintun review | Merged |
-| #26 | Cleanup: keys in error messages, returning socket errors | Draft |
+| #26 | Cleanup: keys in error messages, returning socket errors | Merged |
 | #22 | M4 repeated check before loading Wintun | Merged |
-| #24 | M4 journal and reading Windows settings | Draft, needs an independent check |
+| #24 | M4 journal and reading Windows settings | Merged |
+| #25 | M4 changing Windows settings | Draft. W3 and W4 are fixed there. Both fixes need a check |
 
 ## Backend bugs
 
@@ -70,8 +71,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | B16 | Medium | The next timer ignores packets that wait for link capacity | BE-7 (PR #15) | Merged (simulated) |
 | B17 | Critical | One TCP connection over links with different delays gets about 0.5 Mbps | M3 (PR #19) | Merged (local test) |
 | B18 | High | A link's speed estimate stays too high under TCP, and collapses when the delay rises during light traffic | M3 (PR #19) | Merged (local test) |
-| B19 | Medium | A key pasted into the wrong place of a configuration file is shown in the error message of the client or server | PR #26 | Fixed, not merged (local test) |
-| B20 | Low | After a path has recovered, the same socket error is not logged and the networks are not checked soon | PR #26 | Fixed, not merged (local test) |
+| B19 | Medium | A key pasted into the wrong place of a configuration file is shown in the error message of the client or server | PR #26 | Merged (local test) |
+| B20 | Low | After a path has recovered, the same socket error is not logged and the networks are not checked soon | PR #26 | Merged (local test) |
 
 Known limits, not fixed:
 
@@ -84,8 +85,15 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 | ID | Severity | Problem | Fixed in | Status |
 |---|---|---|---|---|
-| W1 | Medium (Sol: High) | A matching adapter GUID or driver folder name is accepted as ours without proof | PR #24: only our record in a protected journal proves ownership. It is an intent before creation, so a crash in between is recognised too | Open until PR #24 is checked by someone else and merged |
+| W1 | Medium (Sol: High) | A matching adapter GUID or driver folder name is accepted as ours without proof | PR #24: only our record in a protected journal proves ownership. It is an intent before creation, so a crash in between is recognised too | Merged (simulated). The review of PR #24 found no blocker. Open until Sol has checked it again |
 | W2 | Medium | Another program can add an adapter or driver between the check and the creation | PR #22: the check runs again right before loading and right before creating | Merged (simulated). Nobody recorded an independent check of PR #22 yet, so it is still open for G3 |
+
+## Findings about the code that changes Windows settings
+
+| ID | Severity | Problem | Fixed in | Status |
+|---|---|---|---|---|
+| W3 | High | If our adapter disappears while connected, cleanup can never remove the filters. IPv6 and DNS stay blocked until the process ends. Found by the review of PR #25 | PR #25: the process remembers its own filters and removes them without the adapter | Fixed (simulated), open until someone else checks it |
+| W4 | Medium | After a server change, an adapter of the user disappears, for example a phone is unplugged. Cleanup cannot put back the old server route on it and fails every time. A new connection is refused until the adapter is back or the process restarts. The filters are removed, so the normal connections work | PR #25: this route is skipped, but only if Windows confirms that the adapter is missing (ADR-0054) | Fixed (simulated), open until someone else checks it |
 
 ## Desktop bugs
 
@@ -108,14 +116,19 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 1. Decide ADR-0044, ADR-0045, ADR-0046 and ADR-0048. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
-3. M4: connect the Windows client to the engine. Before G3, close W1 and W2 and let someone other than the author check those changes.
+3. M4: connect the Windows client to the engine. Before G3, close W1, W2, W3 and W4 and let someone other than the author check those changes.
 4. Two-phone test, when the phones are available.
 
 ## Log
 
 ### 2026-12-30
 
-- M4: PR #24 adds the protected journal, one interface for the simulated and the real network settings, and a reader for the real ones (simulated, plus read-only tests on Windows). After a crash only what the journal proves to be ours is used or removed (ADR-0053). The client says so clearly if another program's Wintun driver is in the way. Nothing can change Windows settings yet: that is the next M4 pull request.
+- M4: W4 is fixed in PR #25 (simulated, plus a read-only test on Windows). Cleanup no longer fails when a phone was unplugged after a server change. The old route is skipped only if Windows confirms that the adapter is missing. Any other error or an unclear answer keeps the intent. W1 stays open until Sol has checked it again.
+- PR #26 is merged. PR #25 now contains `main`.
+- M4: the review of PR #25 found W3, which is fixed there (simulated). The simulated Windows now forgets the identity of an adapter that is gone, like the real one, also in the crash tests. A rule without conditions passes a null pointer to Windows. W4 was found on the way.
+- M4: PR #25 adds the code that changes Windows network settings (simulated; the Windows calls are compiled, never run). It is off by default. A short list says what it may change, and everything else is refused (ADR-0054). Temporary filters block IPv6 and DNS outside the tunnel. They end with our process, so traffic is unprotected after a crash. The owners accepted this (ADR-0009, ADR-0027).
+- Found while writing PR #25 and fixed in PR #24: after a crash, the DNS setting of an adapter that is gone would have blocked every later start.
+- M4: PR #24 adds the protected journal, one interface for the simulated and the real network settings, and a reader for the real ones (simulated, plus read-only tests on Windows). After a crash only what the journal proves to be ours is used or removed (ADR-0053). The client says so clearly if another program's Wintun driver is in the way. It cannot change Windows settings: that is PR #25.
 - M4: PR #22 and PR #23 are merged.
 - M4: a second independent review of the Wintun code found two more problems, W1 and W2. PR #22 fixes W2 (order tested without Wintun). A tiny gap remains, because Windows cannot lock other programs out.
 - M4: all 8 findings of the Wintun review are addressed in PR #21, but only compiled and tested without Wintun. The owners decided what happens without revocation data: load and log a warning (ADR-0002).
