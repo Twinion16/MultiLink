@@ -29,6 +29,8 @@ pub struct Link {
     pub largest: [usize; 2],
     bps: u64,
     pub delay_us: u64,
+    /// Optional one-way extra delay drawn deterministically per datagram.
+    pub jitter_us: u64,
     max_queue_us: u64,
     busy_until: [u64; 2],
 }
@@ -43,6 +45,7 @@ impl Link {
             largest: [0; 2],
             bps: mbps * 1_000_000,
             delay_us: delay_ms * 1_000,
+            jitter_us: 0,
             max_queue_us: 100_000,
             busy_until: [0; 2],
         }
@@ -53,12 +56,24 @@ impl Link {
         self
     }
 
+    /// Adds a deterministic 0..=`jitter_us` one-way delay to each datagram.
+    pub fn jitter_us(mut self, jitter_us: u64) -> Self {
+        self.jitter_us = jitter_us;
+        self
+    }
+
     fn arrival(&mut self, direction: usize, len: usize, now: u64, random: u64) -> Option<u64> {
         if !self.up || random % 1_000_000 < u64::from(self.loss_ppm) {
             return None;
         }
+        // High bits are independent of the low bits used by the loss draw.
+        let jitter_extra = if self.jitter_us == 0 {
+            0
+        } else {
+            (random / 1_000_000) % (self.jitter_us + 1)
+        };
         if self.bps == 0 {
-            return Some(now + self.delay_us);
+            return Some(now + self.delay_us + jitter_extra);
         }
         let start = self.busy_until[direction].max(now);
         if start - now > self.max_queue_us {
@@ -66,7 +81,7 @@ impl Link {
         }
         let bits = (len as u64 + UDP_IPV4_OVERHEAD) * 8;
         self.busy_until[direction] = start + bits * SECOND / self.bps;
-        Some(self.busy_until[direction] + self.delay_us)
+        Some(self.busy_until[direction] + self.delay_us + jitter_extra)
     }
 }
 
