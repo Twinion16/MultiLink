@@ -19,6 +19,8 @@ Do **not**, without an approved exact plan + explicit user consent, and never si
 
 You **may** write code/abstractions/mocks/isolated unprivileged tests and dry-run command templates; privileged execution is manual and consented at M4/G3.
 
+The manual G3 test is `docs/G3_TEST_PLAN.md` with the program `multilink-g3` (ADR-0056). Never run it with `network-writer` outside of the approved virtual machine, never weaken its gate, and never write an approval file for the owners. After a change to its steps, copy the output of `cargo run -p multilink-g3 -- plan` into the plan.
+
 ## Existing M1 implementation facts
 
 - `multilink-core` uses native Win32 APIs: `GetAdaptersAddresses`, `GetIfEntry2`, `GetIpForwardTable2`, PnP registry/device evidence, Winsock probes via `IP_UNICAST_IF`/`IPV6_UNICAST_IF`.

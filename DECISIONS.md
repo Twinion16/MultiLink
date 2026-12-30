@@ -1121,6 +1121,25 @@ a valid Authenticode signature.
 
 ---
 
+## ADR-0056 — Test program and safety gate for G3
+
+**Status:** Proposed (2026-12-30). This is not an approval of G3.
+**Context:** The code for the adapter, routes, DNS and filters has never run. The first run must happen in a disposable virtual machine and must not be possible anywhere else by mistake.
+**Decision:**
+- `multilink-g3` carries out the steps of `docs/G3_TEST_PLAN.md`. A test compares the program with the plan, so they cannot differ.
+- **Doing nothing is the default.** Without a command it shows the steps. A normal build cannot change Windows, because the feature `network-writer` is off.
+- **Gate:** a run needs all of these: a known kind of virtual machine (firmware and processor), Windows 11, administrator rights, no remote session, only the adapters Lab-A, Lab-B and Lab-C with addresses from the documentation networks, and an approval file. A fact that cannot be read counts as a no.
+- **Approval file:** the agreed sentence, both owners, the ID of the virtual machine, the SHA-256 of the program, the allowed steps, and a time at most 24 hours ago. The program prints an empty one, but never fills in the sentence, the owners or the steps.
+- The person types the name of every step before it starts. The program stores a step before it begins and refuses the next one until `recover` has cleaned up. After a failure it refuses everything.
+- The program ends itself before and after every single change, or lets the change fail, and compares all settings with the first step each time.
+**Consequences:**
+- The file is not a signature. It protects against mistakes, not against a person who fakes it.
+- The service, the full certificate rules, and DNS answers through the tunnel are not part of the program. The plan lists them as open.
+**Alternatives:** Commands by hand (they bypass the journal and miss crashes between two changes), a signed approval (keys to manage for one test), tests on GitHub (its computers are not disposable for this and have a real network).
+**Revisit:** After the first approved run.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -1170,6 +1189,7 @@ a valid Authenticode signature.
 | 2026-12-30 | Short list of what the client may change in Windows | Proposed | ADR-0054; simulated, the Windows calls are compiled only |
 | 2026-12-30 | Administrators and the installing user, matched by SID, may control the service. The user may only connect, disconnect and see the status | Accepted | ADR-0055, amends ADR-0025; decided by both owners |
 | 2026-12-30 | Service with four commands, protected settings files and a separate simulation | Proposed | ADR-0055; simulated, the part for the Windows service manager is compiled only |
+| 2026-12-30 | G3 test program that refuses to run without a virtual machine and an approval of both owners | Proposed | ADR-0056; simulated, never run for real |
 | 2026-11-24 | Windows 11 only v1 | Proposed | Revisit after v1 |
 
 ---

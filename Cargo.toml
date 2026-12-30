@@ -6,6 +6,7 @@ members = [
   "crates/multilink-client",
   "crates/multilink-control",
   "crates/multilink-engine",
+  "crates/multilink-g3",
   "crates/multilink-proto",
   "crates/multilink-server",
   "crates/multilink-sim",
