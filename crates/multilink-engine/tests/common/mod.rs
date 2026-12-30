@@ -21,6 +21,8 @@ const UDP_IPV4_OVERHEAD: u64 = 28;
 #[derive(Clone)]
 pub struct Link {
     pub up: bool,
+    /// Lose everything in one direction: client to server, server to client.
+    pub blocked: [bool; 2],
     pub port: u16,
     pub loss_ppm: u32,
     /// Datagrams offered to the link: client to server, server to client.
@@ -32,6 +34,8 @@ pub struct Link {
     /// Optional one-way extra delay drawn deterministically per datagram.
     pub jitter_us: u64,
     max_queue_us: u64,
+    /// Nothing arrives before this time: a radio stall that ends in a burst.
+    pub hold_until: u64,
     busy_until: [u64; 2],
 }
 
@@ -39,6 +43,7 @@ impl Link {
     pub fn new(mbps: u64, delay_ms: u64) -> Self {
         Self {
             up: true,
+            blocked: [false; 2],
             port: 0,
             loss_ppm: 0,
             offered: [0; 2],
@@ -47,6 +52,7 @@ impl Link {
             delay_us: delay_ms * 1_000,
             jitter_us: 0,
             max_queue_us: 100_000,
+            hold_until: 0,
             busy_until: [0; 2],
         }
     }
@@ -62,8 +68,14 @@ impl Link {
         self
     }
 
+    /// Longest time a datagram may wait in the queue of a limited link.
+    pub fn queue_ms(mut self, queue_ms: u64) -> Self {
+        self.max_queue_us = queue_ms * 1_000;
+        self
+    }
+
     fn arrival(&mut self, direction: usize, len: usize, now: u64, random: u64) -> Option<u64> {
-        if !self.up || random % 1_000_000 < u64::from(self.loss_ppm) {
+        if !self.up || self.blocked[direction] || random % 1_000_000 < u64::from(self.loss_ppm) {
             return None;
         }
         // High bits are independent of the low bits used by the loss draw.
@@ -73,7 +85,7 @@ impl Link {
             (random / 1_000_000) % (self.jitter_us + 1)
         };
         if self.bps == 0 {
-            return Some(now + self.delay_us + jitter_extra);
+            return Some((now + self.delay_us + jitter_extra).max(self.hold_until));
         }
         let start = self.busy_until[direction].max(now);
         if start - now > self.max_queue_us {
@@ -81,7 +93,7 @@ impl Link {
         }
         let bits = (len as u64 + UDP_IPV4_OVERHEAD) * 8;
         self.busy_until[direction] = start + bits * SECOND / self.bps;
-        Some(self.busy_until[direction] + self.delay_us + jitter_extra)
+        Some((self.busy_until[direction] + self.delay_us + jitter_extra).max(self.hold_until))
     }
 }
 
