@@ -91,10 +91,39 @@ fn a_dead_link_interrupts_a_transfer_only_briefly() {
     let _server = lab.start_server();
     let client = Client::connect(&lab);
     let session = client.session();
-    let transfer = lab.start_transfer_down(40 * MEGABYTE, Duration::from_secs(40));
+    println!("DIAG transfer_start unix_ms={}", lab::unix_ms());
+    let transfer = lab.start_transfer_down_traced(40 * MEGABYTE, Duration::from_secs(40));
     std::thread::sleep(Duration::from_secs(2));
+    let cut_start_unix_ms = lab::unix_ms();
     lab.block_link(0, true);
+    let cut_end_unix_ms = lab::unix_ms();
+    println!(
+        "DIAG cut unix_ms={} start_unix_ms={cut_start_unix_ms} end_unix_ms={cut_end_unix_ms}",
+        lab::unix_ms()
+    );
     let result = transfer.join().unwrap();
+    println!(
+        "DIAG transfer_end unix_ms={} longest_pause_us={}",
+        lab::unix_ms(),
+        result.longest_pause.as_micros()
+    );
+    for line in lab.server_log().lines() {
+        if [
+            "session_opened",
+            "session_closed",
+            "session_expired",
+            "session_replaced",
+            "session_failed",
+            "path_registered",
+            "path_closed",
+            "path_health",
+        ]
+        .iter()
+        .any(|event| line.contains(event))
+        {
+            println!("DIAG server_log {line}");
+        }
+    }
     println!("local: longest pause {:?}", result.longest_pause);
     assert!(result.longest_pause < Duration::from_secs(4));
     assert_eq!(client.session(), session, "the session survives");
