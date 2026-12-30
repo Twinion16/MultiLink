@@ -47,7 +47,7 @@ fn response_payload() -> ResponsePayload {
         session_id: SESSION_ID,
         server_time_us: NOW_US,
         accepted_mtu: DEFAULT_INNER_MTU,
-        server_capabilities: Capabilities(Capabilities::IPV4 | Capabilities::IPV6),
+        server_capabilities: Capabilities(Capabilities::V1_CLIENT.bits() | Capabilities::IPV6),
         server_label: "bench-server".to_owned(),
     }
 }

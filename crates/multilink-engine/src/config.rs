@@ -192,6 +192,11 @@ impl ClientConfig {
     }
 
     pub(crate) fn validate(&self) -> Result<(), EngineError> {
+        if !self.capabilities.contains(Capabilities::PATH_VALIDATION) {
+            return Err(EngineError::InvalidConfig(
+                "client capabilities must include PATH_VALIDATION".to_owned(),
+            ));
+        }
         if self.client_label.len() > MAX_LABEL_LEN {
             return Err(EngineError::InvalidConfig(format!(
                 "client_label exceeds {MAX_LABEL_LEN} UTF-8 bytes"
@@ -320,6 +325,11 @@ impl ServerConfig {
     }
 
     pub(crate) fn validate(&self) -> Result<(), EngineError> {
+        if !self.capabilities.contains(Capabilities::PATH_VALIDATION) {
+            return Err(EngineError::InvalidConfig(
+                "server capabilities must include PATH_VALIDATION".to_owned(),
+            ));
+        }
         self.addressing.validate(&self.responder.allowed_clients)?;
         if self.server_label.len() > MAX_LABEL_LEN {
             return Err(EngineError::InvalidConfig(format!(

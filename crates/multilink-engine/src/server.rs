@@ -378,6 +378,17 @@ impl ServerEngine {
                 return Ok(());
             }
         };
+        if !responder
+            .client_payload()
+            .capabilities
+            .contains(multilink_proto::Capabilities::PATH_VALIDATION)
+        {
+            self.reject_handshake(
+                "client lacks PATH_VALIDATION; upgrade the client".to_owned(),
+                output,
+            );
+            return Ok(());
+        }
         let client_key = responder.client_key();
         let timestamp_us = responder.client_timestamp_us();
         if self

@@ -720,6 +720,15 @@ impl SessionCore {
                     self.handle_path_hello(path_id, hello, seq, source, now_us, &mut output)?;
                 }
             }
+            Body::PathChallenge(challenge) if role == SessionRole::Client => {
+                let answer = Body::PathResponse(multilink_proto::PathResponse {
+                    token: challenge.token,
+                });
+                output
+                    .outbound
+                    .push(self.send_control_to(path_id, answer, now_us, None)?);
+            }
+            Body::PathChallenge(_) | Body::PathResponse(_) => {}
             Body::PathAck(ack) => {
                 if role == SessionRole::Client {
                     let runtime = self.paths.entry(path_id).or_default();

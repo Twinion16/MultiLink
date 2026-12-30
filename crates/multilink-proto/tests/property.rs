@@ -15,12 +15,13 @@ use multilink_proto::reorder::MAX_TRACKED_CONTROL_SEQS;
 use multilink_proto::{
     Body, Capabilities, DEFAULT_INNER_MTU, EncryptedFrame, ErrorCode, ErrorMessage, HealthState,
     InitPayload, InitiatorConfig, InnerPacket, InnerType, MIN_INNER_MTU, OuterFrame, OuterType,
-    PROTOCOL_VERSION_U16, PathAck, PathAckStatus, PathConfig, PathHello, PathScheduler, Ping, Pong,
-    Psk, ReorderBuffer, ReorderConfig, ReorderStep, ReplayDecision, ReplayWindow, ResponderConfig,
-    ResponsePayload, ScheduleOutcome, SchedulerConfig, SchedulingPolicy, SessionClose,
-    SessionCloseReason, TransportSession, decode_handshake_init_payload,
-    decode_handshake_response_payload, decode_outer_frame, encode_handshake_init_payload,
-    encode_handshake_response_payload, encode_outer_frame, generate_static_keypair,
+    PROTOCOL_VERSION_U16, PathAck, PathAckStatus, PathChallenge, PathConfig, PathHello,
+    PathResponse, PathScheduler, Ping, Pong, Psk, ReorderBuffer, ReorderConfig, ReorderStep,
+    ReplayDecision, ReplayWindow, ResponderConfig, ResponsePayload, ScheduleOutcome,
+    SchedulerConfig, SchedulingPolicy, SessionClose, SessionCloseReason, TransportSession,
+    decode_handshake_init_payload, decode_handshake_response_payload, decode_outer_frame,
+    encode_handshake_init_payload, encode_handshake_response_payload, encode_outer_frame,
+    generate_static_keypair,
 };
 use proptest::collection::vec as prop_vec;
 use proptest::prelude::*;
@@ -194,6 +195,8 @@ fn body_strategy_for_path(path_id: u8) -> impl Strategy<Value = Body> {
         pong_strategy().prop_map(Body::Pong),
         path_hello_strategy(path_id).prop_map(Body::PathHello),
         path_ack_strategy(path_id).prop_map(Body::PathAck),
+        any::<[u8; 8]>().prop_map(|token| Body::PathChallenge(PathChallenge { token })),
+        any::<[u8; 8]>().prop_map(|token| Body::PathResponse(PathResponse { token })),
         Just(Body::PathClose),
         (session_close_reason_strategy(), text_strategy())
             .prop_map(|(reason, text)| Body::SessionClose(SessionClose { reason, text })),

@@ -4,6 +4,11 @@ One place to see what works, what is broken and what comes next. Update it after
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
+## M5 Part B — ADR-0045 (in progress)
+
+The codec has two 58-byte encrypted validation messages. Both engines require
+PATH_VALIDATION. Address validation and login confirmation are pending. G4 remains closed.
+
 ## Milestones
 
 | Milestone | Status |

@@ -558,7 +558,7 @@ impl Engine {
             session_id,
             server_time_us: now,
             accepted_mtu: DEFAULT_INNER_MTU,
-            server_capabilities: Capabilities(Capabilities::IPV4 | Capabilities::IPV6),
+            server_capabilities: Capabilities(Capabilities::V1_CLIENT.bits() | Capabilities::IPV6),
             server_label: SIM_SERVER_LABEL.to_owned(),
         })?;
         let client_established = initiator.finish(&response.frame, now)?;
@@ -1219,7 +1219,9 @@ impl Engine {
                         };
                         self.send_server_control(opened_path, Body::PathAck(ack), now_us)?;
                     }
-                    Body::PathAck(_)
+                    Body::PathChallenge(_)
+                    | Body::PathResponse(_)
+                    | Body::PathAck(_)
                     | Body::Pong(_)
                     | Body::PathClose
                     | Body::SessionClose(_)

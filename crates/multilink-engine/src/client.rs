@@ -328,6 +328,13 @@ impl ClientEngine {
             return;
         };
         let error = match login.pending.try_finish(&response, now_us) {
+            Ok(session)
+                if !session
+                    .peer_capabilities
+                    .contains(multilink_proto::Capabilities::PATH_VALIDATION) =>
+            {
+                "server lacks PATH_VALIDATION; upgrade the server".to_owned()
+            }
             Ok(established) => match self.install_session(established, now_us) {
                 Ok((core, installed)) => {
                     self.state = ClientState::Connected(Box::new(core));

@@ -393,6 +393,22 @@ mod tests {
     }
 
     #[test]
+    fn path_validation_datagrams_have_fixed_sizes() {
+        use crate::{PathChallenge, PathResponse};
+        let (mut client, mut server) = established_pair();
+        let token = [42; 8];
+        let challenge = InnerPacket::new(1, NOW, Body::PathChallenge(PathChallenge { token }));
+        let response = InnerPacket::new(1, NOW, Body::PathResponse(PathResponse { token }));
+        let wire = server.send(&challenge).unwrap();
+        assert_eq!(wire.len(), 58);
+        assert_eq!(client.receive(&wire).unwrap().packet, challenge);
+        let wire = client.send(&response).unwrap();
+        assert_eq!(wire.len(), 58);
+        assert_eq!(server.receive(&wire).unwrap().packet, response);
+        assert!(!format!("{response:?}").contains("42, 42"));
+    }
+
+    #[test]
     fn round_trips_in_both_directions_with_incrementing_sequences() {
         let (mut client, mut server) = established_pair();
         for seq in 0..5u64 {
