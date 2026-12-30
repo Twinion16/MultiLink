@@ -61,6 +61,12 @@ pub trait System {
     /// A number above those of all intents so far.
     fn next_owner(&mut self, entries: &[Entry]) -> Option<u64>;
 
+    /// Whether the adapter of this resource is certainly gone at the moment.
+    /// An error means that this is unclear.
+    fn adapter_missing(&self, _: Key) -> io::Result<bool> {
+        Ok(false)
+    }
+
     /// The intent is stored and its change comes next.
     fn journaled(&mut self, _: &Entry) -> Result<(), Failure> {
         Ok(())
@@ -233,11 +239,13 @@ impl<S: System> Session<S> {
             if self.system.fails(Fault::Undo(i)) {
                 return Err(Failure::Rollback);
             }
-            self.system
-                .write(&entry.change.undo(), entry.prior_owner)
-                .map_err(|_| Failure::Rollback)?;
-            if read(&self.system)? != entry.change.before {
-                return Err(Failure::Rollback);
+            if !self.cannot_return(&entry.change)? {
+                self.system
+                    .write(&entry.change.undo(), entry.prior_owner)
+                    .map_err(|_| Failure::Rollback)?;
+                if read(&self.system)? != entry.change.before {
+                    return Err(Failure::Rollback);
+                }
             }
         }
         // A foreign replacement on this adapter also needs the bypass
@@ -249,6 +257,17 @@ impl<S: System> Session<S> {
             Some(journal) => journal.retire(entry.owner),
             None => Ok(()),
         }
+    }
+
+    /// We removed our own route to an old server, and its adapter is gone.
+    /// Nobody misses this route, and Windows could not add it.
+    fn cannot_return(&self, removed: &Change) -> Result<bool, Failure> {
+        let (Key::Route(_, _, 32, _), None) = (removed.key, &removed.after) else {
+            return Ok(false);
+        };
+        self.system
+            .adapter_missing(removed.key)
+            .map_err(|_| Failure::Rollback)
     }
 }
 

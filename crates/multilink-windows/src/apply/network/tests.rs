@@ -20,8 +20,14 @@ struct Simulated {
     fails_at: Option<usize>,
     /// Then it has no effect either.
     without_effect: bool,
-    /// Adapters that are gone. Windows does not know their identity any more.
+    /// Adapters that are gone.
     gone: BTreeSet<Interface>,
+    /// Windows can keep the identity of an adapter that is gone.
+    remembers_gone: bool,
+    /// Windows does not say whether an adapter is there.
+    unclear: bool,
+    /// This adapter disappears just before the action with this number.
+    disappears_at: Option<(Interface, usize)>,
 }
 
 impl Simulated {
@@ -34,6 +40,9 @@ impl Simulated {
             fails_at: None,
             without_effect: false,
             gone: BTreeSet::new(),
+            remembers_gone: false,
+            unclear: false,
+            disappears_at: None,
         }
     }
 
@@ -81,7 +90,7 @@ impl Os for Simulated {
     }
 
     fn origin(&self, key: Key) -> io::Result<Origin> {
-        if self.gone.contains(&key.interface()) {
+        if self.gone.contains(&key.interface()) && !self.remembers_gone {
             return Err(ErrorKind::NotFound.into());
         }
         Ok(Origin {
@@ -94,9 +103,28 @@ impl Os for Simulated {
         })
     }
 
+    fn present(&self, interface: Interface) -> io::Result<bool> {
+        match self.unclear {
+            true => Err(ErrorKind::Other.into()),
+            false => Ok(!self.gone.contains(&interface)),
+        }
+    }
+
     fn act(&mut self, action: &Action) -> io::Result<()> {
         self.actions += 1;
         self.uptime += 1;
+        if let Some((interface, at)) = self.disappears_at
+            && at == self.actions
+        {
+            self.adapter_disappears(interface);
+        }
+        if let Action::AddRoute(Route { interface, .. }, _)
+        | Action::RemoveRoute(Route { interface, .. })
+        | Action::AddAddress(interface, ..) = action
+            && self.gone.contains(interface)
+        {
+            return Err(ErrorKind::NotFound.into());
+        }
         let fails = self.fails_at == Some(self.actions);
         if fails && self.without_effect {
             return Err(ErrorKind::Other.into());
@@ -222,6 +250,13 @@ fn a_failed_step_is_undone_even_if_it_had_an_effect() {
     }
 }
 
+/// Add two new routes on the adapters 20 and 40, then remove the old ones.
+fn other_server(connected: &Snapshot, plan: &Plan) -> Plan {
+    let mut cfg = config();
+    cfg.server = [203, 0, 113, 9].into();
+    Plan::replace_server(&cfg, connected, plan).unwrap()
+}
+
 /// Connect and change the server an hour later. Its old routes are removed.
 fn changed_server(
     dir: &Temp,
@@ -232,9 +267,7 @@ fn changed_server(
     let mut s = open(Simulated::new(&initial), dir).unwrap();
     s.apply(&plan).unwrap();
     let connected = os(&s).values();
-    let mut cfg = config();
-    cfg.server = [203, 0, 113, 9].into();
-    let delta = Plan::replace_server(&cfg, &connected, &plan).unwrap();
+    let delta = other_server(&connected, &plan);
     let system = os_mut(&mut s);
     system.uptime += 3600;
     system.without_effect = without_effect;
@@ -512,6 +545,167 @@ fn memory_ends_with_the_intent(key: Key, value: Value) {
     );
     network.os.user_adds(key, value.clone());
     assert_eq!(network.owner(key, &[removed]), Ok(None));
+}
+
+/// Windows can forget an adapter that is gone, or know it and refuse routes.
+#[test]
+fn an_old_server_route_is_not_restored_on_a_missing_adapter() {
+    let initial = fixture().0;
+    for remembers in [false, true] {
+        for gone in [&[20][..], &[40], &[20, 40]] {
+            let dir = Temp::new();
+            let (mut s, _) = changed_server(&dir, None, false);
+            let system = os_mut(&mut s);
+            system.remembers_gone = remembers;
+            for adapter in gone {
+                system.adapter_disappears(*adapter);
+            }
+            assert_eq!(s.cleanup(), Ok(()), "{gone:?} {remembers}");
+            assert_eq!(os(&s).values(), initial);
+            assert_eq!(s.pending(), 0);
+            // The numbers of these intents are used again.
+            assert!(s.system.written.is_empty());
+
+            // The phone is back, and nothing stops the next connection.
+            os_mut(&mut s).gone.clear();
+            s.apply(&fixture().1).unwrap();
+            s.cleanup().unwrap();
+            assert_eq!(os(&s).values(), initial);
+            let after = os(&s).clone();
+            drop(s);
+            assert_eq!(open(after, &dir).unwrap().pending(), 0);
+        }
+    }
+}
+
+#[test]
+fn an_unclear_adapter_keeps_the_intent() {
+    for remembers in [false, true] {
+        // Also if the phone is there all the time.
+        for (unplugged, phone_returns) in [(true, false), (true, true), (false, false)] {
+            let dir = Temp::new();
+            let (mut s, _) = changed_server(&dir, None, false);
+            let system = os_mut(&mut s);
+            system.remembers_gone = remembers;
+            system.unclear = true;
+            if unplugged {
+                system.adapter_disappears(20);
+                system.adapter_disappears(40);
+            }
+            for _ in 0..2 {
+                assert_eq!(s.cleanup(), Err(Failure::Rollback));
+                // Both intents of each old route.
+                assert_eq!(s.pending(), 4);
+            }
+            let system = os_mut(&mut s);
+            system.unclear = false;
+            if phone_returns {
+                system.gone.clear();
+            }
+            assert_eq!(s.cleanup(), Ok(()));
+            assert_eq!(os(&s).values(), fixture().0);
+            assert_eq!(s.pending(), 0);
+        }
+    }
+}
+
+#[test]
+fn nothing_but_an_old_server_route_is_skipped_on_a_missing_adapter() {
+    let (initial, plan) = fixture();
+    // Something else that was removed, on our own adapter.
+    for index in [0, plan.steps().len() - 1] {
+        let dir = Temp::new();
+        let mut s = open(Simulated::new(&initial), &dir).unwrap();
+        s.apply(&plan).unwrap();
+        s.apply_step(0, &plan.steps()[index].undo()).unwrap();
+        let system = os_mut(&mut s);
+        system.remembers_gone = true;
+        system.adapter_disappears(101);
+        assert_eq!(s.cleanup(), Err(Failure::Rollback), "{index}");
+        assert!(s.pending() > 0);
+    }
+
+    // A route that Windows still lists must be removed, not forgotten.
+    let dir = Temp::new();
+    let mut s = open(Simulated::new(&initial), &dir).unwrap();
+    s.apply(&plan).unwrap();
+    let system = os_mut(&mut s);
+    system.remembers_gone = true;
+    system.gone.insert(20);
+    assert_eq!(s.cleanup(), Err(Failure::Rollback));
+    assert_eq!(s.pending(), 1);
+    os_mut(&mut s).gone.clear();
+    s.cleanup().unwrap();
+    assert_eq!(os(&s).values(), initial);
+}
+
+#[test]
+fn any_failure_on_an_adapter_that_is_there_keeps_the_intent() {
+    let dir = Temp::new();
+    let (mut s, _) = changed_server(&dir, None, false);
+    let before = os(&s).actions;
+    s.cleanup().unwrap();
+    for step in 1..=os(&s).actions - before {
+        for without_effect in [false, true] {
+            let dir = Temp::new();
+            let (mut s, _) = changed_server(&dir, None, false);
+            let system = os_mut(&mut s);
+            system.fails_at = Some(system.actions + step);
+            system.without_effect = without_effect;
+            assert_eq!(s.cleanup(), Err(Failure::Rollback), "action {step}");
+            assert!(s.pending() > 0);
+            assert_eq!(s.cleanup(), Ok(()), "action {step}");
+            assert_eq!(os(&s).values(), fixture().0);
+        }
+    }
+}
+
+/// The phone is unplugged before or during the change and comes back later.
+#[test]
+fn a_server_change_can_fail_while_a_phone_is_missing() {
+    let (initial, plan) = fixture();
+    let old = plan.steps()[2].key;
+    assert_eq!(old.interface(), 20);
+    for remembers in [false, true] {
+        // Unplugged before this action, and the step that fails then.
+        for (unplugged, failed) in [(0, 0), (1, 0), (2, 2), (3, 2), (4, 3)] {
+            let dir = Temp::new();
+            let mut s = open(Simulated::new(&initial), &dir).unwrap();
+            s.apply(&plan).unwrap();
+            let intents = s.pending();
+            let mut expected = os(&s).values();
+            let route = expected[&old].clone();
+            let delta = other_server(&expected, &plan);
+            expected.retain(|key, _| key.interface() != 20);
+
+            let system = os_mut(&mut s);
+            system.uptime += 3600;
+            system.remembers_gone = remembers;
+            match unplugged {
+                0 => system.adapter_disappears(20),
+                n => system.disappears_at = Some((20, system.actions + n)),
+            }
+            // Nothing else fails if the old route was removed in time.
+            system.fails_at = (unplugged == 4).then_some(system.actions + 4);
+            system.without_effect = true;
+            assert_eq!(s.apply(&delta), Err(Failure::Apply(failed)), "{unplugged}");
+            assert_eq!(os(&s).values(), expected);
+            assert_eq!(s.pending(), intents);
+
+            // The session goes on, and the phone returns with its own route.
+            let smaller = Plan::change_mtu(101, &expected, 1200).unwrap();
+            s.apply(&smaller).unwrap();
+            let system = os_mut(&mut s);
+            system.gone.clear();
+            system.uptime += 3600;
+            system.user_adds(old, route.clone());
+            s.cleanup().unwrap();
+            let mut left = initial.clone();
+            left.insert(old, route);
+            assert_eq!(os(&s).values(), left);
+            assert_eq!(s.pending(), 0);
+        }
+    }
 }
 
 fn action(key: Key, before: Option<Value>, after: Option<Value>, on_adapter: bool) -> bool {

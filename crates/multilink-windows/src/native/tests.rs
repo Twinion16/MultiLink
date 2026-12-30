@@ -109,6 +109,46 @@ fn single_values_match_the_snapshot() {
 }
 
 #[test]
+fn only_an_unknown_or_unplugged_adapter_is_missing() {
+    let windows = Windows::new();
+    for (interface, _) in packet_sizes().unwrap() {
+        assert!(windows.present(interface).unwrap());
+    }
+    // An Ethernet adapter with a number that nobody uses.
+    assert!(!windows.present(6 << 48 | 0xFFFFF0 << 24).unwrap());
+    // This names no adapter at all, so Windows cannot answer.
+    windows.present(0).unwrap_err();
+
+    // Windows lists adapters that were unplugged. Disconnected ones are there.
+    let mut table = null_mut();
+    // SAFETY: Windows allocates the table; its rows are copied before it is
+    // freed once.
+    let rows: Vec<MIB_IF_ROW2> = unsafe {
+        status(GetIfTable2(&mut table)).unwrap();
+        let first = (&raw const (*table).Table).cast();
+        let rows = std::slice::from_raw_parts(first, (*table).NumEntries as usize).to_vec();
+        FreeMibTable(table.cast());
+        rows
+    };
+    let mut unplugged = 0;
+    for row in rows {
+        let there = row.OperStatus != IfOperStatusNotPresent;
+        unplugged += usize::from(!there);
+        assert_eq!(windows.present(luid(row.InterfaceLuid)).unwrap(), there);
+    }
+    println!("{unplugged} unplugged adapters");
+}
+
+#[test]
+fn a_missing_adapter_that_is_in_use_is_unclear() {
+    assert!(presence(true, true).unwrap());
+    // Without IPv4, but plugged in.
+    assert!(presence(true, false).unwrap());
+    assert!(!presence(false, false).unwrap());
+    presence(false, true).unwrap_err();
+}
+
+#[test]
 fn writing_is_not_possible() {
     let (key, found) = loopback();
     let change = Change {

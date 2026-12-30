@@ -14,6 +14,10 @@ pub trait Os {
     /// The present moment and the adapter that this resource belongs to.
     fn origin(&self, key: Key) -> io::Result<Origin>;
 
+    /// Whether the adapter is connected to the computer now. An error means
+    /// that this is unclear.
+    fn present(&self, interface: Interface) -> io::Result<bool>;
+
     /// Runs only after the intent is in the journal.
     fn act(&mut self, action: &Action) -> io::Result<()>;
 }
@@ -179,6 +183,15 @@ impl<O: Os> System for Network<O> {
 
     fn origin(&self, key: Key) -> io::Result<Origin> {
         self.os.origin(key)
+    }
+
+    fn adapter_missing(&self, key: Key) -> io::Result<bool> {
+        Ok(!self.os.present(key.interface())?)
+    }
+
+    /// Its number can be used again, so the memory of it must end too.
+    fn retired(&mut self, owner: u64) {
+        self.written.retain(|_, written| written.owner != owner);
     }
 
     fn check(&self, entries: &[Entry]) -> Result<(), Failure> {

@@ -22,7 +22,10 @@ use std::{io, net::Ipv4Addr, ptr::null_mut};
 use windows_sys::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND},
-        NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH},
+        NetworkManagement::{
+            IpHelper::*,
+            Ndis::{IfOperStatusNotPresent, NET_LUID_LH},
+        },
         Networking::WinSock::{AF_INET, SOCKADDR_INET},
         System::{
             Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
@@ -106,11 +109,41 @@ impl Os for Windows {
         })
     }
 
+    /// Windows can keep the name and GUID of an unplugged adapter, so they
+    /// prove nothing. It must say that the device is not there.
+    fn present(&self, interface: Interface) -> io::Result<bool> {
+        let mut row = MIB_IF_ROW2 {
+            InterfaceLuid: NET_LUID_LH { Value: interface },
+            ..Default::default()
+        };
+        // SAFETY: a writable row that names the interface.
+        let device = match unsafe { GetIfEntry2(&mut row) } {
+            ERROR_FILE_NOT_FOUND => false,
+            code => {
+                status(code)?;
+                row.OperStatus != IfOperStatusNotPresent
+            }
+        };
+        let used = packet_sizes()?.iter().any(|(found, _)| *found == interface);
+        presence(device, used)
+    }
+
     fn act(&mut self, _: &Action) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "this version cannot change network settings",
         ))
+    }
+}
+
+/// Whether an adapter is there, from its device and its use for IPv4. A missing
+/// adapter that is in use is a contradiction and decides nothing.
+fn presence(device: bool, used: bool) -> io::Result<bool> {
+    match (device, used) {
+        (false, true) => Err(io::Error::other(
+            "Windows still uses an adapter that it reports as missing",
+        )),
+        _ => Ok(device),
     }
 }
 

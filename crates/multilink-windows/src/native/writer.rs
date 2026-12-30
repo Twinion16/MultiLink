@@ -63,6 +63,10 @@ impl Os for Writer {
         self.read.origin(key)
     }
 
+    fn present(&self, interface: Interface) -> io::Result<bool> {
+        self.read.present(interface)
+    }
+
     fn act(&mut self, action: &Action) -> io::Result<()> {
         match action {
             Action::AddAddress(interface, ip, prefix) => {

@@ -1073,12 +1073,17 @@ a valid Authenticode signature.
 - All filters are added in one transaction, in a group of their own. Each rule works without relying on how Windows combines several conditions of the same kind, because Microsoft describes this differently for different versions.
 - Routes and the address are not permanent. The feature `network-writer` is off by default. The code behind it is compiled on GitHub, never run.
 - The process remembers what it changed itself. The journal alone cannot say this: undoing the removal of a route creates a new route, which is younger than its intent (ADR-0053).
-- The filters belong to the process, not to the adapter, and stay when the adapter disappears. For the filters that this process made, its memory alone proves ownership, so it can remove them without the adapter. Everything else on a missing adapter is still not decided or changed.
+- The filters belong to the process, not to the adapter, and stay when the adapter disappears. For the filters that this process made, its memory alone proves ownership, so it can remove them without the adapter. Everything else on a missing adapter is still not decided or changed, with one exception:
+- **Old server route on a missing adapter:** undoing a server change adds the old `/32` routes again. This step is skipped, and its intent is deleted, only if all of these are true: the undo would add a `/32` route, the route is absent, and Windows confirms that the adapter is missing. Nothing of the user is lost, because MultiLink only removes routes that it made itself (ADR-0053).
+  - An adapter is missing if Windows does not know it or reports its device as not present, and does not use it for IPv4 either. A failed lookup of its GUID or a failed attempt to add the route is not enough, because Windows can remember the GUID of an unplugged adapter.
+  - Any other error or an unclear answer still fails and keeps the intent for a later try.
 **Consequences:**
 - The filters do not cover encrypted DNS (port 443 or 853) that an application sends by itself. Over IPv4 it goes through the tunnel like other traffic, but not to the configured DNS server.
 - Connections that other computers open to this one over IPv6 are not blocked.
 - A server that listens on port 53 cannot be used if DNS goes through the tunnel.
 - If the client crashes between adding and removing a route during a server change, a `/32` route to a server can stay until Windows restarts.
+- A phone that returns later does not get the old server route back by itself. After disconnecting it is not needed. After a failed server change the connection still uses the old server, so the caller has to add this route again before using the phone (PR 4).
+- An adapter that is switched off in Windows, not unplugged, can still count as present. Cleanup then fails until it is switched on again or the process restarts. G3 has to check what Windows reports in this case.
 - Windows can keep the DNS setting of an adapter in the registry after the adapter is gone. It has no effect without the adapter. G3 has to check this.
 **Alternatives:** Windows Firewall rules (stay after a crash and could cut off IPv6 for good), NRPT rules (permanent, and applications can ignore them), disabling IPv6 on the adapters of the user (permanent).
 **Revisit:** G3, with packet captures.
