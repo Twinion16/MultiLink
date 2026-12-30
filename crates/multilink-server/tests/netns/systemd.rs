@@ -184,6 +184,14 @@ fn the_systemd_units_run_the_server_with_few_privileges() {
     assert_eq!(lab.nft_tables(), "");
     assert_eq!(lab.forwarding(), "0");
 
+    // New keys after the old ones were lost or seen.
+    run("cd /etc/multilink && rm server.key server.pub psk.key");
+    install("/usr/local/bin/multilink-server");
+    let new_key = fs::read_to_string("/etc/multilink/server.pub").unwrap();
+    assert_ne!(new_key, public_key);
+    run("systemctl start multilink-server");
+    run("systemctl is-active multilink-network multilink-server");
+
     run(&format!("sh {INSTALL} uninstall --yes"));
     assert!(!succeeds("systemctl cat multilink-server"));
     assert!(!fs::exists("/usr/local/bin/multilink-server").unwrap());

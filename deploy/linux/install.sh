@@ -53,7 +53,7 @@ check_program() {
 
 restart_if_active() {
     is_active || return 0
-    systemctl restart multilink-network multilink-server
+    systemctl restart multilink-network multilink-server || true
     sleep 2
     is_active || fail "the server does not run; see: journalctl -u multilink-server"
     echo "the server was restarted"

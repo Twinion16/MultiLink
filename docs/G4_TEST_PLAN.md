@@ -53,7 +53,7 @@ An estimate from December 2026. Look at the provider's own price page on the day
 
 | | Estimate |
 |---|---|
-| Small server, 2 processors, 4 GB, with IPv4. Example: Hetzner CX23, about 5.99 euros a month or 0.01 euros an hour, without tax. The figures are from comparison pages, not from Hetzner | 2 to 7 euros |
+| Small server, 2 processors, 4 GB, with IPv4. Example: Hetzner CX23, about 5.99 euros a month or 0.01 euros an hour, without tax. The figures are from [comparison](https://costgoat.com/pricing/hetzner) [pages](https://vpsdex.com/en/activity/hetzner-cloud-pricing-2026/), not from Hetzner | 2 to 7 euros |
 | Traffic of the server, about 10 GB | Usually included |
 | Mobile data, up to 4 GB for each phone | Depends on the contract. Can be the most expensive part |
 | Domain, certificates, software | 0 |

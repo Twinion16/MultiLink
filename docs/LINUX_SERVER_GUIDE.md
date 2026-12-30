@@ -8,7 +8,7 @@ How to put the MultiLink server on a Linux machine, keep it running and remove i
 
 | | State |
 |---|---|
-| Install, start, crash, update, rollback, stop, uninstall | Tested on GitHub's Ubuntu machine with its real systemd. The server ran inside a network namespace with emulated links (**local**) |
+| Install, start, crash, update, rollback, new keys, stop, uninstall | Tested on GitHub's Ubuntu machine with its real systemd. The server ran inside a network namespace with emulated links (**local**) |
 | The server runs without root and with one privilege | Tested the same way |
 | Forwarding and NAT rules | Tested in network namespaces |
 | A real server at a provider, a real reboot, Debian 13 with systemd | **Not tested** |
@@ -230,7 +230,7 @@ ssh debian@SERVER sudo cat /etc/multilink/server.toml > server.toml
 
 **Do not back up the two secret files.** If the server is lost, install a new one, copy the two files back and give the new public key and the new shared key to every client. That takes some minutes and no secret lies around on another computer.
 
-**If a key could have been seen by somebody else**, or a computer with the shared key is lost, make new keys at once. The old files are deleted by the first command:
+**If a key could have been seen by somebody else**, or a computer with the shared key is lost, make new keys at once. The second command deletes the old ones **for good**:
 
 ```sh
 sudo systemctl stop multilink-server
