@@ -40,8 +40,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #17 | Project status | Merged |
 | #18 | M4 Windows, first part | Merged |
 | #19 | M3 Linux server | Merged |
-| #20 | M4 one shared device interface | Draft |
-| #21 | M4 fixes from the Wintun review | Draft, needs an independent review |
+| #20 | M4 one shared device interface | Merged |
+| #21 | M4 fixes from the Wintun review | Merged |
+| #22 | M4 repeated check before loading Wintun | Draft, needs a short independent check |
 
 ## Backend bugs
 
@@ -72,6 +73,15 @@ Known limits, not fixed:
 - With 20% loss on both links the sender slows down to about 3 of 20 Mbps (simulated).
 - The caller must pass wall-clock time to both engines, because logins compare it (limit 120 s).
 
+## Findings of the second Wintun review
+
+Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (Sol wrote the first version in PR #18, which another reviewer checked.) All 10 declarations match `wintun.h` 0.14.1, and there are no problems with unloading, teardown, released packets or revocation. Two findings must be closed before G3:
+
+| ID | Severity | Problem | Fixed in | Status |
+|---|---|---|---|---|
+| W1 | Medium (Sol: High) | A matching adapter GUID or driver folder name is accepted as ours without proof | Journal and service PRs: an intent in our protected journal before creation, also for a crash between driver installation and record | Open |
+| W2 | Medium | Another program can add an adapter or driver between the check and the creation | PR #22: the check runs again right before loading and right before creating | Open until PR #22 is checked by someone else and merged |
+
 ## Desktop bugs
 
 | ID | Severity | Problem | Fixed in | Status |
@@ -93,13 +103,14 @@ Known limits, not fixed:
 
 1. Decide ADR-0044 to ADR-0051. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
-3. M4: someone other than the author of PR #21 must review the Wintun code again before G3. Then connect the Windows client to the engine.
+3. M4: connect the Windows client to the engine. Before G3, close W1 and W2 and let someone other than the author check those changes.
 4. Two-phone test, when the phones are available.
 
 ## Log
 
 ### 2026-12-30
 
+- M4: a second independent review of the Wintun code found two more problems, W1 and W2. PR #22 fixes W2 (order tested without Wintun). A tiny gap remains, because Windows cannot lock other programs out.
 - M4: all 8 findings of the Wintun review are addressed in PR #21, but only compiled and tested without Wintun. The owners decided what happens without revocation data: load and log a warning (ADR-0002).
 - M4: the server and the Windows code now share one device interface and one set of rule tests (PR #20). The server also counts damaged packets from the device and goes on.
 - The Wintun code of PR #18 was reviewed by someone who did not write it, as ADR-0002 requires. The declarations match the official ones. There are 8 findings, and one of them blocks G3: [review](https://github.com/Twinion16/MultiLink/pull/18#issuecomment-8202952885).

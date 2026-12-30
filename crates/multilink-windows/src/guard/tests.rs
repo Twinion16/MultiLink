@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::Cell;
+use std::cell::RefCell;
 
 const OURS: u128 = 0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF;
 const OTHER: u128 = 7;
@@ -96,4 +97,62 @@ fn removal_is_confirmed_or_reported() {
 
     let error = confirm_removed(|| Err(ErrorKind::PermissionDenied.into()), || {}).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+}
+
+/// Run the creation steps. The check with the number `fails_at` refuses.
+fn steps(warning: Option<&'static str>, fails_at: usize) -> (Vec<&'static str>, io::Result<()>) {
+    let log = RefCell::new(Vec::new());
+    let note = |step| log.borrow_mut().push(step);
+    let mut checks = 0;
+    let result = create_in_order(
+        || {
+            note("check");
+            checks += 1;
+            if checks == fails_at {
+                return Err(ErrorKind::AlreadyExists.into());
+            }
+            Ok(())
+        },
+        || {
+            note("verify");
+            Ok(((), warning))
+        },
+        &mut |_| note("warn"),
+        |()| {
+            note("load");
+            Ok(())
+        },
+        |()| {
+            note("create");
+            Ok(())
+        },
+    );
+    (log.into_inner(), result)
+}
+
+#[test]
+fn the_check_is_repeated_right_before_loading_and_creating() {
+    let (order, result) = steps(Some("warning"), 0);
+    result.unwrap();
+    assert_eq!(
+        order,
+        [
+            "check", "verify", "warn", "check", "load", "check", "create"
+        ]
+    );
+    let (order, _) = steps(None, 0);
+    assert_eq!(
+        order,
+        ["check", "verify", "check", "load", "check", "create"]
+    );
+}
+
+#[test]
+fn nothing_runs_after_a_refused_check() {
+    let all = ["check", "verify", "warn", "check", "load", "check"];
+    for (fails_at, steps_done) in [(1, 1), (2, 4), (3, 6)] {
+        let (order, result) = steps(Some("warning"), fails_at);
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(order, all[..steps_done], "check {fails_at} refuses");
+    }
 }
