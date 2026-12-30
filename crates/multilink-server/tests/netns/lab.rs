@@ -305,10 +305,6 @@ impl Lab {
         })
     }
 
-    pub fn start_transfer_down(&self, len: usize, limit: Duration) -> JoinHandle<Transfer> {
-        self.transfer(false, len, limit, false)
-    }
-
     pub fn start_transfer_down_traced(&self, len: usize, limit: Duration) -> JoinHandle<Transfer> {
         self.transfer(false, len, limit, true)
     }
