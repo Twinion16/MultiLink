@@ -167,7 +167,11 @@ impl Lab {
         fs::write(self.folder.join("server.toml"), config).unwrap();
     }
 
-    fn space(&self, role: &str) -> String {
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.folder.join(name)
+    }
+
+    pub fn space(&self, role: &str) -> String {
         format!("{}-{role}", self.prefix)
     }
 
@@ -460,6 +464,6 @@ pub fn run(line: &str) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-fn succeeds(line: &str) -> bool {
+pub fn succeeds(line: &str) -> bool {
     command(line).output().unwrap().status.success()
 }
