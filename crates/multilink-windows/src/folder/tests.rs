@@ -231,4 +231,75 @@ mod windows {
         // The same user, but not among the accounts of the installed client.
         acl::check(&file, None).unwrap_err();
     }
+
+    #[test]
+    fn a_private_file_can_be_read() {
+        let dir = Temp::new();
+        fs::write(dir.path().join("client.toml"), b"12345").unwrap();
+        assert_eq!(dir.0.read("client.toml", 5).unwrap(), b"12345");
+        let error = dir.0.read("client.toml", 4).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        let error = dir.0.read("missing", 5).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn only_plain_names_can_be_read() {
+        let dir = Temp::new();
+        let outside = Temp::new();
+        fs::write(outside.path().join("file"), b"x").unwrap();
+        fs::write(dir.path().join("file"), b"x").unwrap();
+        let other = outside.path().file_name().unwrap().to_str().unwrap();
+        for name in [
+            "",
+            ".",
+            "..",
+            "file:stream",
+            "file.",
+            "file ",
+            "NUL",
+            "C:file",
+            &format!(r"..\{other}\file"),
+            &format!("../{other}/file"),
+            outside.path().join("file").to_str().unwrap(),
+        ] {
+            dir.0.read(name, 5).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn a_file_that_others_can_use_is_refused() {
+        let user = current_user();
+        for (rules, allowed) in [
+            (format!("O:{user}D:P(A;;FA;;;{user})(A;;FA;;;OW)"), true),
+            (format!("O:{user}D:P(A;;FA;;;{user})(A;;FR;;;BU)"), false),
+        ] {
+            let dir = Temp::new();
+            let path = dir.path().join("file");
+            // Folders have the same rules, so make one to copy them from.
+            let model = unused();
+            acl::create(&model, &rules).unwrap();
+            let _cleanup = Cleanup(model.clone());
+            fs::write(&path, b"x").unwrap();
+            acl::copy(&model, &path);
+            let read = dir.0.read("file", 5);
+            assert_eq!(read.is_ok(), allowed, "{rules}");
+        }
+    }
+
+    #[test]
+    fn links_and_folders_are_not_read() {
+        let dir = Temp::new();
+        let target = Temp::new();
+        let link = dir.path().join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, target.path()])
+            .stdout(std::process::Stdio::null())
+            .status();
+        assert!(made.unwrap().success());
+        let result = dir.0.read("link", 5);
+        fs::remove_dir(&link).unwrap();
+        result.unwrap_err();
+    }
 }

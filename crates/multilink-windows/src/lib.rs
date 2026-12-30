@@ -58,6 +58,8 @@ impl Link {
 }
 
 pub mod apply;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod connection;
 #[cfg(any(test, all(windows, target_arch = "x86_64", feature = "network-writer")))]
 mod filters;
 mod folder;

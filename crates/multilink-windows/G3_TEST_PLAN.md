@@ -223,6 +223,20 @@ checkpoint. They cover what compiling and simulated tests cannot show.
 | Restart Windows while connected | No address, route or filter of ours is left |
 | Registry below `Tcpip\Parameters\Interfaces` after the adapter is closed | Record whether our DNS value stays, and that a new adapter with the same GUID starts with automatic DNS |
 
+### Checks for the service
+
+The service (`multilinkd`, ADR-0055) has only been compiled for Windows. It
+needs its own review and approval before anybody registers it, also in a VM.
+
+| Check | Expected |
+|---|---|
+| Start, stop and shut down through the service manager | Every state is reported in time. Stopping undoes all changes |
+| End the process while connected, then start the service again | It undoes the leftovers before it accepts a connection |
+| Control it as an administrator, the allowed user, another user, and over the network | Only the first two can. The allowed user cannot read the settings folder |
+| Create the pipe or the folder `%ProgramData%\MultiLink` as a normal user before the service starts | The service refuses to start, and `multilink` refuses the wrong pipe |
+| Change the server without success, then unplug a phone and plug it in again | The phone gets its `/32` route back and carries packets |
+| Remove the `/32` route while a phone carries packets | Notes whether a bound socket needs this route at all |
+
 ### Verification and teardown
 
 Use the VM console. Keep inspection results ephemeral. Test captures at

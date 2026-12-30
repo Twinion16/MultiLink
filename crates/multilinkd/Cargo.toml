@@ -1,0 +1,33 @@
+[package]
+name = "multilinkd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# The real service: creates an adapter and changes Windows network settings.
+# Off by default and never part of tests.
+network-writer = ["multilink-windows/network-writer"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+getrandom.workspace = true
+multilink-client = { path = "../multilink-client", version = "0.1.0" }
+multilink-control.workspace = true
+multilink-engine = { path = "../multilink-engine", version = "0.1.0" }
+multilink-proto.workspace = true
+multilink-windows = { path = "../multilink-windows", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+multilink-core.workspace = true
+windows-sys = { workspace = true, features = [
+  "Win32_Security", "Win32_System_Com", "Win32_System_LibraryLoader",
+  "Win32_System_Services", "Win32_UI_Shell",
+] }

@@ -17,7 +17,7 @@ use multilink_proto::{
 };
 use serde::Deserialize;
 
-use crate::keys::{Secret, read_secret};
+use crate::keys::{Secret, open_secret, read_file};
 
 pub const CONFIG_VERSION: u32 = 1;
 const BPS_PER_MBPS: u64 = 1_000_000;
@@ -131,6 +131,10 @@ impl Config {
         {
             bail!("'{}' cannot be the address of a server", file.server);
         }
+        if file.server.port() == 53 {
+            // The filters that keep DNS inside the tunnel would block it.
+            bail!("the server cannot use port 53, which is only for DNS");
+        }
         let key = decode_key(&file.server_public_key).context("server_public_key")?;
         let tunnel = parse_tunnel(&file.tunnel, server_address)?;
         Ok(Self {
@@ -169,15 +173,20 @@ impl Settings {
         let text = fs::read_to_string(path)
             .with_context(|| format!("cannot read configuration '{shown}'"))?;
         let folder = path.parent().unwrap_or(Path::new("."));
-        let load = || {
-            let config = Config::parse(&text)?;
-            let key = folder.join(&config.private_key_file);
-            let key = read_secret(&key, Secret::PrivateKey).context("private_key_file")?;
-            let psk = folder.join(&config.psk_file);
-            let psk = read_secret(&psk, Secret::Psk).context("psk_file")?;
-            config.with_keys(PrivateKey::from_bytes(*key), Psk::from_bytes(*psk))
-        };
+        let load = || Self::read(&text, |file| read_file(&folder.join(file)));
         load().with_context(|| format!("invalid configuration '{shown}'"))
+    }
+
+    /// Use the text of a configuration file. `file` returns the content of a
+    /// key file that it names. Its errors must not contain this name: somebody
+    /// could have written the key itself there.
+    pub fn read(text: &str, mut file: impl FnMut(&Path) -> Result<Vec<u8>>) -> Result<Self> {
+        let config = Config::parse(text)?;
+        let mut secret = |name, kind| open_secret(&file(name)?, kind);
+        let key =
+            secret(&config.private_key_file, Secret::PrivateKey).context("private_key_file")?;
+        let psk = secret(&config.psk_file, Secret::Psk).context("psk_file")?;
+        config.with_keys(PrivateKey::from_bytes(*key), Psk::from_bytes(*psk))
     }
 
     /// Our public key, which the server configuration has to list.
@@ -337,6 +346,7 @@ mod tests {
                 "address of a server",
             ),
             ("203.0.113.10:51820", "10.77.0.1:51820", "outer address"),
+            ("203.0.113.10:51820", "203.0.113.10:53", "port 53"),
             (&key, "11", "server_public_key"),
             (&key, &own_key, "public key of this client"),
             ("10.77.0.2/24", "10.77.0.2", "must look like"),

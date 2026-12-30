@@ -498,6 +498,7 @@ a valid Authenticode signature.
 - OS-level ACLs; no listening TCP port.
 - Windows-specific code; Linux uses a Unix socket later if needed.
 - Must prevent pipe squatting and validate all messages.
+**Amendment (2026-12-30):** Accepted by both owners: administrators and the user who installed MultiLink may use the pipe, not Network Configuration Operators. Details are in ADR-0055.
 **Alternatives:** localhost TCP (port exposure, auth complexity), shared memory (complex), COM (heavier).
 **Revisit:** If cross-platform IPC is needed for a future Linux client.
 
@@ -1030,7 +1031,7 @@ a valid Authenticode signature.
 **Consequences:**
 - The configured DNS server sees the names that the user looks up, from the address of the server.
 - This decision does not stop leaks by itself. Setting the DNS server in Windows and the temporary filters (ADR-0009, ADR-0027) follow in the next M4 pull requests.
-- The client does not check who can open a key file that somebody else has created. The installer or the service has to protect the folder.
+- The client does not check who can open a key file that somebody else has created. The service reads them only from a protected folder (ADR-0055).
 - Whether Windows keeps two phones with the same address range apart needs a field test.
 **Alternatives:** A DNS proxy on the server (more code and one more exposed service), a built-in list of public DNS servers (a silent fallback), Windows notifications instead of a 2 s check (possible later; the check is needed anyway if a notification is lost).
 
@@ -1053,7 +1054,7 @@ a valid Authenticode signature.
 - If another program installs Wintun within 120 s after our crash, its driver is taken for ours. MultiLink then uses it but does not remove it. Windows gives no better evidence.
 - A route of ours that was changed or created again counts as foreign and stays until the next restart.
 - A driver that Wintun installed later than 120 s, or while the clock was changed, is refused with a message. The user has to remove it.
-- The folder above the journal must be protected as well. The service has to check it, because normal users can create folders in `%ProgramData%`.
+- The folder above the journal must be protected as well. The service checks it, because normal users can create folders in `%ProgramData%`.
 **Alternatives:** Trust the GUID (a copied GUID would be enough), trust the package name (another program with the same Wintun version has the same name), compare values only (would remove identical routes of the user).
 **Revisit:** G3, which must check with the real driver when its package folder appears and what Windows keeps after a crash.
 
@@ -1082,11 +1083,41 @@ a valid Authenticode signature.
 - Connections that other computers open to this one over IPv6 are not blocked.
 - A server that listens on port 53 cannot be used if DNS goes through the tunnel.
 - If the client crashes between adding and removing a route during a server change, a `/32` route to a server can stay until Windows restarts.
-- A phone that returns later does not get the old server route back by itself. After disconnecting it is not needed. After a failed server change the connection still uses the old server, so the caller has to add this route again before using the phone (PR 4).
+- A phone that returns later does not get the old server route back by itself. After disconnecting it is not needed. After a failed server change the connection still uses the old server, so the service adds this route again before it uses the phone (ADR-0055).
 - An adapter that is switched off in Windows, not unplugged, can still count as present. Cleanup then fails until it is switched on again or the process restarts. G3 has to check what Windows reports in this case.
 - Windows can keep the DNS setting of an adapter in the registry after the adapter is gone. It has no effect without the adapter. G3 has to check this.
 **Alternatives:** Windows Firewall rules (stay after a crash and could cut off IPv6 for good), NRPT rules (permanent, and applications can ignore them), disabling IPv6 on the adapters of the user (permanent).
 **Revisit:** G3, with packet captures.
+
+---
+
+## ADR-0055 — Background service and who may control it
+
+**Status:** Who may control it is Accepted (2026-12-30) by both owners. The rest is Proposed (2026-12-30).
+**Context:** Only a process with administrator rights can create the adapter and change routes, but the user should not need these rights every day. The earlier documents allowed Administrators and Network Configuration Operators.
+**Decision (accepted):**
+- Administrators and the Windows user who installed MultiLink may control the service. The user is matched by SID, not by name.
+- This user may only connect, disconnect and see the status. Keys, the server, DNS and security settings need an administrator.
+**Decision (proposed):**
+- `multilinkd` holds the only connection. `multilink` and later the desktop app send it commands over a named pipe (ADR-0025). There are four: status, plan, connect and disconnect. No command takes a path, an address or a setting, so not even an administrator can change settings over the pipe.
+- **Settings** are files in `%ProgramData%\MultiLink`, which only SYSTEM and administrators own and can open. `service.toml` names the adapter GUID and the SID of the allowed user. `client.toml` is the client configuration, with its key files next to it. The service refuses a folder with other rules, links, and names with a path.
+- If the allowed user is missing, unknown or not the SID of one user account, only administrators can control the service.
+- **Pipe:** nobody can open it over the network. The service asks Windows for the account behind every request. The user cannot create a second instance of the pipe, and the command-line tool checks that SYSTEM owns it, so another program cannot pose as the service. A message has at most 4 KiB, and a request at most 5 s.
+- **Confirmation:** connecting needs a plan that lists the changes. A plan is valid once and for 5 minutes. If the networks or settings have changed since, it is refused. Plans and connections are limited to 10 in 10 s.
+- **Cleanup:** the service undoes leftovers when it starts and before every plan and connection. If this fails, it does not connect. It undoes everything when the connection ends, when it stops, and after an internal error.
+- **Returning network:** before the client uses a network, the service adds the missing `/32` route to the server again, with an intent in the journal (ADR-0053). It never replaces a route of the user, and it never uses its own adapter as a network.
+- **Simulation:** `multilinkd simulate` runs the same service with an adapter in memory and a copy of the routes. It has its own pipe, for the current user only, and changes nothing in Windows. The client in it is real and sends packets to the configured server.
+- The part for the Windows service manager and the real adapter needs the feature `network-writer`, which is off by default. It is compiled on GitHub, never run. There is no command to install the service.
+- The log names commands, results and reasons. It has no keys, addresses, account names or packets, and it is limited to two files of 1 MiB.
+**Consequences:**
+- The allowed user can switch the whole computer to the tunnel and back, also for other users.
+- A program that this user starts has the same rights as the user. The confirmation protects against mistakes, not against such a program.
+- Changing the server or the allowed user means editing a file as an administrator. A changed `client.toml` counts from the next connection, a changed `service.toml` after a restart of the service.
+- If somebody deletes the server route again and again, the service adds it again every 2 s.
+- The service does not connect by itself after a restart of Windows.
+- Whether Windows needs the `/32` route at all when a socket is bound to an adapter is a question for G3. If not, this part can go.
+**Alternatives:** Network Configuration Operators (a group that no user knows and that allows more), a password (one more secret), settings over the pipe (more code with administrator rights), the crates `windows-service` and Tokio (more dependencies for a few calls).
+**Revisit:** M7, when an installer writes `service.toml` and registers the service.
 
 ---
 
@@ -1137,6 +1168,8 @@ a valid Authenticode signature.
 | 2026-12-30 | IPv4 only, with temporary filters against IPv6 and DNS leaks | Accepted | ADR-0009 amendment; decided by both owners |
 | 2026-12-30 | No kill switch in v1; traffic is unprotected after a crash | Accepted | ADR-0027 amendment; decided by both owners |
 | 2026-12-30 | Short list of what the client may change in Windows | Proposed | ADR-0054; simulated, the Windows calls are compiled only |
+| 2026-12-30 | Administrators and the installing user, matched by SID, may control the service. The user may only connect, disconnect and see the status | Accepted | ADR-0055, amends ADR-0025; decided by both owners |
+| 2026-12-30 | Service with four commands, protected settings files and a separate simulation | Proposed | ADR-0055; simulated, the part for the Windows service manager is compiled only |
 | 2026-11-24 | Windows 11 only v1 | Proposed | Revisit after v1 |
 
 ---

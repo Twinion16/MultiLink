@@ -1,3 +1,5 @@
+mod service;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use multilink_core::{
@@ -11,7 +13,7 @@ use std::process::ExitCode;
 #[command(
     name = "multilink",
     version,
-    about = "MultiLink - Windows network discovery, diagnostics, and interface-bound probes (M1)"
+    about = "MultiLink - control the MultiLink service and examine the networks of Windows"
 )]
 struct Cli {
     /// Read-only JSON configuration file (default: %APPDATA%\MultiLink\config.json if present)
@@ -20,12 +22,17 @@ struct Cli {
     /// Override adapter classification (repeatable; SELECTOR=CLASS)
     #[arg(long = "override", global = true, value_name = "SELECTOR=CLASS")]
     class_overrides: Vec<String>,
+    /// Control `multilinkd simulate` instead of the installed service
+    #[arg(long, global = true)]
+    simulation: bool,
     #[command(subcommand)]
     command: Commands,
 }
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    #[command(flatten)]
+    Service(service::Command),
     /// Discover adapters, routes, DNS, and default routes (read-only)
     Discover {
         /// Emit machine-readable JSON
@@ -235,6 +242,14 @@ fn build_probe_targets(
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result: Result<ExitCode> = (|| {
+        if let Commands::Service(command) = cli.command {
+            let mut service = service::Service {
+                simulation: cli.simulation,
+            };
+            let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout());
+            let done = service::run(command, &mut service, &mut input, &mut out)?;
+            return Ok(ExitCode::from(if done { 0 } else { 2 }));
+        }
         let config = Config::load_effective(cli.config.as_deref())?;
         let mut class_overrides = config.into_overrides();
         for raw in &cli.class_overrides {
@@ -243,6 +258,7 @@ fn main() -> ExitCode {
         let options = DiscoveryOptions { class_overrides };
 
         let code = match cli.command {
+            Commands::Service(_) => unreachable!("handled above"),
             Commands::Discover { json } => {
                 let snap = discover_with_options(&options)?;
                 if json {

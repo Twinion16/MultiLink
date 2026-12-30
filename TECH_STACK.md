@@ -255,8 +255,8 @@ The full handshake and packet formats are in [docs/PROTOCOL.md](docs/PROTOCOL.md
 | UDP ICMP behavior | `SIO_UDP_CONNRESET = FALSE` | Prevent port-unreachable from killing the socket |
 | DNS | `SetInterfaceDnsSettings` | Windows 10 build 19041+; Win11 supported |
 | Key protection | DPAPI `CryptProtectData` / `CryptUnprotectData` | Machine scope for the service; ACL-protected file |
-| Service | Service Control Manager via `windows-service` | LocalSystem; recovery actions; clean stop |
-| IPC | Named pipe via Tokio + Windows security descriptor | ACL restricted to Administrators and Network Configuration Operators |
+| Service | Service Control Manager via `windows-sys` | LocalSystem; recovery actions; clean stop |
+| IPC | Named pipe via `windows-sys` + Windows security descriptor | For administrators and the user who installed MultiLink (ADR-0055) |
 
 ### 6.2 Wintun
 

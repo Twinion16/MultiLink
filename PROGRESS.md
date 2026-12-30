@@ -12,7 +12,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | M1 Discovery tool | Code done; two-phone test pending |
 | M2 Protocol core and simulator | Code done; fuzz tests pending |
 | M3 Real networking | Linux server merged; tested locally only |
-| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service missing; needs approval gate G3 |
+| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service and its commands written and simulated, never installed; needs approval gate G3 |
 | M5 Server and phone field tests | Not started; needs approval gate G4 |
 | M6 Desktop app | In progress: UI merged; not connected to the engine |
 | M7 Installer and release | Not started; needs approval gate G5 |
@@ -46,7 +46,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #26 | Cleanup: keys in error messages, returning socket errors | Merged |
 | #22 | M4 repeated check before loading Wintun | Merged |
 | #24 | M4 journal and reading Windows settings | Merged |
-| #25 | M4 changing Windows settings | Draft. W3 and W4 are fixed there. Both fixes need a check |
+| #25 | M4 changing Windows settings | Merged. The fixes for W3 and W4 still need a check |
+| #27 | M4 background service and its commands | Draft |
 
 ## Backend bugs
 
@@ -92,8 +93,8 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 | ID | Severity | Problem | Fixed in | Status |
 |---|---|---|---|---|
-| W3 | High | If our adapter disappears while connected, cleanup can never remove the filters. IPv6 and DNS stay blocked until the process ends. Found by the review of PR #25 | PR #25: the process remembers its own filters and removes them without the adapter | Fixed (simulated), open until someone else checks it |
-| W4 | Medium | After a server change, an adapter of the user disappears, for example a phone is unplugged. Cleanup cannot put back the old server route on it and fails every time. A new connection is refused until the adapter is back or the process restarts. The filters are removed, so the normal connections work | PR #25: this route is skipped, but only if Windows confirms that the adapter is missing (ADR-0054) | Fixed (simulated), open until someone else checks it |
+| W3 | High | If our adapter disappears while connected, cleanup can never remove the filters. IPv6 and DNS stay blocked until the process ends. Found by the review of PR #25 | PR #25: the process remembers its own filters and removes them without the adapter | Merged (simulated), open until someone else checks it |
+| W4 | Medium | After a server change, an adapter of the user disappears, for example a phone is unplugged. Cleanup cannot put back the old server route on it and fails every time. A new connection is refused until the adapter is back or the process restarts. The filters are removed, so the normal connections work | PR #25: this route is skipped, but only if Windows confirms that the adapter is missing (ADR-0054) | Merged (simulated), open until someone else checks it |
 
 ## Desktop bugs
 
@@ -116,13 +117,17 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 1. Decide ADR-0044, ADR-0045, ADR-0046 and ADR-0048. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
-3. M4: connect the Windows client to the engine. Before G3, close W1, W2, W3 and W4 and let someone other than the author check those changes.
+3. M4: decide the proposed parts of ADR-0052, ADR-0053, ADR-0054 and ADR-0055. Before G3, close W1, W2, W3 and W4 and let someone other than the author check those changes and the service. Then write the manual test for G3.
 4. Two-phone test, when the phones are available.
 
 ## Log
 
 ### 2026-12-30
 
+- M4: the background service is written (PR #27, simulated). `multilink status`, `connect` and `disconnect` control it over a named pipe. Administrators and the user who installed MultiLink may do this, and this user may do nothing else (decision of both owners, ADR-0055). After a crash the service undoes the leftovers before it connects again. The part for the Windows service manager is compiled, never run, and nothing installs it.
+- M4: a phone that comes back gets its route to the server again, also after a failed server change (simulated). This was the open limit of PR #25.
+- Found while writing PR #27 and fixed there: leftovers of an earlier run could block every new connection plan, and a wrong LUID in the configuration could make the client use the tunnel itself as a network.
+- M4: PR #25 is merged. W3 and W4 stay open until someone other than the author has checked the fixes. W1 stays open until Sol has checked it again.
 - M4: W4 is fixed in PR #25 (simulated, plus a read-only test on Windows). Cleanup no longer fails when a phone was unplugged after a server change. The old route is skipped only if Windows confirms that the adapter is missing. Any other error or an unclear answer keeps the intent. W1 stays open until Sol has checked it again.
 - PR #26 is merged. PR #25 now contains `main`.
 - M4: the review of PR #25 found W3, which is fixed there (simulated). The simulated Windows now forgets the identity of an adapter that is gone, like the real one, also in the crash tests. A rule without conditions passes a null pointer to Windows. W4 was found on the way.

@@ -234,9 +234,10 @@ Rules:
 
 - The UI never requests elevation for normal operation. If an operation needs privilege, it asks the service.
 - The service exposes a **narrow** IPC API. It does not accept arbitrary file paths, shell commands, DLL paths or raw packets from the UI.
-- The named pipe ACL is restricted to Administrators and Network Configuration Operators. The service creates the pipe with a security descriptor; it does not rely on default DACLs.
+- Administrators and the Windows user who installed MultiLink (matched by SID) can use the named pipe. This user may only connect, disconnect and see the status (ADR-0055). The service creates the pipe with a security descriptor; it does not rely on default DACLs.
 - The service validates every message length, enum and string. It rejects unknown commands.
-- The service logs control-plane actions (connect, disconnect, config change) without secrets.
+- The service has no command that changes keys, the server, DNS or security settings. They are files that only administrators can change.
+- The service logs control-plane actions (plan, connect, disconnect, refused commands) without secrets.
 - The service does not run a shell, `cmd.exe`, PowerShell or `netsh` with user-controlled arguments. Use APIs.
 
 ### 8.2 Linux server

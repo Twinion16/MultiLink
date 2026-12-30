@@ -1,14 +1,14 @@
 //! Rules for a real system. It has no labels that say who made something, so
 //! this compares what exists with the journal and with what this process did.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use super::{Entry, Failure, Origin, System, evidence::is_ours};
 use crate::plan::{Change, Interface, Key, Value};
 use std::{collections::BTreeMap, io, net::Ipv4Addr};
 
 /// The few questions and actions that need the real system.
-pub trait Os {
+pub trait Os: Send {
     fn find(&self, key: Key) -> io::Result<Option<Found>>;
 
     /// The present moment and the adapter that this resource belongs to.
