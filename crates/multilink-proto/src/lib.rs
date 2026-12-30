@@ -17,10 +17,10 @@ pub mod transport;
 
 pub use codec::{
     Body, Capabilities, EncryptedFrame, ErrorCode, ErrorMessage, InitPayload, InnerPacket,
-    InnerType, OuterFrame, OuterType, PathAck, PathAckStatus, PathHello, Ping, Pong,
-    ResponsePayload, SessionClose, SessionCloseReason, decode_handshake_init_payload,
-    decode_handshake_response_payload, decode_outer_frame, encode_handshake_init_payload,
-    encode_handshake_response_payload, encode_outer_frame,
+    InnerType, OuterFrame, OuterType, PathAck, PathAckStatus, PathChallenge, PathHello,
+    PathResponse, Ping, Pong, ResponsePayload, SessionClose, SessionCloseReason,
+    decode_handshake_init_payload, decode_handshake_response_payload, decode_outer_frame,
+    encode_handshake_init_payload, encode_handshake_response_payload, encode_outer_frame,
 };
 pub use error::{CodecError, HandshakeError, ReorderError, SchedulerError, TransportError};
 pub use handshake::{

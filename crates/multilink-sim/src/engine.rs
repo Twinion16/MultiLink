@@ -21,7 +21,7 @@ use crate::config::{SimConfig, SourceConfig};
 use crate::error::SimError;
 use crate::model::{
     IPV4_TUNNEL_OVERHEAD, IPV4_UDP_OVERHEAD, OutageWindow, PROTOCOL_OVERHEAD, PacketKind,
-    PathDropReason, PathEnqueueResult, PathModel, PathSpec,
+    PathDropReason, PathEnqueueResult, PathModel,
 };
 use crate::report::{
     HandshakeReport, HealthTransition, LatencyReport, PathReport, ReorderReport, SchedulerReport,
@@ -54,6 +54,8 @@ struct PathRuntime {
     last_pong_at_us: Option<u64>,
     path_hellos_sent: u64,
     path_acks_received: u64,
+    validated: bool,
+    pending_proof: Option<([u8; 8], u64, Option<u64>)>,
     pending_ping: Option<PendingPing>,
     /// Client datagrams offered on this path in the current session. `PING`
     /// reports this counter (including the PING itself) to the server.
@@ -82,6 +84,8 @@ impl PathRuntime {
             last_pong_at_us: None,
             path_hellos_sent: 0,
             path_acks_received: 0,
+            validated: false,
+            pending_proof: None,
             pending_ping: None,
             tx_path_seq: 0,
             server_rx_datagrams: 0,
@@ -97,6 +101,8 @@ impl PathRuntime {
     }
 
     fn reset_for_session(&mut self) {
+        self.validated = false;
+        self.pending_proof = None;
         self.pending_ping = None;
         self.tx_path_seq = 0;
         self.server_rx_datagrams = 0;
@@ -111,6 +117,14 @@ impl PathRuntime {
 enum EventKind {
     Source,
     Heartbeat,
+    SetupDeadline {
+        generation: u32,
+    },
+    RetryHello {
+        path_id: u8,
+        generation: u32,
+        delay_us: u64,
+    },
     ServerDownStart,
     ReconnectAttempt,
     ReorderTimer {
@@ -168,6 +182,8 @@ impl Ord for Scheduled {
 struct Engine {
     cfg: SimConfig,
     rng: Rng,
+    // A retry must not consume random draws from the simulated link model.
+    challenge_rng: Rng,
     initial_seed: u64,
     now_us: u64,
     events: BinaryHeap<Scheduled>,
@@ -259,6 +275,7 @@ pub fn simulate(cfg: &SimConfig, seed: u64) -> Result<SimReport, SimError> {
     let mut engine = Engine {
         cfg: cfg.clone(),
         rng: Rng::new(seed),
+        challenge_rng: Rng::new(seed ^ u64::from_be_bytes(*b"validate")),
         initial_seed: seed,
         now_us: 0,
         events: BinaryHeap::new(),
@@ -558,7 +575,7 @@ impl Engine {
             session_id,
             server_time_us: now,
             accepted_mtu: DEFAULT_INNER_MTU,
-            server_capabilities: Capabilities(Capabilities::IPV4 | Capabilities::IPV6),
+            server_capabilities: Capabilities(Capabilities::V1_CLIENT.bits() | Capabilities::IPV6),
             server_label: SIM_SERVER_LABEL.to_owned(),
         })?;
         let client_established = initiator.finish(&response.frame, now)?;
@@ -589,21 +606,7 @@ impl Engine {
                 entry.1 = entry.1.saturating_add(snapshot.scheduled_bytes);
             }
         }
-        let specs: Vec<PathSpec> = self
-            .paths
-            .values()
-            .map(|model| model.spec.clone())
-            .collect();
-        let mut scheduler = PathScheduler::new(self.cfg.scheduler.clone())?;
-        for spec in &specs {
-            let path_config = if spec.backup {
-                PathConfig::backup(spec.id, spec.capacity_bps, spec.rtt_us)
-            } else {
-                PathConfig::new(spec.id, spec.capacity_bps, spec.rtt_us)
-            };
-            scheduler.register_path(path_config, now)?;
-        }
-        self.scheduler = scheduler;
+        self.scheduler = PathScheduler::new(self.cfg.scheduler.clone())?;
         self.reorder = ReorderBuffer::new(self.cfg.reorder)?;
         self.reorder_timer_deadline = None;
         self.seq_path.clear();
@@ -631,6 +634,13 @@ impl Engine {
         self.server_transport = Some(server);
         self.current_session_id = session_id;
         self.session_active = true;
+        let budget = self.cfg.heartbeat_interval_us.max(1).saturating_mul(3);
+        self.push_event(
+            now.saturating_add(budget),
+            EventKind::SetupDeadline {
+                generation: self.generation,
+            },
+        );
         self.sessions_established = self.sessions_established.saturating_add(1);
         if is_reconnect {
             self.reconnecting = false;
@@ -640,9 +650,7 @@ impl Engine {
 
         for path_id in ids {
             self.send_path_hello(path_id, now)?;
-            if self.cfg.heartbeats {
-                self.send_ping(path_id, now)?;
-            }
+            self.retry_hello(path_id, now, 250_000);
         }
         Ok(())
     }
@@ -657,6 +665,32 @@ impl Engine {
     fn handle_event(&mut self, kind: EventKind) -> Result<(), SimError> {
         match kind {
             EventKind::Source => self.handle_source(self.now_us),
+            EventKind::SetupDeadline { generation } => {
+                if generation == self.generation && self.session_active {
+                    for id in self.runtime.keys().copied().collect::<Vec<_>>() {
+                        if self.scheduler.health(id).is_none() {
+                            // An unvalidated link is unusable, even though
+                            // there is no scheduler entry to miss a PONG.
+                            self.mark_health(id, HealthState::Dead, "setup_timeout", self.now_us)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            EventKind::RetryHello {
+                path_id,
+                generation,
+                delay_us,
+            } => {
+                if self.session_active
+                    && generation == self.generation
+                    && self.scheduler.health(path_id).is_none()
+                {
+                    self.send_path_hello(path_id, self.now_us)?;
+                    self.retry_hello(path_id, self.now_us, (delay_us * 2).min(4_000_000));
+                }
+                Ok(())
+            }
             EventKind::Heartbeat => self.handle_heartbeat(self.now_us),
             EventKind::ServerDownStart => {
                 if self.is_server_down(self.now_us) {
@@ -721,6 +755,16 @@ impl Engine {
         let Some(new_health) = self.scheduler.health(path_id) else {
             return Ok(());
         };
+        self.mark_health(path_id, new_health, cause, now_us)
+    }
+
+    fn mark_health(
+        &mut self,
+        path_id: u8,
+        new_health: HealthState,
+        cause: &str,
+        now_us: u64,
+    ) -> Result<(), SimError> {
         let Some(runtime) = self.runtime.get_mut(&path_id) else {
             return Ok(());
         };
@@ -809,6 +853,9 @@ impl Engine {
         if self.session_active {
             let ids: Vec<u8> = self.runtime.keys().copied().collect();
             for path_id in ids {
+                if self.scheduler.health(path_id).is_none() {
+                    continue;
+                }
                 let has_pending = self
                     .runtime
                     .get(&path_id)
@@ -898,6 +945,72 @@ impl Engine {
         Ok(())
     }
 
+    fn retry_hello(&mut self, path_id: u8, now_us: u64, delay_us: u64) {
+        self.push_event(
+            now_us.saturating_add(delay_us),
+            EventKind::RetryHello {
+                path_id,
+                generation: self.generation,
+                delay_us,
+            },
+        );
+    }
+
+    fn register_validated(&mut self, path_id: u8, now_us: u64) -> Result<(), SimError> {
+        let spec = &self
+            .paths
+            .get(&path_id)
+            .ok_or_else(|| SimError("unknown validation path".into()))?
+            .spec;
+        let config = if spec.backup {
+            PathConfig::backup(path_id, spec.capacity_bps, spec.rtt_us)
+        } else {
+            PathConfig::new(path_id, spec.capacity_bps, spec.rtt_us)
+        };
+        self.scheduler.register_path(config, now_us)?;
+        Ok(())
+    }
+
+    // The virtual link ID stands for one source address. Use a seeded token
+    // for repeatability; only the live engine generates cryptographic tokens.
+    fn check_proof(&mut self, id: u8, body: Body, now: u64) -> Result<bool, SimError> {
+        let Some(runtime) = self.runtime.get_mut(&id) else {
+            return Ok(false);
+        };
+        match body {
+            Body::PathHello(_) if runtime.validated => Ok(true),
+            Body::PathHello(_) => {
+                if runtime
+                    .pending_proof
+                    .is_none_or(|(_, since, _)| now.saturating_sub(since) >= 5_000_000)
+                {
+                    let mut token = [0; 8];
+                    self.challenge_rng.fill_bytes(&mut token);
+                    runtime.pending_proof = Some((token, now, None));
+                }
+                let Some((token, _, last)) = &mut runtime.pending_proof else {
+                    return Ok(false);
+                };
+                if last.is_none_or(|at| now.saturating_sub(at) >= 250_000) {
+                    *last = Some(now);
+                    let proof = multilink_proto::PathChallenge { token: *token };
+                    self.send_server_control(id, Body::PathChallenge(proof), now)?;
+                }
+                Ok(false)
+            }
+            Body::PathResponse(reply)
+                if runtime.pending_proof.is_some_and(|(token, since, _)| {
+                    reply.token == token && now.saturating_sub(since) < 5_000_000
+                }) =>
+            {
+                runtime.pending_proof = None;
+                runtime.validated = true;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn send_path_hello(&mut self, path_id: u8, now_us: u64) -> Result<(), SimError> {
         if !self.runtime.contains_key(&path_id) {
             return Ok(());
@@ -922,13 +1035,14 @@ impl Engine {
         now_us: u64,
         kind: PacketKind,
     ) -> Result<(), SimError> {
+        let measured = matches!(body, Body::Ping(_) | Body::Pong(_));
         let inner_len = body.encode_payload()?.len();
         let packet = InnerPacket::new(path_id, now_us, body);
         let Some(transport) = self.client_transport.as_mut() else {
             return Ok(());
         };
         let datagram = transport.send(&packet)?;
-        if let Some(runtime) = self.runtime.get_mut(&path_id) {
+        if measured && let Some(runtime) = self.runtime.get_mut(&path_id) {
             runtime.tx_path_seq = runtime.tx_path_seq.saturating_add(1);
         }
         let enqueue = {
@@ -1186,7 +1300,9 @@ impl Engine {
             other_body => {
                 let steps = self.reorder.note_control(opened.seq, now_us);
                 self.handle_reorder_steps(steps, now_us)?;
-                if let Some(runtime) = self.runtime.get_mut(&opened_path) {
+                if matches!(other_body, Body::Ping(_) | Body::Pong(_))
+                    && let Some(runtime) = self.runtime.get_mut(&opened_path)
+                {
                     runtime.server_rx_datagrams = runtime.server_rx_datagrams.saturating_add(1);
                 }
                 self.controls_processed = self.controls_processed.saturating_add(1);
@@ -1208,18 +1324,21 @@ impl Engine {
                         };
                         self.send_server_control(opened_path, Body::Pong(pong), now_us)?;
                     }
-                    Body::PathHello(hello) => {
-                        let ack = PathAck {
-                            path_id: hello.path_id,
-                            status: PathAckStatus::Accepted,
-                            observed_ip: ipv4_mapped(DEFAULT_SERVER_IPV4),
-                            observed_port: DEFAULT_PORT.saturating_add(u16::from(hello.path_id)),
-                            server_mtu: DEFAULT_INNER_MTU,
-                            server_time_us: now_us,
-                        };
-                        self.send_server_control(opened_path, Body::PathAck(ack), now_us)?;
+                    Body::PathHello(_) | Body::PathResponse(_) => {
+                        if self.check_proof(opened_path, other_body, now_us)? {
+                            let ack = PathAck {
+                                path_id: opened_path,
+                                status: PathAckStatus::Accepted,
+                                observed_ip: ipv4_mapped(DEFAULT_SERVER_IPV4),
+                                observed_port: DEFAULT_PORT.saturating_add(u16::from(opened_path)),
+                                server_mtu: DEFAULT_INNER_MTU,
+                                server_time_us: now_us,
+                            };
+                            self.send_server_control(opened_path, Body::PathAck(ack), now_us)?;
+                        }
                     }
-                    Body::PathAck(_)
+                    Body::PathChallenge(_)
+                    | Body::PathAck(_)
                     | Body::Pong(_)
                     | Body::PathClose
                     | Body::SessionClose(_)
@@ -1253,9 +1372,25 @@ impl Engine {
                     self.controls_processed = self.controls_processed.saturating_add(1);
                     self.handle_pong(path_id, pong, now_us)?;
                 }
+                Body::PathChallenge(challenge) => {
+                    self.controls_processed = self.controls_processed.saturating_add(1);
+                    let body = Body::PathResponse(multilink_proto::PathResponse {
+                        token: challenge.token,
+                    });
+                    self.client_send_body(path_id, body, now_us, PacketKind::Control)?;
+                }
                 Body::PathAck(ack) => {
                     self.controls_processed = self.controls_processed.saturating_add(1);
-                    if ack.path_id == path_id {
+                    if ack.path_id == path_id
+                        && ack.status == PathAckStatus::Accepted
+                        && self.runtime.get(&path_id).is_some_and(|r| r.validated)
+                    {
+                        if self.scheduler.health(path_id).is_none() {
+                            self.register_validated(path_id, now_us)?;
+                            if self.cfg.heartbeats {
+                                self.send_ping(path_id, now_us)?;
+                            }
+                        }
                         if let Some(runtime) = self.runtime.get_mut(&path_id) {
                             runtime.path_acks_received =
                                 runtime.path_acks_received.saturating_add(1);
@@ -1469,11 +1604,7 @@ impl Engine {
                     "missing runtime state for path {path_id}"
                 )));
             };
-            let Some(snapshot) = snapshots.get(path_id) else {
-                return Err(SimError(format!(
-                    "missing scheduler snapshot for path {path_id}"
-                )));
-            };
+            let snapshot = snapshots.get(path_id);
             let stats = model.stats();
             let prior = self.prior_scheduled.get(path_id).copied().unwrap_or((0, 0));
             path_reports.push(PathReport {
@@ -1481,8 +1612,12 @@ impl Engine {
                 capacity_bps: model.spec.capacity_bps,
                 mtu: model.spec.mtu,
                 backup: model.spec.backup,
-                scheduled_packets: prior.0.saturating_add(snapshot.scheduled_packets),
-                scheduled_bytes: prior.1.saturating_add(snapshot.scheduled_bytes),
+                scheduled_packets: prior
+                    .0
+                    .saturating_add(snapshot.map_or(0, |path| path.scheduled_packets)),
+                scheduled_bytes: prior
+                    .1
+                    .saturating_add(snapshot.map_or(0, |path| path.scheduled_bytes)),
                 model_data_tx_packets: stats.data_tx_packets,
                 model_data_tx_bytes: stats.data_tx_bytes,
                 model_control_tx_packets: stats.control_tx_packets,
@@ -1498,7 +1633,7 @@ impl Engine {
                 delivered_packets: runtime.delivered_packets,
                 delivered_bytes_total: runtime.delivered_bytes_total,
                 delivered_bytes_window: runtime.delivered_bytes_window,
-                health: snapshot.health.as_str().to_owned(),
+                health: runtime.health.as_str().to_owned(),
                 health_transitions: runtime.health_transitions.clone(),
                 first_suspect_at_us: runtime.first_suspect_at_us,
                 first_dead_at_us: runtime.first_dead_at_us,

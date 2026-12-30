@@ -33,7 +33,7 @@ This document specifies the intended v1 protocol. It is deliberately conservativ
 
 - Transport: UDP.
 - Default server port: **51820**.
-- One server UDP socket is sufficient for v1. The server identifies a path by `(session_id, path_id)`. The source address is learned from `PATH_HELLO` and may change (§6.1).
+- The server identifies a path by `(session_id, path_id)` and validates the UDP source IP and port before using them (§6.2).
 - The client uses one UDP socket per path, bound to the path's local interface.
 - No TCP fallback. TCP-over-TCP is explicitly avoided.
 
@@ -99,6 +99,8 @@ The plaintext inside the Noise message starts with a 14-byte inner header:
   - `6` = `SESSION_CLOSE`
   - `7` = `ERROR`
   - `8` = `REKEY` (reserved; not used in v1)
+  - `9` = `PATH_CHALLENGE` (server to client)
+  - `10` = `PATH_RESPONSE` (client to server)
 - `path_id`: 0–7. Identifies the path within the session.
 - `flags`: reserved, MUST be 0 in v1; receivers ignore unknown bits.
 - `timestamp_us`: sender's monotonic timestamp at encryption time, for diagnostics and one-way delay estimates. Not used for replay protection.
@@ -123,6 +125,7 @@ The inner header is encrypted and authenticated. The receiver MUST validate `pay
 | `PONG` payload | exactly 72 bytes |
 | `PATH_HELLO` payload | 24-byte fixed part + label (0–64 UTF-8 bytes) |
 | `PATH_ACK` payload | exactly 30 bytes |
+| `PATH_CHALLENGE` or `PATH_RESPONSE` payload | exactly 8 bytes |
 | `PATH_CLOSE` payload | empty |
 | `SESSION_CLOSE` / `ERROR` payload | 6-byte fixed part + text (0–256 UTF-8 bytes) |
 | Handshake INIT payload | 31-byte fixed part + client label (0–64 UTF-8 bytes) |
@@ -181,7 +184,7 @@ Client INIT payload (inside Noise):
 - `timestamp_us`: client wall-clock time in microseconds since Unix epoch. Server rejects if outside ±120 s.
 - `client_nonce`: 16 random bytes, unique per handshake attempt. Used for logging/correlation; not a key.
 - `proto_version`: `1`.
-- `capabilities`: bitmask (bit 0 = IPv4, bit 1 = IPv6, bit 2 = FEC, bit 3 = redundant mode). v1 clients set bit 0.
+- `capabilities`: bit 0 = IPv4, bit 1 = IPv6, bit 2 = FEC, bit 3 = redundant mode, bit 4 = `PATH_VALIDATION` (0x10). The default v1 client sets bits 0 and 4 (0x11).
 - `client_label`: human-readable device label (for the server dashboard). MUST NOT contain secrets.
 
 Server RESP payload (inside Noise):
@@ -197,7 +200,7 @@ Server RESP payload (inside Noise):
 - `session_id`: 64-bit CSPRNG value, unique among active sessions.
 - `server_time_us`: server wall clock, for coarse clock-offset diagnostics.
 - `accepted_mtu`: server's inner MTU (default 1400).
-- `server_caps`: bitmask, same meaning as client capabilities.
+- `server_caps`: same assignments. Both engines MUST advertise and require bit 4. A server rejects an authenticated old INIT before creating a session and emits a handshake rejection. A client refuses an authenticated old reply with a handshake failure naming `PATH_VALIDATION`. There is no fallback.
 - `server_label`: optional server name/region.
 
 ### 5.4 Handshake state machine
@@ -248,7 +251,7 @@ stateDiagram-v2
 - A path MAY be re-registered with the same `path_id` after a NAT rebind or interface change. A repeated `path_id` is therefore never an error; status 3 (duplicate) is not used in v1.
 - The server applies a `PATH_HELLO` or `PATH_CLOSE` only if its `seq` is higher than the last one applied to that path. A late one cannot move or reopen the path.
 - DATA is accepted from any registered address of the session and counted for the path it arrived on. In redundant mode each authentic copy counts once per path. `PING`, `PONG`, `PATH_ACK` and `PATH_CLOSE` are accepted only on the path they describe.
-- A relayed `PATH_HELLO` can still register the relay's address; see ADR-0045 (accepted, not implemented).
+- `PATH_CHALLENGE` and `PATH_RESPONSE` are scoped to one path ID. Check the receiving socket on the client and the exact candidate endpoint on the server. Record every authenticated control sequence in the reorder buffer before these checks, including refused controls.
 
 ### 6.2 PATH_HELLO
 
@@ -267,7 +270,41 @@ Sent by the client on a path after the session is established (and after any reb
 - `mtu`: client's current inner MTU for this path, at most the server's `accepted_mtu`.
 - `label`: interface friendly name (diagnostic only, no secrets).
 
-The server MUST authenticate the packet via the session AEAD before updating the path endpoint. It records the UDP source address and replies with `PATH_ACK`.
+An authenticated HELLO declares a possible endpoint. For a registered path at
+its current address the server applies a newer valid HELLO immediately, updates
+the MTU and returns an accepted ACK. A rejected HELLO (MTU or path limit) gets
+one 80-byte rejection and creates no validation state. A pending new path
+reserves one slot. Changing the address of a registered path needs no extra slot.
+
+#### Address validation (ADR-0045)
+
+1. For the first path and every new source IP or port, the server creates one
+   candidate per session and path ID. Store the UDP endpoint, HELLO sequence,
+   MTU, a fresh random 8-byte token, bytes received and sent, and timers.
+   Keep the current endpoint, MTU and health until the new endpoint proves
+   reachability. Send only a challenge to the candidate.
+2. The challenge payload is the token. The client echoes it unchanged in
+   PATH_RESPONSE on the same open path. Each datagram is 58 bytes including
+   framing and authentication, excluding UDP and IP. Never record the token
+   in diagnostics.
+3. A live candidate cannot be replaced by another source. Only a newer
+   HELLO from that candidate may retry its challenge, at least 250 ms apart.
+   A retry updates the proposed MTU and sequence but keeps the token and
+   original five-second deadline. Before proof, total traffic to this address
+   is limited to three times the UDP payload bytes received from it.
+4. Accept a response only for the same session, path, source IP, port and
+   token, strictly before expiry. Use the HELLO sequence for ordering against
+   other path changes. Invalid responses have no path or login effect.
+   A newer PATH_CLOSE cancels the proof. Once validated, install the endpoint
+   and MTU, then send PATH_ACK (accepted, 80 bytes). If it is lost, the next
+   HELLO from this active address gets an immediate ACK.
+5. Only the first validated path confirms a login, takes the inner route and
+   replaces the previous login for the same client key. An unconfirmed login
+   expires after at most 10 seconds from creation, regardless of HELLOs.
+   The client gives up if no path registers within three heartbeat intervals.
+
+A copied HELLO arriving first can occupy the candidate slot until expiry.
+An existing path keeps working. A new path can miss its setup deadline.
 
 Client rules:
 
@@ -342,7 +379,7 @@ If the client receives a `PING` for a path it closed, it answers with `PATH_CLOS
 
 ## 9. Control messages
 
-All control messages use `inner_type` values 1–8 and are encrypted. They consume session `seq` numbers.
+All control messages are encrypted. Types 1–7 and 9–10 consume session `seq` numbers. Type 8 remains reserved.
 
 ### 9.1 PING
 
@@ -379,7 +416,7 @@ All control messages use `inner_type` values 1–8 and are encrypted. They consu
 
 ### 9.3 Per-path sequence
 
-- Each direction maintains a 64-bit `path_seq` counter per path, incremented for every packet sent on that path (data and control).
+- Each direction maintains a 64-bit `path_seq` per path for data copies, PING and PONG, including the current PING. Both sides exclude path setup, validation, refusals and close messages. The counter and its receive total continue across address changes in the same session. Setup retries can use an address the peer never observed, so counting them would bias later loss estimates.
 - The receiver tracks the highest `path_seq` and a bitmap of recent values to estimate loss and reordering per path.
 - A gap in `path_seq` is not a request for retransmission; it is only a measurement.
 

@@ -679,6 +679,56 @@ fn session_limit_and_unknown_allowlist_fail_closed() {
 }
 
 #[test]
+fn validation_is_required_even_if_ipv4_is_present() {
+    use multilink_proto::handshake::start_handshake;
+    use multilink_proto::{Capabilities, ResponsePayload, decode_outer_frame, encode_outer_frame};
+
+    let (mut client_cfg, mut server_cfg, _) = test_configs(1);
+    let old = Capabilities(Capabilities::IPV4);
+    let mut client = ClientEngine::new(client_cfg.clone()).unwrap();
+    let mut server = ServerEngine::new(server_cfg.clone()).unwrap();
+    client_cfg.capabilities = old;
+    server_cfg.capabilities = old;
+    assert!(ClientEngine::new(client_cfg.clone()).is_err());
+    assert!(ServerEngine::new(server_cfg.clone()).is_err());
+
+    let init = client.start(0).unwrap().outbound.remove(0).datagram;
+    let frame = decode_outer_frame(&init).unwrap();
+    let responder = accept_handshake(&server_cfg.responder, &frame, 0).unwrap();
+    let mut legacy = responder.client_payload().clone();
+    legacy.capabilities = old;
+    let (hello, _) = start_handshake(&client_cfg.initiator, &legacy).unwrap();
+    let rejected = server
+        .handle_datagram(
+            client_addr(0),
+            &encode_outer_frame(&hello.frame).unwrap(),
+            0,
+        )
+        .unwrap();
+    assert!(rejected.outbound.is_empty());
+    assert!(
+        matches!(&rejected.events[..],[ServerEvent::HandshakeRejected{reason}] if reason.contains("PATH_VALIDATION"))
+    );
+
+    let (reply, _) = responder
+        .respond(ResponsePayload {
+            session_id: 17,
+            server_time_us: 0,
+            accepted_mtu: DEFAULT_INNER_MTU,
+            server_capabilities: old,
+            server_label: "legacy".into(),
+        })
+        .unwrap();
+    let result = client
+        .handle_datagram(0, &encode_outer_frame(&reply.frame).unwrap(), 0)
+        .unwrap();
+    assert!(result.outbound.is_empty());
+    assert!(
+        result.events.iter().any(|event| matches!(event,ClientEvent::HandshakeFailed{reason} if reason.contains("PATH_VALIDATION")))
+    );
+}
+
+#[test]
 fn config_validation_rejects_invalid_settings() {
     let keys = key_material();
     let initiator = InitiatorConfig::new(&keys.client, keys.server.public, keys.psk.clone());

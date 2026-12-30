@@ -206,7 +206,7 @@ fn sim_005() -> SimConfig {
                 .with_loss_ppm(50_000)
                 .with_reorder(10_000, ms(8)),
         ])
-        .with_source(SourceConfig::new(0, ms(3_000), mbps(18)))
+        .with_source(SourceConfig::new(ms(250), ms(3_000), mbps(18)))
 }
 
 fn sim_006() -> SimConfig {
@@ -291,7 +291,7 @@ fn sim_012() -> SimConfig {
             .with_loss_ppm(30_000)
             .with_reorder(20_000, ms(8)),
     ])
-    .with_source(SourceConfig::new(0, ms(4_200), mbps(8)))
+    .with_source(SourceConfig::new(ms(250), ms(4_200), mbps(8)))
 }
 
 fn evaluate(scenario: &str, report: &mut SimReport) -> Result<(), SimError> {
