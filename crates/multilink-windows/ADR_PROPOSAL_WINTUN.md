@@ -53,7 +53,7 @@ A wrong declaration or invalid pointer lifetime can crash a privileged
 process. Compile and Clippy checks cannot verify the ABI against a real
 image. Without cached revocation data the client loads the pinned file and
 logs a warning. Every other trust problem blocks loading. Record native
-evidence using the future [G3 plan](G3_TEST_PLAN.md). The opt-in
+evidence using the [G3 plan](../../docs/G3_TEST_PLAN.md). The opt-in
 module stays outside the default build. CI only compiles and lints that
 module. Portable tests cover synthetic decisions, waiting and packet queues.
 

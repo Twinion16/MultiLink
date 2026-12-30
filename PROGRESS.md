@@ -12,7 +12,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | M1 Discovery tool | Code done; two-phone test pending |
 | M2 Protocol core and simulator | Code done; fuzz tests pending |
 | M3 Real networking | Linux server merged; tested locally only |
-| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service and its commands written and simulated, never installed; needs approval gate G3 |
+| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service and its commands written and simulated, never installed; G3 test program and plan written, never run; needs approval gate G3 |
 | M5 Server and phone field tests | Not started; needs approval gate G4 |
 | M6 Desktop app | In progress: UI merged; not connected to the engine |
 | M7 Installer and release | Not started; needs approval gate G5 |
@@ -48,6 +48,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #24 | M4 journal and reading Windows settings | Merged |
 | #25 | M4 changing Windows settings | Merged. The fixes for W3 and W4 still need a check |
 | #27 | M4 background service and its commands | Draft |
+| #28 | M4 G3 test program and test plan, on top of #27 | Draft |
 
 ## Backend bugs
 
@@ -117,13 +118,15 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 1. Decide ADR-0044, ADR-0045, ADR-0046 and ADR-0048. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
-3. M4: decide the proposed parts of ADR-0052, ADR-0053, ADR-0054 and ADR-0055. Before G3, close W1, W2, W3 and W4 and let someone other than the author check those changes and the service. Then write the manual test for G3.
+3. M4: decide the proposed parts of ADR-0052, ADR-0053, ADR-0054 and ADR-0055. Before G3, close W1, W2, W3 and W4 and let someone other than the author check those changes, the service, and the G3 test program with its plan. Then the owners decide about G3.
 4. Two-phone test, when the phones are available.
 
 ## Log
 
 ### 2026-12-30
 
+- M4: the test program and the written plan for G3 exist (PR #28, simulated). `docs/G3_TEST_PLAN.md` has 15 steps with their changes, expected results, undo and stop rules. They cover W1 to W4, crashes at every change, restarts, a loss of power, and a network that is switched off but not unplugged. The program refuses to run outside of the approved virtual machine (ADR-0056). G3 is not approved, and no step has been run.
+- The simulation found a mistake in the test program before any real run: it opened the locked journal folder twice, so no connection would have worked.
 - M4: the background service is written (PR #27, simulated). `multilink status`, `connect` and `disconnect` control it over a named pipe. Administrators and the user who installed MultiLink may do this, and this user may do nothing else (decision of both owners, ADR-0055). After a crash the service undoes the leftovers before it connects again. The part for the Windows service manager is compiled, never run, and nothing installs it.
 - M4: a phone that comes back gets its route to the server again, also after a failed server change (simulated). This was the open limit of PR #25.
 - Found while writing PR #27 and fixed there: leftovers of an earlier run could block every new connection plan, and a wrong LUID in the configuration could make the client use the tunnel itself as a network.

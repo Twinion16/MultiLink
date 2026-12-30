@@ -42,3 +42,6 @@ jobs:
       # The installed service. Compiled only, like the code above.
       - run: cargo build --locked -p multilinkd --features network-writer
       - run: cargo clippy --locked -p multilinkd --lib --bins --features network-writer -- -D warnings
+      # The harness for the manual G3 test. Compiled only, never run here.
+      - run: cargo build --locked -p multilink-g3 --features network-writer
+      - run: cargo clippy --locked -p multilink-g3 --lib --bins --features network-writer -- -D warnings
