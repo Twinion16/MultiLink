@@ -22,6 +22,7 @@ pub(crate) struct Simulated {
     pub fails_at: Option<usize>,
     /// Then it has no effect either.
     pub without_effect: bool,
+    collision: Option<Key>,
     /// Adapters that are gone.
     pub gone: BTreeSet<Interface>,
     /// Windows can keep the identity of an adapter that is gone.
@@ -41,6 +42,7 @@ impl Simulated {
             actions: 0,
             fails_at: None,
             without_effect: false,
+            collision: None,
             gone: BTreeSet::new(),
             remembers_gone: false,
             unclear: false,
@@ -141,6 +143,10 @@ impl Os for Simulated {
             Action::SetMtu(i, mtu) => self.set(Key::Mtu(i), Value::Mtu(mtu)),
             Action::AddRoute(route, metric) => {
                 self.set(route.key(), Value::Metric(metric));
+                if self.collision == Some(route.key()) {
+                    // Another application just installed this exact route.
+                    return Err(ErrorKind::AlreadyExists.into());
+                }
             }
             Action::RemoveRoute(route) => {
                 self.state.remove(&route.key()).unwrap();
@@ -196,6 +202,39 @@ fn connecting_and_disconnecting_much_later_changes_nothing() {
     s.cleanup().unwrap();
     assert_eq!(os(&s).values(), initial);
     assert_eq!(s.pending(), 0);
+}
+
+#[test]
+fn an_identical_route_won_by_another_process_survives_rollback_and_restart() {
+    let (initial, plan) = fixture();
+    for (i, step) in plan.steps().iter().enumerate() {
+        if !matches!(step.key, Key::Route(..)) {
+            continue;
+        }
+        let dir = Temp::new();
+        let mut sim = Simulated::new(&initial);
+        sim.collision = Some(step.key);
+        let mut s = open(sim, &dir).unwrap();
+        for (index, before) in plan.steps()[..i].iter().enumerate() {
+            s.apply_step(index, before).unwrap();
+        }
+        assert_eq!(s.apply_step(i, step), Err(Failure::Apply(i)));
+        assert!(!s.system.written.contains_key(&step.key));
+        assert_eq!(s.cleanup().is_err(), step.key.is_capture());
+        assert_eq!(s.system.read(step.key).unwrap(), step.after);
+        let mut after = os(&s).clone();
+        drop(s);
+        if step.key.is_capture() {
+            assert!(matches!(open(after.clone(), &dir), Err(Failure::Rollback)));
+            // A foreign capture keeps the protections until it disappears.
+            after.state.remove(&step.key);
+        }
+        let recovered = open(after, &dir).unwrap();
+        assert_eq!(recovered.pending(), 0);
+        if !step.key.is_capture() {
+            assert_eq!(recovered.system.read(step.key).unwrap(), step.after);
+        }
+    }
 }
 
 #[test]
@@ -457,6 +496,7 @@ fn without_the_adapter_nothing_else_is_decided_or_changed() {
     for change in [&block, &address] {
         let mut network = Network::new(Simulated::new(&Snapshot::new()), ADAPTER);
         let intent = Entry {
+            foreign: false,
             change: change.clone(),
             prior_owner: None,
             owner: 1,
@@ -516,6 +556,7 @@ fn memory_ends_with_the_intent(key: Key, value: Value) {
     };
     let mut network = Network::new(Simulated::new(&Snapshot::new()), ADAPTER);
     let intent = |network: &Network<Simulated>, change: &Change, owner| Entry {
+        foreign: false,
         change: change.clone(),
         prior_owner: None,
         owner,

@@ -297,8 +297,11 @@ impl Creation for Computer {
     }
 
     fn load(&mut self, (): ()) -> io::Result<()> {
-        // Wintun can already change something now.
-        assert_eq!(self.record().unwrap().creating_since, Some(self.clock));
+        // Loading does not install the driver. No fresh ownership window yet.
+        assert_ne!(
+            self.record().and_then(|r| r.creating_since),
+            Some(self.clock)
+        );
         self.step("load")
     }
 
@@ -315,12 +318,13 @@ impl Creation for Computer {
     }
 }
 
-const ALL: [&str; 9] = [
+const ALL: [&str; 10] = [
     "look",
     "verify",
     "warn",
     "look",
     "load",
+    "look",
     "look",
     "before the driver",
     "before the adapter",
@@ -331,7 +335,7 @@ const ALL: [&str; 9] = [
 fn the_check_is_repeated_right_before_loading_and_creating() {
     let mut computer = Computer::new();
     computer.create().unwrap();
-    assert_eq!(computer.log[..9], ALL);
+    assert_eq!(computer.log[..10], ALL);
     assert_eq!(computer.record(), Some(finished(PACKAGE)));
 
     let mut computer = Computer::new();
@@ -344,9 +348,21 @@ fn the_check_is_repeated_right_before_loading_and_creating() {
 }
 
 #[test]
+fn a_crash_while_loading_cannot_excuse_a_foreign_package() {
+    let mut computer = Computer::new();
+    assert!(computer.crash_at(5));
+    assert_eq!(computer.record(), None);
+    computer.found.driver_packages.push(package(FOREIGN, NOW));
+    assert_eq!(
+        computer.create().unwrap_err().kind(),
+        ErrorKind::AlreadyExists
+    );
+}
+
+#[test]
 fn nothing_runs_after_a_refused_check() {
-    // A foreign driver appears right before each of the three checks.
-    for step in [1, 4, 6] {
+    // A foreign driver appears right before each check, including after the flush.
+    for step in [1, 4, 6, 7] {
         let mut computer = Computer::new();
         computer.event = Some((step, Event::ForeignDriver));
         let error = computer.create().unwrap_err();
@@ -361,7 +377,7 @@ fn nothing_runs_after_a_refused_check() {
 
 #[test]
 fn a_failure_before_creation_restores_the_earlier_record() {
-    for step in [5, 6] {
+    for step in [5, 6, 7] {
         let mut computer = Computer::new();
         computer.create().unwrap();
         computer.found.interfaces.clear();
@@ -375,7 +391,7 @@ fn a_failure_before_creation_restores_the_earlier_record() {
 #[test]
 fn after_a_crash_at_any_step_the_next_start_works() {
     for again in [false, true] {
-        for step in 1..=10 {
+        for step in 1..=11 {
             let mut computer = Computer::new();
             if again {
                 computer.create().unwrap();
@@ -405,7 +421,7 @@ fn crashes_in_a_row_do_not_lose_the_driver() {
 fn a_foreign_driver_installed_after_our_crash_is_not_taken_over() {
     // The crash came before Wintun installed anything.
     let mut computer = Computer::new();
-    assert!(computer.crash_at(7));
+    assert!(computer.crash_at(8));
     computer.clock += 1000;
     computer.found.driver_packages = vec![package(PACKAGE, computer.clock)];
     let error = computer.create().unwrap_err();
@@ -416,7 +432,7 @@ fn a_foreign_driver_installed_after_our_crash_is_not_taken_over() {
 #[test]
 fn a_failed_creation_keeps_its_intent() {
     let mut computer = Computer::new();
-    computer.event = Some((8, Event::Fail));
+    computer.event = Some((9, Event::Fail));
     computer.create().unwrap_err();
     assert_eq!(computer.record(), Some(started(NOW)));
     computer.event = None;

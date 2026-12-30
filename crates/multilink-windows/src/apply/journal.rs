@@ -1,4 +1,4 @@
-//! One immutable intent per write, in a [`PrivateFolder`]. Contains
+//! One intent per write, in a [`PrivateFolder`]. Contains
 //! configuration data.
 //! The checksum detects corruption, not a malicious privileged writer.
 //! File contents are synced before publication. Unix also syncs the directory.
@@ -63,6 +63,16 @@ impl Journal {
         // Publish atomically without overwriting an existing intent.
         fs::hard_link(&staging, &path).map_err(|_| Failure::Journal)?;
         remove_if_present(&staging)?;
+        self.sync_directory_if_supported()
+    }
+
+    /// Atomically replace the intent with evidence of a definite refusal
+    /// before rollback. Never leave a gap in capture protection.
+    pub fn reject(&self, entry: &Entry) -> Result<(), Failure> {
+        let path = self.path(entry.owner);
+        let staging = path.with_extension("pending");
+        write_checked(&staging, entry)?;
+        fs::rename(staging, path).map_err(|_| Failure::Journal)?;
         self.sync_directory_if_supported()
     }
 

@@ -60,18 +60,23 @@ All commands are for PowerShell as administrator.
 Changes: three virtual switches and one virtual machine. Private switches have
 no connection to the host or to a real network. Hyper-V must be on already.
 Turning it on changes the host and needs its own approval.
-Undo: `Remove-VM -Name MultiLink-G3`, then `Remove-VMSwitch` for the three.
+Use a dedicated Hyper-V host with local D: storage. Reserve a new empty
+`D:\G3` directory writable only by administrators and SYSTEM. Copy the reviewed
+`crates/multilink-g3/HostLab.ps1` there. Verify its hash. Keep other administrators
+and lab jobs out during setup and removal. Before creating anything the helper
+checks for MultiLink-G3, G3-A, G3-B, G3-C, the VHDX and the inventory. Any collision
+or failed query stops setup. It records the host UUID, VM ID, switch IDs and
+VHDX DiskIdentifier as objects are created in `D:\G3\inventory.json`. Keep an
+independent copy. If interrupted, stop and reconcile only the recorded IDs with
+the owner. Never retry by adopting a name or deleting an unrecorded object.
 
 ```powershell
-'G3-A','G3-B','G3-C' | ForEach-Object { New-VMSwitch -Name $_ -SwitchType Private }
-New-VM -Name MultiLink-G3 -Generation 2 -MemoryStartupBytes 4GB -NewVHDPath D:\G3\disk.vhdx -NewVHDSizeBytes 64GB -SwitchName G3-A
-Set-VMKeyProtector -VMName MultiLink-G3 -NewLocalKeyProtector
-Enable-VMTPM -VMName MultiLink-G3
-Add-VMNetworkAdapter -VMName MultiLink-G3 -SwitchName G3-B
-Add-VMNetworkAdapter -VMName MultiLink-G3 -SwitchName G3-C
-Set-VM -Name MultiLink-G3 -AutomaticCheckpointsEnabled $false
-Enable-VMIntegrationService -VMName MultiLink-G3 -Name 'Guest Service Interface'
+& D:\G3\HostLab.ps1 Create
 ```
+
+Use the VM selected by its recorded ID in Hyper-V Manager for installation.
+After boot, use `& D:\G3\HostLab.ps1 Inspect` to record each assigned MAC by switch.
+Reserve those MACs for this guest throughout the test. Stop on any mismatch.
 
 Install Windows 11 x64 from an image that the owner already trusts, without a
 network and without a Microsoft account. Use a basic session, because an
@@ -89,7 +94,7 @@ Get-FileHash target\release\multilink-g3.exe
 ```
 
 Copy `multilink-g3.exe`, and `wintun.dll` and `LICENSE.txt` from the approved
-Wintun 0.14.1 archive, to `C:\G3` in the virtual machine with `Copy-VMFile`.
+Wintun 0.14.1 archive, to `C:\G3` in the virtual machine with `Copy-VMFile -VM $vm` after resolving `$vm` by the recorded ID as in `HostLab.ps1`.
 Then, in the virtual machine:
 
 ```powershell
@@ -107,19 +112,22 @@ the ones in PROJECT_STATE.md. **Stop** if one of them differs.
 
 ### 3. Network of the virtual machine
 
-`Get-NetAdapter` shows three adapters. Compare their MAC addresses with
-`Get-VMNetworkAdapter -VMName MultiLink-G3` on the host, and rename them with
-`Rename-NetAdapter` to Lab-A (switch G3-A), Lab-B (G3-B) and Lab-C (G3-C). Then:
+Copy the reviewed `crates/multilink-g3/GuestNic.ps1` to `C:\G3\GuestNic.ps1` and verify its
+hash against the build source. Keep it and `C:\G3\guest.json` writable only by
+SYSTEM and administrators. Before setup, record this JSON inventory independently
+for the approved VM. Use its hypervisor firmware UUID (confirm SMBIOS UUID through
+the known guest console), and the three distinct static MACs from the host's
+VM inventory by private switch. Never auto-enrol the machine running the command.
+
+- `UUID` is the recorded nonzero guest UUID. `A`, `B`, `C` are the MAC strings for G3-A, G3-B and G3-C.
+- `TunnelId` is the exact expected device instance `SWD\WINTUN\{6E1B7C52-93D4-4F0A-8B6D-2F31C05A97E8}` (escape backslashes in JSON). Verify it against the adapter step before removal.
+
+Use only the guarded guest commands below. On any mismatch, missing device or
+duplicate, stop and restore the checkpoint. For ReturnB wait for PnP to rediscover
+the recorded MAC first. If it does not return, restore the checkpoint.
 
 ```powershell
-Set-NetIPInterface -InterfaceAlias Lab-A, Lab-B, Lab-C -Dhcp Disabled
-New-NetIPAddress -InterfaceAlias Lab-A -IPAddress 198.51.100.10 -PrefixLength 24 -DefaultGateway 198.51.100.1
-New-NetIPAddress -InterfaceAlias Lab-B -IPAddress 203.0.113.10 -PrefixLength 24 -DefaultGateway 203.0.113.1
-New-NetNeighbor -InterfaceAlias Lab-A -IPAddress 198.51.100.1 -LinkLayerAddress 00-15-5D-00-00-01 -State Permanent
-New-NetNeighbor -InterfaceAlias Lab-B -IPAddress 203.0.113.1 -LinkLayerAddress 00-15-5D-00-00-02 -State Permanent
-New-NetIPAddress -InterfaceAlias Lab-A -AddressFamily IPv6 -IPAddress 2001:db8:a::10 -PrefixLength 64
-New-NetRoute -InterfaceAlias Lab-A -DestinationPrefix ::/0 -NextHop fe80::1
-New-NetNeighbor -InterfaceAlias Lab-A -IPAddress fe80::1 -LinkLayerAddress 00-15-5D-00-00-01 -State Permanent
+& C:\G3\GuestNic.ps1 Setup
 ```
 
 The gateways do not exist. The fixed neighbour entries make Windows send packets
@@ -167,17 +175,19 @@ and are no leak.
 
    Both owners confirm the same content in the pull request or the chat first.
 3. On the host, turn the machine off and create the checkpoint:
-   `Stop-VM -Name MultiLink-G3; Checkpoint-VM -Name MultiLink-G3 -SnapshotName clean`
+   `& D:\G3\HostLab.ps1 Clean`
 4. Run the step `baseline`. Then turn the machine off again and create the
-   checkpoint `baseline` in the same way.
+   checkpoint `baseline` with `& D:\G3\HostLab.ps1 Baseline`.
 
 To go back to a checkpoint, on the host:
 
 ```powershell
-Stop-VM -Name MultiLink-G3 -TurnOff
-Restore-VMCheckpoint -VMName MultiLink-G3 -Name baseline -Confirm:$false
-Start-VM -Name MultiLink-G3
+& D:\G3\HostLab.ps1 Restore
 ```
+
+For `recover`, the approval must list the interrupted step in `state.json`.
+Use the original executable. Its SHA-256 must match both the recorded build
+and the approval. If the record is missing or damaged, restore the checkpoint.
 
 An approval file older than 24 hours needs a new approval, and not a new date.
 
@@ -255,9 +265,9 @@ W2: is the check repeated right before Wintun is loaded?
 - **Changes:** You rename the spare adapter Lab-C to MultiLink, and back. The harness must change nothing.
 - **Steps:**
   1. The harness makes its first check and stops at the warning about revocation data.
-  2. You: Rename-NetAdapter -Name Lab-C -NewName MultiLink. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 NameConflict. Then press Enter.
   3. The harness goes on and must notice it.
-  4. You: Rename-NetAdapter -Name MultiLink -NewName Lab-C. Then press Enter.
+  4. You: & C:\G3\GuestNic.ps1 RestoreName. Then press Enter.
 - **Expected:** Refused, because another network interface has the name MultiLink. No driver is installed.
 - **Undo:** Rename the adapter back.
 - **Stop if:** An adapter is created: W2 is not fixed. Without the warning the step says FAILED, because nothing was tested. Then go back to a checkpoint without cached certificates.
@@ -305,10 +315,10 @@ After a crash, does a route of the user stay that looks like ours?
 - **Changes:** The same as `connect`, then the program ends. You replace one route by hand.
 - **Steps:**
   1. The harness connects and ends itself.
-  2. You: Remove-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -Confirm:$false; Start-Sleep 15; New-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -NextHop 198.51.100.1 -RouteMetric 1 -PolicyStore ActiveStore
+  2. You: & C:\G3\GuestNic.ps1 ReplaceRoute
   3. Run `recover`. It asks you to remove your route at the end.
 - **Expected:** `recover` keeps your route and removes everything else.
-- **Undo:** You: Remove-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -Confirm:$false
+- **Undo:** You: & C:\G3\GuestNic.ps1 RemoveRoute
 - **Stop if:** Your route is gone after `recover`, or the harness says FAILED.
 
 #### 10. `remove-adapter`
@@ -318,7 +328,7 @@ W3: are the filters gone if our adapter disappears while connected?
 - **Changes:** The same as `connect`. You remove the adapter MultiLink.
 - **Steps:**
   1. The harness connects.
-  2. You: pnputil /remove-device (Get-PnpDevice -FriendlyName 'MultiLink*' -PresentOnly).InstanceId. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 RemoveTunnel. Then press Enter.
   3. The harness disconnects.
   4. You: netsh wfp show filters file=C:\G3\filters.xml; Select-String MultiLink C:\G3\filters.xml
 - **Expected:**
@@ -334,7 +344,7 @@ W4: can we disconnect if a network was unplugged after a server change?
 - **Changes:** The same as `connect`, then the /32 routes change to 203.0.113.91. You remove Lab-B.
 - **Steps:**
   1. The harness connects and changes the server.
-  2. You: pnputil /remove-device (Get-NetAdapter -Name Lab-B).PnPDeviceID. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 UnplugB. Then press Enter.
   3. The harness disconnects.
 - **Expected:** PASSED. Everything is as before, except that Lab-B is missing, and the journal is empty.
 - **Undo:** Go back to the checkpoint, which brings Lab-B back.
@@ -347,15 +357,15 @@ W4: what happens if the network is switched off, but not unplugged?
 - **Changes:** The same as `unplug-network`, but you switch Lab-B off and on again.
 - **Steps:**
   1. The harness connects and changes the server.
-  2. You: Disable-NetAdapter -Name Lab-B -Confirm:$false. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 DisableB. Then press Enter.
   3. The harness writes down whether Windows calls the adapter missing, and disconnects.
-  4. You: Enable-NetAdapter -Name Lab-B. Wait for its address, then press Enter.
+  4. You: & C:\G3\GuestNic.ps1 EnableB. Wait for its address, then press Enter.
   5. If disconnecting did not work before, the harness tries it again.
 - **Expected:**
   1. Either result while it is switched off is allowed. Write it down: it decides whether the known limit of ADR-0054 is real.
   2. The filters are gone in both cases, so normal connections work.
   3. After switching it on, everything is as in the baseline and the journal is empty.
-- **Undo:** You: Enable-NetAdapter -Name Lab-B. The harness does the rest.
+- **Undo:** You: & C:\G3\GuestNic.ps1 EnableB. The harness does the rest.
 - **Stop if:** Something of ours is left after Lab-B is back.
 
 #### 13. `replug-network`
@@ -365,8 +375,8 @@ Does a network that comes back get its route to the server again?
 - **Changes:** The same as `unplug-network`. You add Lab-B again. The harness then adds one /32 route on it.
 - **Steps:**
   1. The harness connects and changes the server.
-  2. You: pnputil /remove-device (Get-NetAdapter -Name Lab-B).PnPDeviceID
-  3. You: pnputil /scan-devices, then give the new adapter its old settings: Get-NetAdapter | Where-Object Name -notlike 'Lab-*' | Where-Object Name -ne MultiLink | Rename-NetAdapter -NewName Lab-B; New-NetIPAddress -InterfaceAlias Lab-B -IPAddress 203.0.113.10 -PrefixLength 24 -DefaultGateway 203.0.113.1. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 UnplugB
+  3. You: & C:\G3\GuestNic.ps1 ReturnB. Then press Enter.
   4. The harness adds the route, checks it and disconnects.
 - **Expected:** The route to 203.0.113.91 is back on Lab-B. After disconnecting, no route of ours is left.
 - **Undo:** Go back to the checkpoint.
@@ -394,7 +404,7 @@ The same after a loss of power?
 - **Changes:** The same as `connect`, then you turn the virtual machine off.
 - **Steps:**
   1. The harness connects and waits.
-  2. You, on the host: Stop-VM -Name MultiLink-G3 -TurnOff, then Start-VM -Name MultiLink-G3.
+  2. You, on the host: & D:\G3\HostLab.ps1 PowerCut.
   3. First do the checks for a disconnected computer, see below. Then run `recover`.
 - **Expected:** The same as for `reboot`.
 - **Undo:** `recover` undoes everything and compares all settings with the baseline. If that fails, go back to the checkpoint.
@@ -489,8 +499,20 @@ Write down for every step: date, build of Windows, SHA-256 of the harness,
 checkpoint, result, and notes. Put only these results in PROGRESS.md. Do not
 commit captures, `state.json`, `filters.xml` or the approval file.
 
-At the end, delete the virtual machine, its disk and the switches. Nothing else
-of the host was changed.
+At the end, compare the inventory with the independent copy on the host.
+Shut down the recorded VM. In Hyper-V Manager verify its ID, delete only its
+test checkpoints and wait for disk merges to finish. Stop if any other disks,
+checkpoints or switch users appear. Remove-VM leaves the disk behind. The host
+helper verifies the recorded identities and detached disk before deleting the
+exact VHDX. Disk deletion is irreversible. Keep the inventory for verification.
+
+```powershell
+& D:\G3\HostLab.ps1 Remove
+```
+
+Confirm the recorded VM and switch IDs are absent and the recorded disk path
+is gone. On partial failure, retain the inventory and inspect remaining IDs
+before any further action.
 
 ## Not covered by the harness
 

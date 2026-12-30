@@ -9,8 +9,16 @@ use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, GetT
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
 use windows_sys::core::w;
 
-use crate::gate::Facts;
+use crate::gate::{Facts, Ipv6Interface};
 use crate::smbios::{self, Machine};
+use std::{collections::BTreeMap, net::Ipv6Addr};
+use windows_sys::Win32::{
+    NetworkManagement::IpHelper::{
+        FreeMibTable, GetIpForwardTable2, GetUnicastIpAddressTable, MIB_IPFORWARD_ROW2,
+        MIB_IPFORWARD_TABLE2, MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE,
+    },
+    Networking::WinSock::{AF_INET6, SOCKADDR_INET},
+};
 
 pub fn now_unix() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -32,6 +40,7 @@ pub fn collect() -> Facts {
         // SAFETY: a documented number.
         remote: unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0,
         adapters: adapters(),
+        ipv6: ipv6(),
         harness: harness().ok(),
         now_unix: now_unix(),
     }
@@ -86,6 +95,75 @@ fn adapters() -> Option<Vec<(String, Vec<[u8; 4]>)>> {
         (adapter.name, addresses.collect())
     };
     Some(connected.map(entry).collect())
+}
+
+fn ipv6_address(address: &SOCKADDR_INET) -> Option<Ipv6Addr> {
+    // SAFETY: the common family field selects the IPv6 variant, whose
+    // address union contains 16 network-order bytes.
+    unsafe {
+        if address.si_family != AF_INET6 {
+            return None;
+        }
+        Some(address.Ipv6.sin6_addr.u.Byte.into())
+    }
+}
+
+fn ipv6() -> Option<Vec<Ipv6Interface>> {
+    let adapters = multilink_core::discovery::adapter_addresses().ok()?;
+    let mut named = adapters.iter().filter(|a| a.up && a.name == "Lab-A");
+    let lab = u64::from_str_radix(named.next()?.luid.strip_prefix("0x")?, 16).ok()?;
+    if named.next().is_some() {
+        return None;
+    }
+    let mut interfaces = BTreeMap::<u64, Ipv6Interface>::new();
+    // Read the routing table as well as addresses. A router can be link-local.
+    macro_rules! rows {
+        ($get:ident, $table:ty, $row:ty) => {{
+            let mut table: *mut $table = std::ptr::null_mut();
+            // SAFETY: each call is paired with its documented output table.
+            if unsafe { $get(AF_INET6, &mut table) } != 0 || table.is_null() {
+                return None;
+            }
+            // SAFETY: on success Windows supplies NumEntries aligned rows.
+            // Copy them before releasing the allocation exactly once.
+            unsafe {
+                let data = std::slice::from_raw_parts(
+                    (&raw const (*table).Table).cast::<$row>(),
+                    (*table).NumEntries as usize,
+                )
+                .to_vec();
+                FreeMibTable(table.cast());
+                data
+            }
+        }};
+    }
+    for row in rows!(
+        GetUnicastIpAddressTable,
+        MIB_UNICASTIPADDRESS_TABLE,
+        MIB_UNICASTIPADDRESS_ROW
+    ) {
+        // SAFETY: Value views the whole NET_LUID as a u64.
+        let id = unsafe { row.InterfaceLuid.Value };
+        interfaces
+            .entry(id)
+            .or_default()
+            .addresses
+            .push(ipv6_address(&row.Address)?);
+    }
+    for row in rows!(GetIpForwardTable2, MIB_IPFORWARD_TABLE2, MIB_IPFORWARD_ROW2) {
+        // SAFETY: Value views the whole NET_LUID as a u64.
+        let id = unsafe { row.InterfaceLuid.Value };
+        interfaces
+            .entry(id)
+            .or_default()
+            .gateways
+            .push(ipv6_address(&row.NextHop)?);
+    }
+    if !interfaces.contains_key(&lab) {
+        return None;
+    }
+    interfaces.get_mut(&lab)?.lab_a = true;
+    Some(interfaces.into_values().collect())
 }
 
 fn harness() -> io::Result<String> {

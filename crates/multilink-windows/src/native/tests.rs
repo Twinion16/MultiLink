@@ -27,6 +27,7 @@ fn loopback() -> (Key, Found) {
 /// An intent that claims to have made this route.
 fn claim(key: Key, value: Value, made: u64) -> Entry {
     Entry {
+        foreign: false,
         change: Change {
             key,
             before: None,
@@ -265,6 +266,7 @@ fn a_restart_forgets_the_settings_of_an_adapter_that_is_gone() {
         ),
     ] {
         let entry = Entry {
+            foreign: false,
             change: Change {
                 key,
                 before: None,

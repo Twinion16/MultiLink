@@ -384,10 +384,10 @@ impl Person {
             lab.restart_windows();
         }
         let mut computer = lab.lock();
-        if text.contains("-Name Lab-C -NewName MultiLink") {
+        if text.contains("NameConflict") {
             computer.other_has_our_name = true;
         }
-        if text.contains("-Name MultiLink -NewName Lab-C") {
+        if text.contains("RestoreName") {
             computer.other_has_our_name = false;
         }
         if text.contains(steps::REMOVE_OUR_ADAPTER) {
@@ -400,11 +400,11 @@ impl Person {
             computer.lab_b = NEW_LAB_B;
             computer.set(&lab_b(NEW_LAB_B));
         }
-        if text.contains("Disable-NetAdapter -Name Lab-B") {
+        if text.contains("DisableB") {
             computer.remove(LABS[1]);
             computer.switched_off = Some(lab_b(LABS[1]));
         }
-        if text.contains("Enable-NetAdapter -Name Lab-B") {
+        if text.contains("EnableB") {
             computer.gone.remove(&LABS[1]);
             let values = computer.switched_off.take().unwrap();
             computer.set(&values);
@@ -547,7 +547,13 @@ fn permit() -> Permit {
     let text = gate::template(&facts)
         .replace("statement = \"\"", &format!("statement = \"{STATEMENT}\""))
         .replace("approved_by = []", "approved_by = [\"One\", \"Two\"]")
-        .replace("steps = []", "steps = [\"connect\"]");
+        .replace(
+            "steps = []",
+            &format!(
+                "steps = {:?}",
+                steps::STEPS.iter().map(|s| s.name).collect::<Vec<_>>()
+            ),
+        );
     let approval = Approval::parse(&text).unwrap();
     gate::check(Some(&approval), &facts, None).unwrap()
 }
@@ -648,6 +654,30 @@ fn the_program_can_end_at_every_change() {
 }
 
 #[test]
+fn recovery_requires_the_interrupted_step_and_the_original_executable() {
+    let mut test = Test::new();
+    assert_eq!(test.run("keep-user-route").unwrap(), End::Halted);
+    let settings = test.lab.values();
+    let state = test.state();
+    for (step, hash) in [("connect", "cd"), ("keep-user-route", "de")] {
+        let mut facts = gate::tests::facts();
+        facts.harness = Some(hash.repeat(32));
+        let text = gate::template(&facts)
+            .replace("statement = \"\"", &format!("statement = \"{STATEMENT}\""))
+            .replace("approved_by = []", "approved_by = [\"One\", \"Two\"]")
+            .replace("steps = []", &format!("steps = [\"{step}\"]"));
+        let approval = Approval::parse(&text).unwrap();
+        let allowed = gate::check(Some(&approval), &facts, None).unwrap();
+        test.lab.lock().halted = false;
+        let mut harness =
+            Harness::new(&test.lab, &test.lab.folder, &mut test.person, &allowed).unwrap();
+        assert!(harness.recover().is_err());
+        assert_eq!(test.state(), state);
+        assert_eq!(test.lab.values(), settings);
+    }
+}
+
+#[test]
 fn recovery_after_each_planned_end() {
     for step in ["crash-creating", "keep-user-route", "reboot", "power-off"] {
         let mut test = Test::new();
@@ -669,6 +699,7 @@ fn an_unplanned_end_is_cleaned_up_but_not_passed() {
     assert_eq!(test.run("keep-user-route").unwrap(), End::Halted);
     state.running = Some(Running {
         step: "connect".to_owned(),
+        harness: permit().harness().to_owned(),
         since_unix: 2_000,
     });
     state.save(&test.lab.folder).unwrap();
@@ -769,11 +800,7 @@ fn a_person_who_does_nothing_or_sees_something_wrong_is_noticed() {
     let checks = "checks for a connected computer";
     let after = "checks for a disconnected computer";
     for (step, refuses, reason) in [
-        (
-            "refuse-race",
-            ("Lab-C -NewName MultiLink", ""),
-            "it had to be refused",
-        ),
+        ("refuse-race", ("NameConflict", ""), "it had to be refused"),
         (
             "connect",
             (checks, "no, IPv6 left"),
@@ -783,7 +810,7 @@ fn a_person_who_does_nothing_or_sees_something_wrong_is_noticed() {
         ("connect", (after, ""), "another result"),
         (
             "remove-adapter",
-            ("pnputil", ""),
+            (steps::REMOVE_OUR_ADAPTER, ""),
             "the adapter was not removed",
         ),
         (
@@ -791,15 +818,19 @@ fn a_person_who_does_nothing_or_sees_something_wrong_is_noticed() {
             ("Type yes if it finds nothing", "no"),
             "filters are left",
         ),
-        ("unplug-network", ("pnputil", ""), "Lab-B was not removed"),
+        (
+            "unplug-network",
+            (steps::REMOVE_LAB_B, ""),
+            "Lab-B was not removed",
+        ),
         (
             "disable-network",
-            ("Disable-", ""),
+            ("DisableB", ""),
             "Lab-B was not switched off",
         ),
         (
             "replug-network",
-            ("pnputil", ""),
+            (steps::REMOVE_LAB_B, ""),
             "the route was not added again",
         ),
         (
@@ -821,7 +852,7 @@ fn a_person_who_does_nothing_or_sees_something_wrong_is_noticed() {
 fn recovery_notices_what_was_not_tested() {
     // The person did not add the route, or Windows was not restarted.
     let mut test = Test::new();
-    test.person.refuses = Some(("New-NetRoute", ""));
+    test.person.refuses = Some((steps::USER_ROUTE, ""));
     assert_eq!(test.run("keep-user-route").unwrap(), End::Halted);
     assert_eq!(test.recover().unwrap(), End::Failed);
 

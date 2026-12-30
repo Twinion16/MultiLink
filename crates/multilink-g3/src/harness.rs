@@ -46,6 +46,7 @@ pub struct Harness<'a, L: Lab> {
     folder: &'a FilePath,
     owner: &'a mut dyn Owner,
     state: State,
+    permit: Permit,
     /// What a step wants to have written down.
     notes: Vec<String>,
 }
@@ -73,7 +74,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
         lab: &'a L,
         folder: &'a FilePath,
         owner: &'a mut dyn Owner,
-        _: &Permit,
+        permit: &Permit,
     ) -> Result<Self> {
         let state = State::load(folder)
             .context("the state of the harness is damaged. Go back to the checkpoint")?;
@@ -82,11 +83,15 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
             folder,
             owner,
             state,
+            permit: permit.clone(),
             notes: Vec::new(),
         })
     }
 
     pub fn run(&mut self, step: &'static Step) -> Result<End> {
+        if !self.permit.allows(step.name) {
+            bail!("the approval does not include this step");
+        }
         if self.state.stopped {
             bail!("an earlier step failed. Go back to the checkpoint before anything else");
         }
@@ -111,6 +116,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
             return Ok(End::Declined);
         }
         self.state.running = Some(Running {
+            harness: self.permit.harness().to_owned(),
             step: step.name.to_owned(),
             since_unix: self.lab.now_unix(),
         });
@@ -124,6 +130,9 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
         let Some(running) = self.state.running.clone() else {
             bail!("no step was interrupted");
         };
+        if !self.permit.allows(&running.step) || self.permit.harness() != running.harness {
+            bail!("recovery requires approval for the interrupted step and its original build");
+        }
         let result = self.clean_up(&running);
         let end = self.finish(&running.step, result)?;
         match running.step.as_str() {
@@ -405,9 +414,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
         let owner = &mut *self.owner;
         let mut warn = |_: &str| {
             asked.get_or_insert_with(|| {
-                owner.ask(
-                    "Now: Rename-NetAdapter -Name Lab-C -NewName MultiLink\nThen press Enter: ",
-                )
+                owner.ask("Now: & C:\\G3\\GuestNic.ps1 NameConflict\nThen press Enter: ")
             });
         };
         let result = self.lab.create(&journal, &mut warn);
@@ -422,7 +429,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
             .map_err(Into::into)
             .and_then(|_| self.was_refused(result));
         self.owner
-            .ask("Now: Rename-NetAdapter -Name MultiLink -NewName Lab-C\nThen press Enter: ")?;
+            .ask("Now: & C:\\G3\\GuestNic.ps1 RestoreName\nThen press Enter: ")?;
         outcome
     }
 
@@ -579,7 +586,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
         let path = connected.config.paths[LAB_B];
         self.hold(
             &mut connected,
-            "Now: Disable-NetAdapter -Name Lab-B -Confirm:$false\nThen press Enter: ",
+            "Now: & C:\\G3\\GuestNic.ps1 DisableB\nThen press Enter: ",
         )?;
         let is_off = self.lab.paths()?[LAB_B].is_none();
         let route = Key::Route(path.interface, SERVERS[0], 32, path.gateway);
@@ -596,7 +603,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
             Err(error) => format!("disconnecting did not work while it was off: {error:#}"),
         });
         self.owner.ask(
-            "Now: Enable-NetAdapter -Name Lab-B\nWait until it has its address, then press Enter: ",
+            "Now: & C:\\G3\\GuestNic.ps1 EnableB\nWait until it has its address, then press Enter: ",
         )?;
         if first.is_err() {
             lock(&session)

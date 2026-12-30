@@ -27,6 +27,7 @@ pub struct State {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Running {
+    pub harness: String,
     pub step: String,
     pub since_unix: u64,
 }
