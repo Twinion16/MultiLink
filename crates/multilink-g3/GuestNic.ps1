@@ -28,7 +28,7 @@ function Mac([string]$value) {
     $clean.ToUpperInvariant()
 }
 
-function Find-Nic($role) {
+function Find-Nic($role, [switch]$WaitForB) {
     Check-Guest
     $present = @(Get-PnpDevice -Class Net -PresentOnly).InstanceId
     $all = @(Get-NetAdapter -IncludeHidden | Where-Object { $present -contains $_.PnPDeviceID })
@@ -39,7 +39,9 @@ function Find-Nic($role) {
         if ($match.Name -ne 'MultiLink') { throw 'Unexpected tunnel name' }
     } else {
         $wanted = Mac $lab.$role
-        $match = Single @($all | Where-Object { $_.MacAddress -and (Mac $_.MacAddress) -eq $wanted })
+        $found = @($all | Where-Object { $_.MacAddress -and (Mac $_.MacAddress) -eq $wanted })
+        if ($WaitForB -and $role -eq 'B' -and $found.Count -eq 0) { return }
+        $match = Single $found
     }
     if (!$match.PnPDeviceID -or $match.ifIndex -le 0) { throw 'Missing device identity' }
     $match
@@ -62,6 +64,15 @@ $lab = Get-Content -LiteralPath 'C:\G3\guest.json' -Raw | ConvertFrom-Json
 Check-Guest
 $ids = @('A','B','C' | ForEach-Object { Mac $lab.$_ } | Sort-Object -Unique)
 if ($ids.Count -ne 3) { throw 'Duplicate lab MAC' }
+# Keep the removal record in the same protected guest folder as guest.json.
+$parentFile = 'C:\G3\lab-b-parent.json'
+function Parent-Id($nic) {
+    $property = Single @(Get-PnpDeviceProperty -InstanceId $nic.PnPDeviceID -KeyName DEVPKEY_Device_Parent)
+    if ($property.InstanceId -ne $nic.PnPDeviceID -or [string]::IsNullOrWhiteSpace($property.Data)) {
+        throw 'Missing PnP parent'
+    }
+    [string]$property.Data
+}
 switch ($Action) {
     'Setup' {
         # Check the entire set and every name before the first mutation.
@@ -89,12 +100,39 @@ switch ($Action) {
     'DisableB' { Disable-NetAdapter -InputObject (Find-Nic B) -Confirm:$false }
     'EnableB'  { Enable-NetAdapter -InputObject (Find-Nic B) -Confirm:$false }
     'RemoveTunnel' { Remove-Checked (Find-Nic Tunnel) }
-    'UnplugB' { Remove-Checked (Find-Nic B) }
-    'ReturnB' {
-        # Wait for PnP discovery. Never scan or select "whatever came back".
+    'UnplugB' {
         $b = Find-Nic B
-        Rename-Checked $b Lab-B
-        Set-LabB $b
+        $parent = Parent-Id $b
+        if (Test-Path -LiteralPath $parentFile) { throw 'Stale PnP record. Stop and restore the checkpoint.' }
+        @{ UUID = $lab.UUID; Mac = (Mac $lab.B); Parent = $parent } |
+            ConvertTo-Json | Set-Content -LiteralPath $parentFile -Encoding UTF8
+        $b = Find-Nic B
+        if ((Parent-Id $b) -ne $parent) { throw 'Parent changed. Stop and restore the checkpoint.' }
+        Remove-Checked $b
+    }
+    'ReturnB' {
+        try {
+            $saved = Get-Content -LiteralPath $parentFile -Raw | ConvertFrom-Json
+            if ([guid]$saved.UUID -ne [guid]$lab.UUID -or $saved.Mac -ne (Mac $lab.B) -or
+                [string]::IsNullOrWhiteSpace($saved.Parent)) { throw 'Wrong PnP record' }
+            Check-Guest
+            $parent = Single @(Get-PnpDevice -PresentOnly | Where-Object InstanceId -eq $saved.Parent)
+            & "$env:SystemRoot\System32\pnputil.exe" /scan-devices /instanceid $parent.InstanceId
+            if ($LASTEXITCODE -ne 0) { throw 'Device scan failed' }
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                $b = Find-Nic B -WaitForB
+                if ($b) { break }
+                Start-Sleep -Milliseconds 500
+            } while ($timer.Elapsed.TotalSeconds -lt 30)
+            if (!$b -or $timer.Elapsed.TotalSeconds -ge 30 -or (Parent-Id $b) -ne $saved.Parent) {
+                throw 'Lab-B was not uniquely rediscovered under its original parent in 30 seconds'
+            }
+            Rename-Checked $b Lab-B
+            Set-LabB (Find-Nic B)
+        } catch {
+            throw 'ReturnB failed. Stop and restore the checkpoint.'
+        }
     }
     { $_ -in 'ReplaceRoute','RemoveRoute' } {
         $a = Find-Nic A

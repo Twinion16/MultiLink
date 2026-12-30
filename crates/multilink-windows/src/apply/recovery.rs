@@ -55,12 +55,23 @@ fn failed_save_prevents_write_and_corrupt_input_prevents_replay() {
     let mut s = Session::open(FakeSystem::new(initial.clone()), &dir.0).unwrap();
     let entry = dir.path().join("00000000000000000001.json");
     std::fs::write(&entry, b"invalid").unwrap();
-    assert_eq!(s.apply(&plan), Err(Failure::Journal));
+    let failure = s.apply(&plan).unwrap_err();
+    assert!(matches!(
+        failure,
+        Failure::Journal {
+            operation: "publish intent",
+            os_code: Some(_)
+        }
+    ));
+    assert!(!format!("{failure:?}").contains(&dir.path().display().to_string()));
     assert_eq!(s.system.snapshot(), &initial);
     assert!(s.system.writes.is_empty());
     assert!(matches!(
         Session::open(s.system, &dir.0),
-        Err(Failure::Journal)
+        Err(Failure::Journal {
+            operation: "decode",
+            os_code: None
+        })
     ));
     assert_eq!(std::fs::read(&entry).unwrap(), b"invalid");
 }

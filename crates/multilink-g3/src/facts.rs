@@ -9,7 +9,7 @@ use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, GetT
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
 use windows_sys::core::w;
 
-use crate::gate::{Facts, Ipv6Interface};
+use crate::gate::{Facts, Ipv6Interface, Ipv6Route};
 use crate::smbios::{self, Machine};
 use std::{collections::BTreeMap, net::Ipv6Addr};
 use windows_sys::Win32::{
@@ -153,16 +153,14 @@ fn ipv6() -> Option<Vec<Ipv6Interface>> {
     for row in rows!(GetIpForwardTable2, MIB_IPFORWARD_TABLE2, MIB_IPFORWARD_ROW2) {
         // SAFETY: Value views the whole NET_LUID as a u64.
         let id = unsafe { row.InterfaceLuid.Value };
-        interfaces
-            .entry(id)
-            .or_default()
-            .gateways
-            .push(ipv6_address(&row.NextHop)?);
+        interfaces.entry(id).or_default().routes.push(Ipv6Route {
+            destination: ipv6_address(&row.DestinationPrefix.Prefix)?,
+            length: row.DestinationPrefix.PrefixLength,
+            next_hop: ipv6_address(&row.NextHop)?,
+        });
     }
-    if !interfaces.contains_key(&lab) {
-        return None;
-    }
-    interfaces.get_mut(&lab)?.lab_a = true;
+    // A successful read with no IPv6 rows differs from a failed query.
+    interfaces.entry(lab).or_default().lab_a = true;
     Some(interfaces.into_values().collect())
 }
 

@@ -26,6 +26,22 @@ function Check-Disk {
     $vhd
 }
 
+function Check-Switch($i) {
+    $id = [guid]$lab.SwitchIds[$i]
+    $s = One @(Get-VMSwitch | Where-Object Id -eq $id)
+    if ($id -eq [guid]::Empty -or $s.Name -ne $names[$i] -or $s.SwitchType -ne 'Private') {
+        throw 'Unexpected switch'
+    }
+    $s
+}
+
+function Check-Adapter($i) {
+    $adapter = One @(Get-VMNetworkAdapter -VM $vm | Where-Object Id -eq $lab.AdapterIds[$i])
+    if ($adapter.SwitchId -ne [guid]$lab.SwitchIds[$i] -or $adapter.DynamicMacAddressEnabled -or
+        $adapter.MacAddress -ne $lab.Macs[$i]) { throw 'Unexpected switch or MAC' }
+    $adapter
+}
+
 if ($Action -eq 'Create') {
     # Enumerate successfully before creating anything. Never adopt a partial run.
     if (@(Get-VM | Where-Object Name -eq $name).Count -or
@@ -35,7 +51,7 @@ if ($Action -eq 'Create') {
     }
     $file = [IO.File]::Open($record,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
     $file.Dispose()
-    $lab = [ordered]@{ HostId = $hostId.ToString(); SwitchIds = @(); DiskId = $null; VmId = $null }
+    $lab = [ordered]@{ HostId = $hostId.ToString(); SwitchIds = @(); AdapterIds = @(); Macs = @(); DiskId = $null; VmId = $null }
     Save-Inventory
     foreach ($label in $names) {
         $private = One @(New-VMSwitch -Name $label -SwitchType Private)
@@ -46,13 +62,29 @@ if ($Action -eq 'Create') {
     $lab.DiskId = ([guid]$vhd.DiskIdentifier).ToString()
     Save-Inventory
     $null = Check-Disk
-    $vm = One @(New-VM -Name $name -Generation 2 -MemoryStartupBytes 4GB -VHDPath $disk -SwitchName G3-A)
+    $vm = One @(New-VM -Name $name -Generation 2 -MemoryStartupBytes 4GB -VHDPath $disk)
     $lab.VmId = $vm.Id.ToString()
     Save-Inventory
     Set-VMKeyProtector -VM $vm -NewLocalKeyProtector
     Enable-VMTPM -VM $vm
-    Add-VMNetworkAdapter -VM $vm -SwitchName G3-B
-    Add-VMNetworkAdapter -VM $vm -SwitchName G3-C
+    # Start disconnected. Give each private link a distinct locally administered
+    # unicast MAC, independent of the host's dynamic address pool.
+    $first = One @(Get-VMNetworkAdapter -VM $vm)
+    foreach ($i in 0..2) {
+        $nic = if ($i -eq 0) { $first } else {
+            One @(Add-VMNetworkAdapter -VM $vm -Name $names[$i] -PassThru)
+        }
+        if ($nic.Connected) { throw 'Expected a disconnected adapter' }
+        $mac = '02' + ([guid]$lab.SwitchIds[$i]).ToString('N').Substring(0,10).ToUpperInvariant()
+        if ($mac -in $lab.Macs) { throw 'Duplicate lab MAC' }
+        $lab.Macs += $mac
+        $lab.AdapterIds += $nic.Id.ToString()
+        Save-Inventory
+        Set-VMNetworkAdapter -VMNetworkAdapter $nic -StaticMacAddress $mac
+        $target = Check-Switch $i
+        Connect-VMNetworkAdapter -VMNetworkAdapter $nic -VMSwitch $target
+        $null = Check-Adapter $i
+    }
     Set-VM -VM $vm -AutomaticCheckpointsEnabled $false
     Enable-VMIntegrationService -VM $vm -Name 'Guest Service Interface'
     return
@@ -63,15 +95,12 @@ if ([guid]$lab.HostId -ne $hostId -or $lab.SwitchIds.Count -ne 3 -or
     [guid]$lab.VmId -eq [guid]::Empty) { throw 'Wrong host or incomplete inventory' }
 $vm = One @(Get-VM -Id ([guid]$lab.VmId))
 if ($vm.Name -ne $name) { throw 'Unexpected VM' }
-$all = @(Get-VMSwitch)
-$switches = foreach ($i in 0..2) {
-    $s = One @($all | Where-Object Id -eq ([guid]$lab.SwitchIds[$i]))
-    if ($s.Name -ne $names[$i] -or $s.SwitchType -ne 'Private') { throw 'Unexpected switch' }
-    $s
-}
+$switches = foreach ($i in 0..2) { Check-Switch $i }
 $null = Check-Disk
 switch ($Action) {
-    'Inspect' { Get-VMNetworkAdapter -VM $vm | Select-Object SwitchName,MacAddress,Id }
+    'Inspect' {
+        foreach ($i in 0..2) { Check-Adapter $i | Select-Object SwitchName,MacAddress,Id }
+    }
     { $_ -in 'Clean','Baseline' } {
         Stop-VM -VM $vm
         Checkpoint-VM -VM $vm -SnapshotName $Action.ToLowerInvariant()
@@ -99,6 +128,7 @@ switch ($Action) {
         Remove-VM -VM $vm -Force
         foreach ($s in $switches) { Remove-VMSwitch -VMSwitch $s -Force }
         if ((Check-Disk).Attached) { throw 'Disk in use' }
-        Remove-Item -LiteralPath $disk
+        Write-Host 'VHDX retained. Verify the inventory and disk ID before manual deletion.'
+        Write-Output $disk
     }
 }

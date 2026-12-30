@@ -354,7 +354,7 @@ fn only_guarded_nic_commands_appear_in_guest_instructions() {
         "PnPDeviceID -eq $id",
         "Mac $_.MacAddress",
         "Remove-Checked (Find-Nic Tunnel)",
-        "Remove-Checked (Find-Nic B)",
+        "Remove-Checked $b",
     ] {
         assert!(script.contains(guard), "{guard}");
     }
@@ -394,6 +394,29 @@ fn only_guarded_nic_commands_appear_in_guest_instructions() {
 }
 
 #[test]
+fn returning_lab_b_requires_a_scoped_scan_and_bounded_rediscovery() {
+    let script = include_str!("../GuestNic.ps1");
+    let unplug = script.split_once("    'UnplugB' {").unwrap().1;
+    let (save, restore) = unplug.split_once("    'ReturnB' {").unwrap();
+    assert!(script.contains("DEVPKEY_Device_Parent"));
+    assert!(save.contains("Parent-Id $b"));
+    assert!(restore.contains("Parent-Id $b"));
+    assert!(restore.contains("Find-Nic B -WaitForB"));
+    assert!(restore.contains("Elapsed.TotalSeconds -lt 30"));
+    assert!(save.find("Set-Content").unwrap() < save.find("Remove-Checked").unwrap());
+    for guard in [
+        "Get-Content",
+        "/scan-devices /instanceid",
+        "$LASTEXITCODE",
+        "Stopwatch",
+        "restore the checkpoint",
+    ] {
+        assert!(restore.contains(guard), "{guard}");
+    }
+    assert_eq!(script.matches("/scan-devices").count(), 1);
+}
+
+#[test]
 fn host_setup_and_teardown_are_bound_to_the_lab_inventory() {
     let plan = include_str!("../../../docs/G3_TEST_PLAN.md");
     for raw in [
@@ -411,6 +434,12 @@ fn host_setup_and_teardown_are_bound_to_the_lab_inventory() {
     }
     assert!(plan.contains("Remove-VM leaves the disk"));
     let script = include_str!("../HostLab.ps1");
+    assert!(!script.contains("Remove-Item"));
+    let attach = script.find("Connect-VMNetworkAdapter").unwrap();
+    assert!(script[..attach].contains("Check-Switch"));
+    assert!(script[attach..].contains("Check-Adapter $i"));
+    assert!(script.contains("$adapter.SwitchId -ne [guid]$lab.SwitchIds[$i]"));
+    assert!(script.contains("$adapter.MacAddress -ne $lab.Macs[$i]"));
     let first = script.find("New-VMSwitch").unwrap();
     for preflight in [
         "Get-VM ",
@@ -425,7 +454,11 @@ fn host_setup_and_teardown_are_bound_to_the_lab_inventory() {
         "Get-VM -Id",
         "Remove-VM -VM $vm",
         "Remove-VMSwitch -VMSwitch",
-        "Remove-Item -LiteralPath $disk",
+        "Set-VMNetworkAdapter",
+        "-StaticMacAddress",
+        "DynamicMacAddressEnabled",
+        ".SwitchId",
+        "Write-Output $disk",
     ] {
         assert!(script.contains(guard), "{guard}");
     }
