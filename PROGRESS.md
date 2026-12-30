@@ -4,16 +4,16 @@ One place to see what works, what is broken and what comes next. Update it after
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
-## M5 Part A — shorter failover pause (draft PR #34)
+## M5 Part A — shorter failover pause (PR #34, merged)
 
-After the first missed heartbeat the engine sends two quick probes. A silent path is taken out of use about 0.7 s earlier when another path is usable (ADR-0057, **proposed**).
+After the first missed heartbeat the engine sends two quick probes. A silent path is taken out of use about 0.7 s earlier when another path is usable (ADR-0057, accepted by both owners).
 
 - **Local:** 100 cuts, GitHub run [52853979689](https://github.com/Twinion16/MultiLink/actions/runs/52853979689) of `24580d8` on `exp/m5-fast-probes` (same engine): pause median 0.92 s, maximum 2.08 s, none over 4 s. Before, run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865): 0.99 s, 6.85 s, 2 over 4 s. `Dead` timing is unchanged.
 - **Simulated:** the review found that the first version raised false alarms for short radio stalls and ignored a late PONG. Both are fixed. The numbers, also the cases that got worse, are in `TEST_STRATEGY.md`.
-- **Open:** when the RTT of a single link jumps by 0.4 to 0.8 s, its speed estimate collapses (simulated). `main` has the same bug.
+- **Open:** when the RTT of a single link jumps by 0.4 to 0.8 s, its speed estimate collapses (simulated). It must be fixed before the two-phone test, in a task of its own.
 - No field test. G3 and G4 are not approved.
 
-## M5 Part B — ADR-0045 (draft PR #33)
+## M5 Part B — ADR-0045 (PR #33, merged)
 
 A login takes the route only after its first validated path. The engine
 checks a new IP or port with an encrypted eight-byte token and keeps using
@@ -33,9 +33,9 @@ A copied HELLO can still block a new path. G4 remains closed.
   refusals cannot extend the window. Closing or moving the last registered
   path restored upload after a mock server restart. A timely replacement
   kept the session. With automatic reconnect disabled, expiry led to Idle.
-- No public server, device changes or field tests. Draft review continues.
+- No public server, device changes or field tests.
 
-## M5 Part A — failover pause sweep (draft PR #32)
+## M5 Part A — failover pause sweep (PR #32, merged)
 
 When a link is cut, the server marks its path Suspect only 2-3 s later. Packets sent on that path until then are lost, and TCP waits longer before each retry. Two 100-run offset sweeps in the Linux network namespaces (20 cut offsets from 0 to 950 ms, 5 runs each) measured the application pause on one emulated machine (**local**, not field):
 
@@ -45,7 +45,7 @@ When a link is cut, the server marks its path Suspect only 2-3 s later. Packets 
 
 Before review, PR #32 removes the temporary sweep workflow, the `failover_offset_sweep` test, its capture/timestamp helpers and its `SWEEP_*` diagnostic output. The netns test files are byte-identical to `origin/main`; the original 4 s pause test is unchanged.
 
-A quick-probe experiment stays on the temporary `exp/m5-fast-probes` branch (head `ee91ebd`, based on `e9937d8`): after the first unanswered heartbeat on a usable path it sends two extra probes about 100 ms apart, marks the path Suspect about 100 ms after the last one unless a valid PONG cancels the sequence, and grows that wait with measured RTT and jitter; Dead timing is deliberately unchanged. It is not part of PR #32, has no PR and is not merged. Virtual-clock tests (**simulated**) cover probe spacing, PONG cancellation, timer registration, adaptive waiting and unchanged Dead time. The matching 100-run sweep, GitHub run [52838756937](https://github.com/Twinion16/MultiLink/actions/runs/52838756937) on `ee91ebd` (all 20 jobs passed), measured pause min 0.270 s, median 0.867 s, p90 1.262 s, max 1.798 s (mean 0.845 s); cut-to-Suspect min 1.300 s, median 1.751 s, p90 2.201 s, max 2.260 s, a near-constant 0.70 s earlier than the `e9937d8` baseline (one heartbeat interval minus the ~0.3 s quick decision); cut-to-Dead median 3.489 s, unchanged within run-to-run noise.
+The quick-probe experiment that led to PR #34 stays on the temporary `exp/m5-fast-probes` branch (head `ee91ebd`, based on `e9937d8`): after the first unanswered heartbeat on a usable path it sends two extra probes about 100 ms apart, marks the path Suspect about 100 ms after the last one unless a valid PONG cancels the sequence, and grows that wait with measured RTT and jitter; Dead timing is deliberately unchanged. The experiment itself is not merged. Virtual-clock tests (**simulated**) cover probe spacing, PONG cancellation, timer registration, adaptive waiting and unchanged Dead time. The matching 100-run sweep, GitHub run [52838756937](https://github.com/Twinion16/MultiLink/actions/runs/52838756937) on `ee91ebd` (all 20 jobs passed), measured pause min 0.270 s, median 0.867 s, p90 1.262 s, max 1.798 s (mean 0.845 s); cut-to-Suspect min 1.300 s, median 1.751 s, p90 2.201 s, max 2.260 s, a near-constant 0.70 s earlier than the `e9937d8` baseline (one heartbeat interval minus the ~0.3 s quick decision); cut-to-Dead median 3.489 s, unchanged within run-to-run noise.
 
 A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG streams are not paired) measured false Suspect transitions per minute. At 20% loss, client/server went from 5.40/3.60 to 1.00/0.60 (Dead transitions over 10 minutes: 26/19 to 4/2); at 5% loss the client went 0.90 to 0 and the server 0.50 to 0.10; at 1% loss and on a 300 ms-RTT link with jitter both versions stayed at zero.
 
@@ -97,6 +97,9 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 | #29 | M4 fix: a late plan could undo a live connection | Merged |
 | #30 | M4 G3 review: guard lab operations and tighten network ownership checks | Merged |
 | #31 | M4 G3 lab: require IPv6 settings, guard VM operations and document refusal recovery | Merged |
+| #32 | M5 failover pause measurements | Merged |
+| #33 | M5 check of a new path address (ADR-0045) | Merged |
+| #34 | M5 quick probes for a silent path (ADR-0057) | Merged |
 
 ## Backend bugs
 
@@ -173,6 +176,7 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2026-12-31
 
+- PR #32, PR #33 and PR #34 are merged. Both owners accepted ADR-0057. This does not approve G3 or G4.
 - M5 Part A: corrected the sweep attribution. The quoted 0.29/1.11/1.93/3.92 s numbers are from run [52757754943](https://github.com/Twinion16/MultiLink/actions/runs/52757754943) on `57dd9df`; the `e9937d8` re-run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865) measured 0.264/0.961/1.890/6.848 s (min/median/p90/max) with cut-to-Suspect median 2.451 s, and the long tail (6.85 s, 4.97 s) did recur. The captures show that it is TCP retry backoff. The original 6.53 s run has no capture, so the same cause there is very likely, not proven. PR #32 is cleaned for review: the sweep workflow, test, helpers and `SWEEP_*` output are removed, the netns test files match `main`, and the original 4 s test is unchanged.
 - M5 Part A experiment: `exp/m5-fast-probes` (`ee91ebd`, no PR, not merged) adds two RTT/jitter-adaptive quick probes after the first missed heartbeat. Its sweep run [52838756937](https://github.com/Twinion16/MultiLink/actions/runs/52838756937) gave pause 0.270/0.867/1.262/1.798 s and cut-to-Suspect median 1.751 s (0.70 s earlier), with Dead timing unchanged; in the simulated 10-minute loss study, false Suspects at 20% loss fell from 5.40/3.60 to 1.00/0.60 per minute (client/server). Shipping the probes is a recommendation only; nothing was merged and PR #32 contains no engine change.
 
