@@ -26,6 +26,16 @@ A copied HELLO can still block a new path. G4 remains closed.
   kept the session. With automatic reconnect disabled, expiry led to Idle.
 - No public server, device changes or field tests. Draft review continues.
 
+## M5 Part A — failover pause sweep (draft PR #32)
+
+When a link is cut, the server marks its path Suspect only 2-3 s later. Packets sent on that path until then are lost, and TCP waits longer before each retry. A 100-run offset sweep in the Linux network namespaces (20 cut offsets from 0 to 950 ms, 5 runs each; GitHub run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865) on `e9937d8`, all 20 matrix jobs passed) measured the application pause on one emulated machine (**local**, not field):
+
+- pause: min 0.29 s, median 1.11 s, p90 1.93 s, max 3.92 s.
+- One older CI run reached 6.53 s; it was never reproduced, so its cause (likely runner scheduling or the packet captures) is probable, not proven.
+- Resending the same ciphertext on the other path does not help: the receiver drops it as late.
+
+Before review, PR #32 removes the temporary sweep workflow, the `failover_offset_sweep` test, its capture/timestamp helpers and its `SWEEP_*` diagnostic output. The netns test files are byte-identical to `origin/main`; the original 4 s pause test is unchanged. Quick-probe experiments stay on the temporary `exp/m5-fast-probes` branch and are not part of PR #32.
+
 ## Milestones
 
 | Milestone | Status |
@@ -147,6 +157,10 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 4. Two-phone test, when the phones are available.
 
 ## Log
+
+### 2026-12-31
+
+- M5 Part A: recorded the 100-run failover pause sweep (min 0.29, median 1.11, p90 1.93, max 3.92 s; run 52818275865 on `e9937d8`). PR #32 is cleaned for review: the sweep workflow, test, helpers and `SWEEP_*` output are removed, the netns test files match `main`, and the original 4 s test is unchanged. Any quick-probe engine experiment stays on `exp/m5-fast-probes`, never in PR #32.
 
 ### 2026-12-30
 
