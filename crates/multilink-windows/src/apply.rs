@@ -21,7 +21,11 @@ use std::{collections::BTreeSet, io, sync::Arc};
 pub enum Failure {
     Apply(usize),
     Rollback,
-    Journal,
+    /// Fixed diagnostic label and numeric code only. Never retain raw error text.
+    Journal {
+        operation: &'static str,
+        os_code: Option<i32>,
+    },
     MissingIntent,
     RecoveryRequired,
 }

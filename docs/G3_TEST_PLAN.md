@@ -42,6 +42,10 @@ of this is true:
 - The connected adapters are Lab-A and Lab-B, and nothing except Lab-C besides
   them. Their addresses are from the networks for documentation, so a
   connection to a real network is a refusal.
+- Every new run requires `2001:db8:a::10` and the default route `::/0` via
+  `fe80::1` together on Lab-A. Recovery can clean up if either setting is
+  missing. Both modes refuse unreadable tables, unexpected addresses or
+  gateways, and a route through that gateway with a different prefix.
 - There is an approval file. It contains the agreed sentence, the names of both
   owners, the ID of this virtual machine, the SHA-256 of this program and the
   allowed steps, and it is at most 24 hours old.
@@ -75,7 +79,10 @@ the owner. Never retry by adopting a name or deleting an unrecorded object.
 ```
 
 Use the VM selected by its recorded ID in Hyper-V Manager for installation.
-After boot, use `& D:\G3\HostLab.ps1 Inspect` to record each assigned MAC by switch.
+Create records three static MACs and adapter IDs. Before connecting each adapter
+it checks the recorded private switch ID. It then reads back SwitchId, static
+mode and MAC. After boot, use `& D:\G3\HostLab.ps1 Inspect` and check each
+assignment against the inventory before copying it into the guest.
 Reserve those MACs for this guest throughout the test. Stop on any mismatch.
 
 Install Windows 11 x64 from an image that the owner already trusts, without a
@@ -123,8 +130,13 @@ VM inventory by private switch. Never auto-enrol the machine running the command
 - `TunnelId` is the exact expected device instance `SWD\WINTUN\{6E1B7C52-93D4-4F0A-8B6D-2F31C05A97E8}` (escape backslashes in JSON). Verify it against the adapter step before removal.
 
 Use only the guarded guest commands below. On any mismatch, missing device or
-duplicate, stop and restore the checkpoint. For ReturnB wait for PnP to rediscover
-the recorded MAC first. If it does not return, restore the checkpoint.
+duplicate, stop and restore the checkpoint. Keep the guest folder writable only
+by SYSTEM and administrators. UnplugB saves Lab-B's PnP parent, UUID and MAC in
+`C:\G3\lab-b-parent.json` before removal. Run ReturnB immediately when prompted.
+It verifies the record and scans only the recorded parent. A nonzero scan exit
+code, multiple matches, a changed parent or failure to find one present adapter
+with the recorded MAC within 30 seconds means stop and restore the checkpoint.
+Never fall back to a system-wide scan.
 
 ```powershell
 & C:\G3\GuestNic.ps1 Setup
@@ -493,6 +505,16 @@ Stop the whole test, turn the virtual machine off and tell both owners if:
 Never change the code, the approval or a security setting to get a step to pass.
 A failed step is a result. Fix the code, review it, and approve the new build.
 
+## Journal diagnostics and crash limit
+
+Record only the journal operation and numeric OS code, if available. Omit
+paths, MACs and addresses. An identical route added within 10 seconds of an
+intent can be mistaken for ours if the process exits before recording the
+duplicate or the refusal cannot be saved and rollback is interrupted. Recovery
+can delete that route. See the proposed amendment to ADR-0053. The two
+simulated restart cases document this loss. Use the checkpoint on any journal
+error or unexpected route loss.
+
 ## Results
 
 Write down for every step: date, build of Windows, SHA-256 of the harness,
@@ -503,16 +525,16 @@ At the end, compare the inventory with the independent copy on the host.
 Shut down the recorded VM. In Hyper-V Manager verify its ID, delete only its
 test checkpoints and wait for disk merges to finish. Stop if any other disks,
 checkpoints or switch users appear. Remove-VM leaves the disk behind. The host
-helper verifies the recorded identities and detached disk before deleting the
-exact VHDX. Disk deletion is irreversible. Keep the inventory for verification.
+helper removes the recorded VM and switches and prints the retained VHDX path.
 
 ```powershell
 & D:\G3\HostLab.ps1 Remove
 ```
 
-Confirm the recorded VM and switch IDs are absent and the recorded disk path
-is gone. On partial failure, retain the inventory and inspect remaining IDs
-before any further action.
+Confirm the recorded VM and switch IDs are absent. Compare the printed path and
+the VHDX DiskIdentifier with the protected inventory. Only after verifying that
+the disk is detached, unshared and belongs to this lab may the owner delete it
+manually. Deletion is irreversible. Keep the inventory and stop on any mismatch.
 
 ## Not covered by the harness
 

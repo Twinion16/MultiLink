@@ -204,6 +204,69 @@ fn connecting_and_disconnecting_much_later_changes_nothing() {
     assert_eq!(s.pending(), 0);
 }
 
+// Characterize ADR-0053's known ambiguity. Both paths currently remove a
+// foreign /32 made inside the timestamp window.
+fn restart_without_saved_refusal(fail_reject: bool) {
+    let (initial, plan) = fixture();
+    let (i, step) = plan
+        .steps()
+        .iter()
+        .enumerate()
+        .find(|(_, s)| matches!(s.key, Key::Route(_, _, 32, _)))
+        .unwrap();
+    let dir = Temp::new();
+    let mut sim = Simulated::new(&initial);
+    sim.collision = Some(step.key);
+    let mut session = open(sim, &dir).unwrap();
+    for (index, before) in plan.steps()[..i].iter().enumerate() {
+        session.apply_step(index, before).unwrap();
+    }
+    let mut intent = session.prepare(i, step).unwrap();
+    let error = session.system.write(step, Some(intent.owner)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    assert_eq!(session.system.read(step.key).unwrap(), step.after);
+    if fail_reject {
+        intent.foreign = true;
+        // Block staging after the original intent has been published.
+        let staging = dir.0.path().join(format!("{:020}.pending", intent.owner));
+        std::fs::create_dir(&staging).unwrap();
+        let code = std::fs::remove_file(&staging).unwrap_err().raw_os_error();
+        assert!(code.is_some());
+        let failure = session
+            .journal
+            .as_ref()
+            .unwrap()
+            .reject(&intent)
+            .unwrap_err();
+        std::fs::remove_dir(&staging).unwrap();
+        assert_eq!(
+            failure,
+            Failure::Journal {
+                operation: "remove file",
+                os_code: code
+            }
+        );
+    }
+    let after = os(&session).clone();
+    drop(session); // Process loss before rollback can retire the original intent.
+    let recovered = open(after, &dir).unwrap();
+    assert_eq!(
+        recovered.system.read(step.key).unwrap(),
+        None,
+        "known loss of an identical foreign route"
+    );
+}
+
+#[test]
+fn failed_reject_then_restart_can_delete_another_programs_route() {
+    restart_without_saved_refusal(true);
+}
+
+#[test]
+fn crash_immediately_before_reject_can_delete_another_programs_route() {
+    restart_without_saved_refusal(false);
+}
+
 #[test]
 fn an_identical_route_won_by_another_process_survives_rollback_and_restart() {
     let (initial, plan) = fixture();

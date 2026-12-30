@@ -79,7 +79,10 @@ impl System for FakeSystem {
                     || entry.change.after.as_ref() != value
                     || self.proofs.get(&id) != Some(&journal::checksum(entry)?)
                 {
-                    return Err(Failure::Journal);
+                    return Err(Failure::Journal {
+                        operation: "verify ownership",
+                        os_code: None,
+                    });
                 }
                 current = entry.prior_owner;
                 value = entry.change.before.as_ref();

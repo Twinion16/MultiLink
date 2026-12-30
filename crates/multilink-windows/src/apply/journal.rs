@@ -16,13 +16,28 @@ use std::{
     sync::Arc,
 };
 
+// Static labels keep private filenames and network values out of Debug output.
+fn io_failure(operation: &'static str) -> impl Fn(io::Error) -> Failure {
+    move |error| Failure::Journal {
+        operation,
+        os_code: error.raw_os_error(),
+    }
+}
+
+fn invalid(operation: &'static str) -> Failure {
+    Failure::Journal {
+        operation,
+        os_code: None,
+    }
+}
+
 pub(crate) struct Journal(Arc<PrivateFolder>);
 
 impl Journal {
     pub fn empty(dir: &Arc<PrivateFolder>) -> Result<Self, Failure> {
-        let mut files = fs::read_dir(dir.path()).map_err(|_| Failure::Journal)?;
+        let mut files = fs::read_dir(dir.path()).map_err(io_failure("list directory"))?;
         if files.next().is_some() {
-            return Err(Failure::Journal);
+            return Err(invalid("expected empty directory"));
         }
         Ok(Self(Arc::clone(dir)))
     }
@@ -30,21 +45,25 @@ impl Journal {
     pub fn load(dir: &Arc<PrivateFolder>) -> Result<(Self, Vec<Entry>), Failure> {
         let journal = Self(Arc::clone(dir));
         let mut entries = Vec::new();
-        for item in fs::read_dir(dir.path()).map_err(|_| Failure::Journal)? {
-            let item = item.map_err(|_| Failure::Journal)?;
+        for item in fs::read_dir(dir.path()).map_err(io_failure("list directory"))? {
+            let item = item.map_err(io_failure("read directory entry"))?;
             let path = item.path();
             if path.extension().is_none_or(|ext| ext != "json") {
                 continue;
             }
-            if !item.file_type().map_err(|_| Failure::Journal)?.is_file() {
-                return Err(Failure::Journal);
+            if !item
+                .file_type()
+                .map_err(io_failure("read file type"))?
+                .is_file()
+            {
+                return Err(invalid("expected regular file"));
             }
             let entry: Entry = read_checked(&path)?;
             if entry.owner == 0
                 || path != journal.path(entry.owner)
                 || entry.prior_owner.is_some_and(|id| id >= entry.owner)
             {
-                return Err(Failure::Journal);
+                return Err(invalid("validate intent"));
             }
             entries.push(entry);
         }
@@ -61,7 +80,7 @@ impl Journal {
         let staging = path.with_extension("pending");
         write_checked(&staging, entry)?;
         // Publish atomically without overwriting an existing intent.
-        fs::hard_link(&staging, &path).map_err(|_| Failure::Journal)?;
+        fs::hard_link(&staging, &path).map_err(io_failure("publish intent"))?;
         remove_if_present(&staging)?;
         self.sync_directory_if_supported()
     }
@@ -72,7 +91,7 @@ impl Journal {
         let path = self.path(entry.owner);
         let staging = path.with_extension("pending");
         write_checked(&staging, entry)?;
-        fs::rename(staging, path).map_err(|_| Failure::Journal)?;
+        fs::rename(staging, path).map_err(io_failure("publish refusal"))?;
         self.sync_directory_if_supported()
     }
 
@@ -84,8 +103,9 @@ impl Journal {
     fn sync_directory_if_supported(&self) -> Result<(), Failure> {
         #[cfg(unix)]
         File::open(self.0.path())
-            .and_then(|dir| dir.sync_all())
-            .map_err(|_| Failure::Journal)?;
+            .map_err(io_failure("open directory"))?
+            .sync_all()
+            .map_err(io_failure("sync directory"))?;
         Ok(())
     }
 }
@@ -93,36 +113,39 @@ impl Journal {
 pub(crate) fn remove_if_present(path: &Path) -> Result<(), Failure> {
     match fs::remove_file(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other.map_err(|_| Failure::Journal),
+        other => other.map_err(io_failure("remove file")),
     }
 }
 
 pub(crate) fn checksum(value: &impl Serialize) -> Result<[u8; 32], Failure> {
-    let bytes = serde_json::to_vec(value).map_err(|_| Failure::Journal)?;
+    let bytes = serde_json::to_vec(value).map_err(|_| invalid("encode checksum"))?;
     Ok(Sha256::digest(bytes).into())
 }
 
 pub(crate) fn read_checked<T: Serialize + DeserializeOwned>(path: &Path) -> Result<T, Failure> {
     let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|f| f.take(65537).read_to_end(&mut bytes))
-        .map_err(|_| Failure::Journal)?;
+        .map_err(io_failure("open file"))?
+        .take(65537)
+        .read_to_end(&mut bytes)
+        .map_err(io_failure("read file"))?;
     if bytes.len() > 65536 {
-        return Err(Failure::Journal);
+        return Err(invalid("file too large"));
     }
     let (value, digest): (T, [u8; 32]) =
-        serde_json::from_slice(&bytes).map_err(|_| Failure::Journal)?;
+        serde_json::from_slice(&bytes).map_err(|_| invalid("decode"))?;
     if digest != checksum(&value)? {
-        return Err(Failure::Journal);
+        return Err(invalid("verify checksum"));
     }
     Ok(value)
 }
 
 /// Write a new file and flush its contents.
 pub(crate) fn write_checked(path: &Path, value: &impl Serialize) -> Result<(), Failure> {
-    let data = serde_json::to_vec(&(value, checksum(value)?)).map_err(|_| Failure::Journal)?;
+    let data =
+        serde_json::to_vec(&(value, checksum(value)?)).map_err(|_| invalid("encode entry"))?;
     if data.len() > 65536 {
-        return Err(Failure::Journal);
+        return Err(invalid("entry too large"));
     }
     // A leftover staging file cannot represent an applied step. Create a
     // fresh inode instead of writing through a stale link.
@@ -137,8 +160,7 @@ pub(crate) fn write_checked(path: &Path, value: &impl Serialize) -> Result<(), F
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|_| Failure::Journal)?;
-    f.write_all(&data)
-        .and_then(|_| f.sync_all())
-        .map_err(|_| Failure::Journal)
+        .map_err(io_failure("create file"))?;
+    f.write_all(&data).map_err(io_failure("write file"))?;
+    f.sync_all().map_err(io_failure("sync file"))
 }

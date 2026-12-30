@@ -1058,6 +1058,23 @@ a valid Authenticode signature.
 **Alternatives:** Trust the GUID (a copied GUID would be enough), trust the package name (another program with the same Wintun version has the same name), compare values only (would remove identical routes of the user).
 **Revisit:** G3, which must check with the real driver when its package folder appears and what Windows keeps after a crash.
 
+### Amendment to ADR-0053 — Identical routes after an interrupted refusal
+
+**Status:** Proposed. The accepted ownership rule and G3 approval status stay in effect.
+
+A second program can install the identical route on the same interface within
+10 seconds of our intent. Windows reports a duplicate. Once the journal records
+the refusal, recovery knows to leave that route alone. If we crash just before
+`reject()`, or saving the refusal fails and we restart before rollback retires
+the intent, the disk can still contain only the original intent. The route can
+pass the boot, interface, value and age checks. **Recovery may delete the other
+program's route.**
+
+We propose documenting this residual risk under the current ownership rule.
+Two simulated restart tests reproduce the loss. A journal error identifies the
+failed operation and OS code when available. That diagnostic cannot establish
+ownership.
+
 ---
 
 ## ADR-0054 — What the client may change in Windows
