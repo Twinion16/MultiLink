@@ -58,11 +58,14 @@ impl Link {
 }
 
 pub mod apply;
+#[cfg(any(test, all(windows, target_arch = "x86_64", feature = "network-writer")))]
+mod filters;
 mod folder;
 pub use folder::PrivateFolder;
 #[cfg(any(test, all(windows, feature = "wintun", target_arch = "x86_64")))]
 mod guard;
-/// Windows 11 x64 only. Reads the network settings and never changes them.
+/// Windows 11 x64 only. Reads the network settings. Can change them only with
+/// the feature `network-writer`.
 #[cfg(all(windows, target_arch = "x86_64", any(test, feature = "wintun")))]
 pub mod native;
 pub mod plan;

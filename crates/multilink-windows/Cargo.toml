@@ -8,6 +8,8 @@ authors.workspace = true
 [features]
 default = []
 wintun = []
+# Changes Windows network settings. Off by default and never part of tests.
+network-writer = ["wintun"]
 
 [dependencies]
 multilink-engine = { path = "../multilink-engine", version = "0.1.0" }
@@ -22,6 +24,7 @@ windows-sys = { workspace = true, features = [
   "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip",
   "Win32_Security_Authorization", "Win32_System_SystemServices",
   "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell",
+  "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_System_Rpc",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

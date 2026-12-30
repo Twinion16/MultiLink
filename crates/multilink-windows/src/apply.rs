@@ -1,7 +1,9 @@
-#[cfg(any(test, all(windows, feature = "wintun", target_arch = "x86_64")))]
+#[cfg(any(test, all(windows, target_arch = "x86_64", feature = "wintun")))]
 pub(crate) mod evidence;
 mod fake;
 pub(crate) mod journal;
+#[cfg(any(test, all(windows, target_arch = "x86_64", feature = "wintun")))]
+pub mod network;
 #[cfg(test)]
 mod recovery;
 #[cfg(test)]
