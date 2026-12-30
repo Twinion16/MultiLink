@@ -49,7 +49,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #25 | M4 changing Windows settings | Merged. The fixes for W3 and W4 still need a check |
 | #27 | M4 background service and its commands | Merged |
 | #28 | M4 G3 test program and test plan | Merged |
-| #29 | M4 fix: a late plan could undo a live connection | Draft |
+| #29 | M4 fix: a late plan could undo a live connection | Merged |
+| #30 | M4 G3 review: guard lab operations and tighten network ownership checks | Merged |
+| #31 | M4 G3 lab: require IPv6 settings, guard VM operations and document refusal recovery | Merged |
 
 ## Backend bugs
 
@@ -126,6 +128,7 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2026-12-30
 
+- PR #29, PR #30 and PR #31 are merged. G3 is still not approved.
 - Both owners accepted ADR-0045 (not implemented yet), ADR-0052, ADR-0053, ADR-0054, ADR-0055 and ADR-0056. This does not approve G3 or installing the service.
 - M4: a review of PR #27 found that two overlapping plan requests could undo the network changes of a connection that had just started. PR #29 fixes it (simulated): the check and the recovery are one step, and nobody can open the journal a second time while a connection uses it.
 - M4: PR #27 and PR #28 are merged. G3 is still not approved.
