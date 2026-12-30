@@ -248,7 +248,7 @@ stateDiagram-v2
 - A path MAY be re-registered with the same `path_id` after a NAT rebind or interface change. A repeated `path_id` is therefore never an error; status 3 (duplicate) is not used in v1.
 - The server applies a `PATH_HELLO` or `PATH_CLOSE` only if its `seq` is higher than the last one applied to that path. A late one cannot move or reopen the path.
 - DATA is accepted from any registered address of the session and counted for the path it arrived on. In redundant mode each authentic copy counts once per path. `PING`, `PONG`, `PATH_ACK` and `PATH_CLOSE` are accepted only on the path they describe.
-- A relayed `PATH_HELLO` can still register the relay's address; see ADR-0045.
+- A relayed `PATH_HELLO` can still register the relay's address; see ADR-0045 (accepted, not implemented).
 
 ### 6.2 PATH_HELLO
 

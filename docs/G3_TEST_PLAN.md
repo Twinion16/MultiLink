@@ -17,7 +17,8 @@ server, speed, and phones.
       `wintun.h` 0.14.1 (ADR-0002).
 - [ ] Someone who did not write the fixes has checked W1 to W4, the harness
       and this plan.
-- [ ] ADR-0053, ADR-0054 and ADR-0056 are confirmed by both owners.
+- [x] ADR-0053, ADR-0054 and ADR-0056 are accepted by both owners (2026-12-30).
+      This does not approve a run.
 - [ ] The computer that runs the virtual machine is chosen. Windows 11 Home has
       no Hyper-V.
 
