@@ -1,7 +1,8 @@
 //! The deployment files of `deploy/linux` under the real systemd.
 //!
-//! This installs a service on the computer, so it runs only on a GitHub
-//! runner, which is deleted afterwards. Both units are placed into the server
+//! This installs a service on the computer, so it runs only if
+//! `MULTILINK_TEST_SYSTEMD` is set. Only the GitHub workflow sets it, because
+//! that machine is deleted afterwards. Both units are placed into the server
 //! namespace, and the network of the runner stays as it is.
 
 use std::fs;
@@ -59,7 +60,7 @@ fn wait_for_session(client: &Client, old: Option<u64>) {
 #[test]
 #[ignore = "needs root and a GitHub runner"]
 fn the_systemd_units_run_the_server_with_few_privileges() {
-    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+    if std::env::var_os("MULTILINK_TEST_SYSTEMD").is_none() {
         println!("skipped: this installs a service, so it runs only on GitHub");
         return;
     }
