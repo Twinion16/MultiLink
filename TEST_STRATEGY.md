@@ -711,3 +711,31 @@ Before v1.0:
 - Microbenchmark baselines on the 2-core/4-thread i7-6600U laptop vary under CPU contention and measure library primitives only; they do not establish 200 Mbps line-rate performance or memory targets (PERF-005/006/008 remain unmeasured).
 
 These limitations must appear in release notes and field reports.
+
+## Quick probes (ADR-0057)
+
+`crates/multilink-engine/tests/fast_probes.rs` checks the timing, `busy_links.rs` checks links that are busy or slow but not cut. All results are **simulated**. The two studies are ignored by default and run by hand:
+
+```powershell
+cargo test -p multilink-engine --test fast_probes false_alarm_study -- --ignored --nocapture
+cargo test -p multilink-engine --test busy_links busy_study -- --ignored --nocapture
+```
+
+Before is `main` at `bef1749`. Counts are client/server over 20 rounds of 10 s. "First version" is the engine before the review (`f9d69ca`).
+
+| Case (2 links unless noted) | Suspect before | First version | Now | Dead before | Dead now | Mbps before | Mbps now |
+|---|---|---|---|---|---|---|---|
+| Full upload, 100 ms queue | 16/14 | 1/1 | 0/1 | 0/0 | 0/1 | 4.81 | 5.37 |
+| Full upload, 1 s queue | 26/26 | 11/11 | 1/1 | 26/26 | 0/0 | 2.39 | 4.81 |
+| Full upload, 2 s queue | 26/26 | 29/29 | 7/5 | 26/26 | 5/2 | 2.41 | 2.90 |
+| Full download, 1 s queue | 36/36 | 6/4 | 2/1 | 16/35 | 0/0 | 2.82 | 2.97 |
+| Full download, 2 s queue | 28/28 | 25/31 | 0/0 | 28/27 | 0/0 | 3.08 | 2.66 |
+| Full download, 2 s queue, 1 link | 33/33 | 35/35 | 0/1 | 32/32 | 0/0 | 2.91 | 2.49 |
+| Stall of 1.6 s | 0/0 | 6/5 | 1/1 | 0/0 | 0/0 | 1.00 | 1.00 |
+| Stall of 2 s | 1/0 | 13/12 | 2/1 | 0/0 | 0/0 | 0.91 | 0.91 |
+| Download, RTT 2 s longer for 4 s | 20/20 | 20/20 | 19/20 | 20/20 | 0/0 | 0.88 | 0.78 |
+| Download, RTT 3 s longer for 4 s | 20/20 | 20/20 | 20/20 | 20/20 | 19/20 | 0.88 | 0.81 |
+
+In the full download with 1 s queues the first version delivered more (3.79 Mbps), but with more false alarms.
+
+**Known, not caused by this change:** when the RTT of a single link jumps by 0.4 to 0.8 s, its speed estimate collapses: 0.07 of 1 Mbps arrive, before and after.

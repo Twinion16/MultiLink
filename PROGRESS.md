@@ -4,6 +4,15 @@ One place to see what works, what is broken and what comes next. Update it after
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
+## M5 Part A — shorter failover pause (draft PR #34)
+
+After the first missed heartbeat the engine sends two quick probes. A silent path is taken out of use about 0.7 s earlier when another path is usable (ADR-0057, **proposed**).
+
+- **Local:** 100 cuts, GitHub run [52853979689](https://github.com/Twinion16/MultiLink/actions/runs/52853979689) of `24580d8` on `exp/m5-fast-probes` (same engine): pause median 0.92 s, maximum 2.08 s, none over 4 s. Before, run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865): 0.99 s, 6.85 s, 2 over 4 s. `Dead` timing is unchanged.
+- **Simulated:** the review found that the first version raised false alarms for short radio stalls and ignored a late PONG. Both are fixed. The numbers, also the cases that got worse, are in `TEST_STRATEGY.md`.
+- **Open:** when the RTT of a single link jumps by 0.4 to 0.8 s, its speed estimate collapses (simulated). `main` has the same bug.
+- No field test. G3 and G4 are not approved.
+
 ## M5 Part B — ADR-0045 (draft PR #33)
 
 A login takes the route only after its first validated path. The engine

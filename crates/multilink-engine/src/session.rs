@@ -25,6 +25,13 @@ const HELLO_RETRY_MAX_US: u64 = 4_000_000;
 /// How soon to try again when packets wait for link capacity.
 const QUEUE_RETRY_US: u64 = 1_000;
 
+/// Extra probes sent after the first unanswered heartbeat.
+const QUICK_PROBE_COUNT: u8 = 2;
+/// Spacing between the heartbeat ping and the quick probes.
+const QUICK_PROBE_GAP_US: u64 = 100_000;
+/// Minimum wait after the last quick probe before calling the path suspect.
+const QUICK_PROBE_DECISION_MIN_US: u64 = 100_000;
+
 /// Which side of the session this engine instance represents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionRole {
@@ -162,6 +169,18 @@ struct PathSetup {
     hello_delay_us: u64,
 }
 
+/// Extra probes after one unanswered heartbeat, before the normal two-miss
+/// Suspect transition. Any PONG for the path ends the sequence.
+#[derive(Debug, Clone, Copy)]
+struct QuickProbeState {
+    /// When the unanswered heartbeat ping was sent.
+    missed_at_us: u64,
+    /// Quick probes already sent.
+    extra_sent: u8,
+    /// Next probe send time, or the decision deadline once all are out.
+    next_event_at_us: u64,
+}
+
 #[derive(Debug, Clone)]
 struct PathRuntime {
     setup: Option<PathSetup>,
@@ -171,6 +190,17 @@ struct PathRuntime {
     tx_path_seq: u64,
     last_ping_at_us: Option<u64>,
     delayed_ping_at_us: Option<u64>,
+    /// Active quick-probe sequence after the first missed heartbeat.
+    quick_probes: Option<QuickProbeState>,
+    /// Smoothed absolute RTT variation (jitter), microseconds.
+    rtt_jitter_us: u64,
+    /// Last matched-PONG RTT sample, for the jitter estimate.
+    last_rtt_us: Option<u64>,
+    /// One-heartbeat exemption so the post-Suspect probe from an early quick
+    /// decision does not count as the next heartbeat miss (Dead timing).
+    quick_grace: bool,
+    /// When the last authenticated datagram arrived on this path.
+    last_rx_at_us: u64,
     rx_datagrams: u64,
     rx_data_bytes: u64,
     rx_data_packets: u64,
@@ -227,6 +257,11 @@ impl Default for PathRuntime {
             tx_path_seq: 0,
             last_ping_at_us: None,
             delayed_ping_at_us: None,
+            quick_probes: None,
+            rtt_jitter_us: 0,
+            last_rtt_us: None,
+            quick_grace: false,
+            last_rx_at_us: 0,
             rx_datagrams: 0,
             rx_data_bytes: 0,
             rx_data_packets: 0,
@@ -396,6 +431,9 @@ impl SessionCore {
         if let Some(runtime) = self.paths.get_mut(&path_id) {
             let was_registered = std::mem::take(&mut runtime.registered);
             runtime.delayed_ping_at_us = None;
+            runtime.quick_probes = None;
+            runtime.quick_grace = false;
+            runtime.feedback.forget_pings();
             // Only the transition to zero starts a new grace period. Retries
             // and repeated refusals of an unregistered path cannot extend it.
             if was_registered && !self.paths.values().any(|path| path.registered) {
@@ -433,7 +471,7 @@ impl SessionCore {
     }
 
     /// Count a redundant copy for the path it used.
-    fn count_copy(&mut self, arrival: Arrival, seq: u64, datagram: &[u8]) {
+    fn count_copy(&mut self, arrival: Arrival, seq: u64, datagram: &[u8], now_us: u64) {
         let Some(path_id) = self.arrival_path(arrival, None) else {
             return;
         };
@@ -444,6 +482,7 @@ impl SessionCore {
             && let Some(len) = self.transport.authenticate_copy(datagram)
         {
             runtime.arrived.commit(seq);
+            runtime.last_rx_at_us = now_us;
             runtime.count_data(len as u64);
         }
     }
@@ -653,6 +692,7 @@ impl SessionCore {
         }
         self.send_due_hellos(now_us, &mut output)?;
         self.send_delayed_pings(now_us, &mut output)?;
+        self.step_quick_probes(now_us, &mut output)?;
         self.pump_scheduler(now_us, &mut output)?;
         self.sync_events(&mut output);
         Ok(output)
@@ -708,7 +748,7 @@ impl SessionCore {
         let opened = match self.transport.receive(datagram) {
             Ok(opened) => opened,
             Err(TransportError::ReplayDuplicate(seq)) => {
-                self.count_copy(arrival, seq, datagram);
+                self.count_copy(arrival, seq, datagram, now_us);
                 return Ok(output);
             }
             Err(_) => return Ok(output),
@@ -751,6 +791,9 @@ impl SessionCore {
             Body::PathHello(_) | Body::PathResponse(_) | Body::PathClose
         ) || arrival_path == Some(path_id) && matches!(body, Body::PathClose);
         let arrival_path = arrival_path.unwrap_or(path_id);
+        if let Some(runtime) = self.paths.get_mut(&arrival_path) {
+            runtime.last_rx_at_us = now_us;
+        }
         if matches!(body, Body::Ping(_) | Body::Pong(_)) {
             self.paths.entry(arrival_path).or_default().rx_datagrams += 1;
         }
@@ -861,6 +904,18 @@ impl SessionCore {
                 if let Some((rtt_us, update)) = pong_result {
                     self.scheduler.apply_metrics(update, now_us)?;
                     self.scheduler.record_heartbeat_success(path_id, now_us)?;
+                    if let Some(runtime) = self.paths.get_mut(&path_id) {
+                        if let Some(previous) = runtime.last_rtt_us {
+                            let variation = rtt_us.abs_diff(previous);
+                            runtime.rtt_jitter_us = runtime
+                                .rtt_jitter_us
+                                .saturating_mul(3)
+                                .saturating_add(variation)
+                                / 4;
+                        }
+                        runtime.last_rtt_us = Some(rtt_us);
+                        runtime.quick_probes = None;
+                    }
                     output.events.push(CoreEvent::PongReceived {
                         path_id,
                         ping_id: pong.ping_id,
@@ -1066,13 +1121,13 @@ impl SessionCore {
             let Some(health) = self.scheduler.health(path_id) else {
                 continue;
             };
-            let unanswered = self.paths.get(&path_id).is_some_and(|runtime| {
-                runtime.feedback.pending_ping().is_some() || runtime.delayed_ping_at_us.is_some()
+            let unanswered = self.paths.get_mut(&path_id).is_some_and(|runtime| {
+                let unanswered = runtime.feedback.on_heartbeat(now_us);
+                // The probes of an early Suspect must not count as this
+                // heartbeat's miss: Dead stays on the third heartbeat.
+                !std::mem::take(&mut runtime.quick_grace) && unanswered
             });
             if unanswered {
-                if let Some(runtime) = self.paths.get_mut(&path_id) {
-                    runtime.feedback.on_heartbeat_miss();
-                }
                 self.scheduler.record_heartbeat_miss(path_id, now_us)?;
             }
             let health_after = self.scheduler.health(path_id).unwrap_or(health);
@@ -1099,8 +1154,141 @@ impl SessionCore {
             } else if !skip_dead_probe {
                 self.send_ping(path_id, now_us, output)?;
             }
+            // Only the first consecutive miss stays schedulable: the second
+            // miss already transitions to Suspect in the block above.
+            if unanswered
+                && matches!(health, HealthState::Ready | HealthState::Degraded)
+                && matches!(health_after, HealthState::Ready | HealthState::Degraded)
+            {
+                self.arm_quick_probes(path_id, now_us);
+            }
         }
         Ok(())
+    }
+
+    /// Start the quick-probe sequence after one unanswered heartbeat.
+    fn arm_quick_probes(&mut self, path_id: u8, now_us: u64) {
+        if let Some(runtime) = self.paths.get_mut(&path_id)
+            && let Some(missed_at_us) = runtime.feedback.waiting_since_us()
+        {
+            runtime.quick_probes = Some(QuickProbeState {
+                missed_at_us,
+                extra_sent: 0,
+                next_event_at_us: now_us.saturating_add(QUICK_PROBE_GAP_US),
+            });
+        }
+    }
+
+    /// Send the extra probes and, if the path stays silent until the adaptive
+    /// deadline, move it to Suspect without waiting for the next heartbeat.
+    fn step_quick_probes(
+        &mut self,
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        let active: Vec<(u8, QuickProbeState)> = self
+            .paths
+            .iter()
+            .filter_map(|(&id, runtime)| Some((id, runtime.quick_probes?)))
+            .collect();
+        for (path_id, mut quick) in active {
+            if !self.is_schedulable(path_id) {
+                self.set_quick_probes(path_id, None);
+            } else if now_us < quick.next_event_at_us {
+                continue;
+            } else if quick.extra_sent < QUICK_PROBE_COUNT {
+                self.send_ping(path_id, now_us, output)?;
+                quick.extra_sent += 1;
+                quick.next_event_at_us = if quick.extra_sent < QUICK_PROBE_COUNT {
+                    now_us.saturating_add(QUICK_PROBE_GAP_US)
+                } else {
+                    self.quick_deadline_us(path_id, quick.missed_at_us, now_us)
+                };
+                self.set_quick_probes(path_id, Some(quick));
+            } else {
+                self.set_quick_probes(path_id, None);
+                if self.may_suspect_early(path_id, quick.missed_at_us, now_us) {
+                    self.suspect_early(path_id, now_us, output)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn is_schedulable(&self, path_id: u8) -> bool {
+        self.scheduler
+            .health(path_id)
+            .is_some_and(HealthState::is_schedulable)
+    }
+
+    fn set_quick_probes(&mut self, path_id: u8, quick: Option<QuickProbeState>) {
+        if let Some(runtime) = self.paths.get_mut(&path_id) {
+            runtime.quick_probes = quick;
+        }
+    }
+
+    /// Early Suspect only helps when another path can take the traffic, and
+    /// only a silent path looks cut. A path that still receives something is
+    /// busy or lossy, and the normal two-heartbeat rule decides about it.
+    fn may_suspect_early(&mut self, path_id: u8, missed_at_us: u64, now_us: u64) -> bool {
+        let answer_due_us = missed_at_us.saturating_add(self.answer_wait_us(path_id, now_us));
+        self.paths
+            .get(&path_id)
+            .is_some_and(|runtime| runtime.last_rx_at_us <= answer_due_us)
+            && self.has_alternative(path_id)
+    }
+
+    /// Whether another path can carry the traffic.
+    fn has_alternative(&self, path_id: u8) -> bool {
+        self.paths
+            .keys()
+            .any(|&other| other != path_id && self.is_schedulable(other))
+    }
+
+    /// Same steps as the Suspect transition in [`Self::heartbeat`], including
+    /// the lower rate for a path that was loaded.
+    fn suspect_early(
+        &mut self,
+        path_id: u8,
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        self.scheduler.record_heartbeat_miss(path_id, now_us)?;
+        self.send_path_hello(path_id, now_us, output)?;
+        let delay = self.settings.heartbeat_interval_us / 4;
+        if let Some(runtime) = self.paths.get_mut(&path_id) {
+            runtime.delayed_ping_at_us = Some(now_us.saturating_add(delay));
+            runtime.quick_grace = true;
+        }
+        Ok(())
+    }
+
+    /// When to decide after the last probe. A path that recently needed longer
+    /// for an answer gets that long again.
+    fn quick_deadline_us(&mut self, path_id: u8, missed_at_us: u64, now_us: u64) -> u64 {
+        let slowest = self
+            .paths
+            .get(&path_id)
+            .map_or(0, |runtime| runtime.feedback.slowest_rtt_us());
+        now_us
+            .saturating_add(self.answer_wait_us(path_id, now_us))
+            .max(missed_at_us.saturating_add(slowest + slowest / 4))
+    }
+
+    /// How long an answer normally takes, from the measured RTT and its
+    /// variation: a quarter RTT of safety plus four jitter averages.
+    fn answer_wait_us(&mut self, path_id: u8, now_us: u64) -> u64 {
+        let rtt = self
+            .scheduler
+            .path_snapshot(path_id, now_us)
+            .map_or(0, |snapshot| snapshot.srtt_us.max(snapshot.min_rtt_us));
+        let jitter = self
+            .paths
+            .get(&path_id)
+            .map_or(0, |runtime| runtime.rtt_jitter_us);
+        rtt.saturating_add(rtt / 4)
+            .saturating_add(jitter.saturating_mul(4))
+            .max(QUICK_PROBE_DECISION_MIN_US)
     }
 
     fn send_delayed_pings(
@@ -1366,7 +1554,8 @@ impl SessionCore {
             .values()
             .flat_map(|runtime| {
                 let hello = runtime.setup.as_ref().and_then(|s| s.next_hello_at_us);
-                [runtime.delayed_ping_at_us, hello]
+                let quick = runtime.quick_probes.as_ref().map(|q| q.next_event_at_us);
+                [runtime.delayed_ping_at_us, hello, quick]
             })
             .flatten()
             .chain(self.reorder.gap_deadline_us())

@@ -338,6 +338,8 @@ If the client receives a `PING` for a path it closed, it answers with `PATH_CLOS
 - `PING` every 1 s on every registered path, regardless of data activity.
 - `PONG` echoes the ping ID and timestamps and carries receiver statistics.
 - A path becomes `Suspect` after 2 missed heartbeats (≈2 s) and is removed from scheduling immediately. It becomes `Dead` after 3 misses (≈3 s). Its state is kept so that it can be probed.
+- After the first missed heartbeat, two more `PING`s follow 100 ms apart. A path that stays silent, while another path is usable, becomes `Suspect` without waiting for the second missed heartbeat (ADR-0057, proposed). `Dead` still needs 3 misses.
+- A `PONG` to an older `PING` of the path (up to 10 s) counts as an answer.
 - A `Dead` path is probed every 2 s; it becomes `Ready` after 2 consecutive successful `PONG`s.
 - A path with loss >20% or queue delay > `min_rtt + 100 ms` for 2 s becomes `Degraded` and its weight is reduced.
 - A path marked `Backup` by policy is not used unless all primary paths are unavailable.
@@ -527,7 +529,7 @@ The wire protocol does not mandate a scheduler, but both sides SHOULD implement 
 - Max handshakes per second globally: 100.
 - Idle session timeout: 120 s without any valid packet.
 - Handshake timeout: 5 s per attempt, 5 attempts.
-- Path heartbeat: 1 s on every path; `Suspect` after 2 missed, `Dead` after 3 missed.
+- Path heartbeat: 1 s on every path; `Suspect` after 2 missed, or earlier after unanswered quick probes (section 6.5). `Dead` after 3 missed.
 
 ## 13. Security considerations
 
