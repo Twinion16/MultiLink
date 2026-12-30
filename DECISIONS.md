@@ -1160,6 +1160,28 @@ ownership.
 
 ---
 
+## ADR-0057 — Quick probes for a silent path
+
+**Status:** Proposed. Implemented (draft PR) for review; both owners decide.
+**Context:** After a cut, a path stays in use for 2 to 3 s, until two heartbeats are missed. Packets sent on it are lost, and TCP doubles its wait before each retry. In 100 local runs the longest pause was 6.85 s.
+**Decision:**
+- After the first missed heartbeat, send two more pings, 100 ms apart. If the path stays silent, it becomes `Suspect` after 1.25 times the RTT plus four times its average variation, but at least 100 ms. This is about 1.3 s after the unanswered ping instead of 2 s.
+- Any PONG to a ping of this path from the last 10 s ends the sequence, also a late one.
+- No early `Suspect` when the path received anything after the answer was due (it is busy or lossy, not cut), when no other path is usable (nothing is gained), or before it had 1.25 times its slowest answer of the last 30 to 60 s. The rule of two missed heartbeats still applies.
+- A PONG that arrives after the next heartbeat counts as a sign of life for the health of the path. It gives an RTT sample but no speed, loss or queue sample.
+- `Dead` stays at the third missed heartbeat. An early `Suspect` lowers the speed estimate of a loaded path exactly like a normal one.
+- No wire change: these are ordinary `PING` and `PONG` messages.
+**Evidence (local, GitHub, one emulated machine):** 100 cuts each. Pause before: median 0.99 s, maximum 6.85 s, 2 over 4 s. After: median 0.92 s, maximum 2.08 s, none over 4 s. Cut to `Suspect`: median 2.48 s, then 1.80 s. Cut to `Dead`: 3.48 s, then 3.50 s.
+**Evidence (simulated):** see "Quick probes" in `TEST_STRATEGY.md`. With 20% loss, false `Suspect` changes fall from 3.3/3.7 to 0.7/0.8 per minute (client/server). On full links they fall or stay equal in all 16 cases, but one case has one `Dead` change on the server that it did not have before.
+**Consequences:**
+- A path that needs 1 to about 2 s for an answer is no longer declared `Dead` again and again. It can stay in use, and packets that arrive too late are lost: in some cases with 2 s queues or long delays, 8 to 14% less arrives than before.
+- The first long radio stall of a path (1.6 s or more) can still cause one early `Suspect`. After that the path gets more time.
+- The other side is not told. Each side judges the path on its own, as before.
+**Alternatives:** A shorter heartbeat (more traffic on every idle path, more false alarms), sending lost packets again on another path (the receiver drops them as late), a fixed short limit (wrong for slow phones).
+**Revisit:** After the two-phone test. The limits come from simulated links and one emulated machine.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -1210,6 +1232,7 @@ ownership.
 | 2026-12-30 | Administrators and the installing user, matched by SID, may control the service. The user may only connect, disconnect and see the status | Accepted | ADR-0055, amends ADR-0025; decided by both owners |
 | 2026-12-30 | Service with four commands, protected settings files and a separate simulation | Accepted | ADR-0055; simulated, the part for the Windows service manager is compiled only; decided by both owners |
 | 2026-12-30 | G3 test program that refuses to run without a virtual machine and an approval of both owners | Accepted | ADR-0056; simulated, never run for real; decided by both owners |
+| 2026-12-31 | Quick probes: a silent path that can be replaced becomes `Suspect` after about 1.3 s | Proposed | ADR-0057; no wire change; local and simulated evidence only |
 | 2026-11-24 | Windows 11 only v1 | Proposed | Revisit after v1 |
 
 ---

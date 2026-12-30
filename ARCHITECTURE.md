@@ -210,7 +210,7 @@ sequenceDiagram
   - delivery rate (bytes delivered / time),
   - in-flight bytes and BDP.
 - Path lifecycle: `Probing → Ready → Suspect → Dead`; `Degraded` is a health overlay on `Ready` (reduced weight, still scheduled), and `Backup` is a policy state.
-- After 2 missed heartbeats (≈2 s) a path becomes `Suspect` and is removed from scheduling immediately; after 3 misses (≈3 s) it becomes `Dead` and its path state is released. It is probed in the background and reinstated after 2 consecutive successes.
+- After 2 missed heartbeats (≈2 s), or after 1 missed heartbeat and two unanswered quick probes (≈1.3 s, ADR-0057, proposed), a path becomes `Suspect` and is removed from scheduling immediately; after 3 misses (≈3 s) it becomes `Dead` and its path state is released. It is probed in the background and reinstated after 2 consecutive successes.
 - The scheduler reduces a path's weight when its queue delay rises above the minimum RTT plus a threshold, when loss rises, or when the configured rate cap is reached.
 
 ## 6. Path selection and scheduling
@@ -395,7 +395,7 @@ The same server binary and config are used in all environments. Only endpoint, k
 
 | Failure | Expected behavior |
 |---|---|
-| One path loses connectivity | Heartbeats fail; path becomes `Suspect` after ~2 s and leaves the scheduler; `Dead` after ~3 s; session continues on remaining paths. |
+| One path loses connectivity | Heartbeats fail; path becomes `Suspect` after 1.3 to 2.3 s and leaves the scheduler; `Dead` after ~3 s; session continues on remaining paths. |
 | Path recovers | Probes succeed twice; path returns as `Ready`; weight ramps up gradually. |
 | Server process restarts | Client heartbeats fail; client reconnects with backoff; new session; TCP connections inside the tunnel break (expected). |
 | Client process crashes | OS closes Wintun handle; adapter and its routes are removed; startup reconciliation cleans stale DNS/routes. |
