@@ -28,7 +28,8 @@ impl Secret {
     }
 }
 
-/// Decrypt a secret file.
+/// Decrypt a secret file. Errors never contain the path: somebody could have
+/// written the key itself instead of a file name.
 pub fn read_secret(path: &Path, kind: Secret) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
     platform::read(path, kind)
 }
@@ -80,24 +81,21 @@ mod platform {
     const MAX_FILE_BYTES: u64 = 64 * 1024;
 
     pub(super) fn read(path: &Path, kind: Secret) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
-        let shown = path.display();
         let mut encrypted = Vec::new();
         File::open(path)
             .and_then(|file| file.take(MAX_FILE_BYTES).read_to_end(&mut encrypted))
-            .with_context(|| format!("cannot read key file '{shown}'"))?;
-        let plain = decrypt(&encrypted, kind.context()).with_context(|| {
-            format!("key file '{shown}' is damaged, of another kind, or from another computer")
-        })?;
+            .context("cannot read the key file")?;
+        let plain = decrypt(&encrypted, kind.context())
+            .context("the key file is damaged, of another kind, or from another computer")?;
         match <[u8; KEY_BYTES]>::try_from(plain.as_slice()) {
             Ok(key) if key != [0; KEY_BYTES] => Ok(Zeroizing::new(key)),
-            _ => bail!("key file '{shown}' does not contain a key"),
+            _ => bail!("the key file does not contain a key"),
         }
     }
 
     pub(super) fn write(path: &Path, kind: Secret, key: &[u8; KEY_BYTES]) -> Result<()> {
         let encrypted = encrypt(key, kind.context()).context("cannot encrypt the key")?;
-        let mut file = create_private(path)
-            .with_context(|| format!("cannot create key file '{}'", path.display()))?;
+        let mut file = create_private(path).context("cannot create the key file")?;
         file.write_all(&encrypted)?;
         file.sync_all()?;
         Ok(())
@@ -260,6 +258,24 @@ mod tests {
         write_secret(&zero, Secret::Psk, &[0; KEY_BYTES]).unwrap();
         assert!(read_secret(&zero, Secret::Psk).is_err());
         assert!(read_secret(&folder.0.join("missing"), Secret::Psk).is_err());
+    }
+
+    #[test]
+    fn a_key_used_as_a_file_name_is_not_shown() {
+        let folder = Folder::new("name");
+        let name = "5e".repeat(32);
+        let path = folder.0.join(&name);
+        let key = [7; KEY_BYTES];
+        let mut errors = vec![read_secret(&path, Secret::Psk).unwrap_err()];
+        write_secret(&path, Secret::Psk, &key).unwrap();
+        errors.push(write_secret(&path, Secret::Psk, &key).unwrap_err());
+        errors.push(read_secret(&path, Secret::PrivateKey).unwrap_err());
+        fs::remove_file(&path).unwrap();
+        write_secret(&path, Secret::Psk, &[0; KEY_BYTES]).unwrap();
+        errors.push(read_secret(&path, Secret::Psk).unwrap_err());
+        for error in errors {
+            assert!(!format!("{error:?}").contains(&name), "{error:?}");
+        }
     }
 
     #[test]

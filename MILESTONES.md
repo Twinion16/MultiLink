@@ -188,7 +188,7 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 **Duration:** 8–12 engineer-days.
 **Dependencies:** M2.
 
-**M3 status (2026-12-30):** **exit criteria met locally**; see [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md). The Linux server, network script and tunnel tests are in `crates/multilink-server` and `scripts/linux`. Pending: review, and decisions on ADR-0049 to ADR-0051. The Windows side belongs to M4.
+**M3 status (2026-12-30):** **exit criteria met locally**; see [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md). The Linux server, network script and tunnel tests are in `crates/multilink-server` and `scripts/linux`. ADR-0049 to ADR-0051 are accepted. The Windows side belongs to M4.
 
 **Earlier status (2026-12-29):** **in progress — first portable slice locally verified.** New `multilink-engine` crate implements portable client/server session/state machines (handshake orchestration, path registration, PING/PONG feedback, scheduler/reorder, reconnect, limits/rate-limiting, redundant same-seq copies) plus nonblocking real UDP wrappers; **16 tests** including real `127.0.0.1` UDP loopback handshake/multi-path/data/heartbeat/disconnect; independent Noise cipher-suite vector adds 1 test (workspace total **178 tests** / 96 resolved packages, 91 third-party). **Local loopback only:** still missing Linux TUN/nftables `multilink-server`, WSL2 test pass, platform interface-bound sockets, Windows Wintun (G3), Tokio/config/JSON logs, independent-path/field tests. Environment plans (WSL2 Kali toolchain, nightly/cargo-fuzz) prepared in `docs/APPROVAL_PLANS.md` and awaiting approval. See `PROJECT_STATE.md` §9.5, `TEST_STRATEGY.md` §0.1.4/§0.1.5 and ADR-0041/0042/0043.
 

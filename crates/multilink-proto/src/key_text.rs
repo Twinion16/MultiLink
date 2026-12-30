@@ -1,4 +1,5 @@
-//! Keys as text: 32 bytes written as 64 hexadecimal characters.
+//! Keys as text: 32 bytes written as 64 hexadecimal characters. Also keeps
+//! keys that somebody pasted into the wrong place out of error messages.
 
 use std::fmt;
 
@@ -53,6 +54,31 @@ pub fn decode_key(text: &str) -> Result<Zeroizing<[u8; KEY_BYTES]>, KeyTextError
     Ok(key)
 }
 
+/// Explain a mistake in a TOML file without repeating anything from the file.
+/// `message` and `start` (the position in `text`) come from the TOML parser,
+/// whose message can contain the wrong value.
+pub fn file_mistake(text: &str, start: Option<usize>, message: &str) -> String {
+    let before = start.and_then(|start| text.get(..start));
+    let line = before.map_or(1, |before| before.matches('\n').count() + 1);
+    // A value can contain this too, but then it is not the last one.
+    let (found, expected) = match message.rsplit_once(", expected ") {
+        Some((found, expected)) => (found, Some(expected)),
+        None => (message, None),
+    };
+    let is = |start| message.starts_with(start);
+    let reason = match expected {
+        _ if is("missing field `") => message.to_owned(),
+        Some(expected) if is("unknown field ") => format!("unknown setting, expected {expected}"),
+        Some(expected) if is("invalid type: ") || is("invalid value: ") => {
+            format!("wrong value, expected {expected}")
+        }
+        // Syntax errors have fixed texts. A quote would begin a value.
+        _ if found.contains(['"', '`']) => "this is not valid".to_owned(),
+        _ => message.to_owned(),
+    };
+    format!("line {line}: {reason}")
+}
+
 fn hex_digit(digit: u8) -> Result<u8, KeyTextError> {
     match char::from(digit).to_digit(16) {
         Some(value) => Ok(value as u8),
@@ -76,6 +102,42 @@ mod tests {
             *decode_key(&format!("  {}\r\n", text.to_uppercase())).unwrap(),
             key
         );
+    }
+
+    #[test]
+    fn mistakes_in_a_file_are_explained_without_its_content() {
+        for (message, shown) in [
+            (
+                "invalid type: string \"KEY, expected KEY\", expected u32",
+                "wrong value, expected u32",
+            ),
+            (
+                "invalid value: integer `KEY`, expected u16",
+                "wrong value, expected u16",
+            ),
+            (
+                "unknown field `KEY`, expected one of `mtu`, `dns`",
+                "unknown setting, expected one of `mtu`, `dns`",
+            ),
+            (
+                "unknown field `KEY`, there are no fields",
+                "this is not valid",
+            ),
+            ("a new message about `KEY`", "this is not valid"),
+            ("missing field `dns`", "missing field `dns`"),
+            ("invalid IPv4 address syntax", "invalid IPv4 address syntax"),
+            (
+                "invalid basic string, expected `\"`",
+                "invalid basic string, expected `\"`",
+            ),
+        ] {
+            let text = "a = 1\nb = 2\n";
+            assert_eq!(
+                file_mistake(text, Some(6), message),
+                format!("line 2: {shown}")
+            );
+        }
+        assert_eq!(file_mistake("a", None, "x"), "line 1: x");
     }
 
     #[test]
