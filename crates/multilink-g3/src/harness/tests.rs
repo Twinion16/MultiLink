@@ -384,10 +384,10 @@ impl Person {
             lab.restart_windows();
         }
         let mut computer = lab.lock();
-        if text.contains("-Name Lab-C -NewName MultiLink") {
+        if text.contains("NameConflict") {
             computer.other_has_our_name = true;
         }
-        if text.contains("-Name MultiLink -NewName Lab-C") {
+        if text.contains("RestoreName") {
             computer.other_has_our_name = false;
         }
         if text.contains(steps::REMOVE_OUR_ADAPTER) {
@@ -400,11 +400,11 @@ impl Person {
             computer.lab_b = NEW_LAB_B;
             computer.set(&lab_b(NEW_LAB_B));
         }
-        if text.contains("Disable-NetAdapter -Name Lab-B") {
+        if text.contains("DisableB") {
             computer.remove(LABS[1]);
             computer.switched_off = Some(lab_b(LABS[1]));
         }
-        if text.contains("Enable-NetAdapter -Name Lab-B") {
+        if text.contains("EnableB") {
             computer.gone.remove(&LABS[1]);
             let values = computer.switched_off.take().unwrap();
             computer.set(&values);
@@ -769,11 +769,7 @@ fn a_person_who_does_nothing_or_sees_something_wrong_is_noticed() {
     let checks = "checks for a connected computer";
     let after = "checks for a disconnected computer";
     for (step, refuses, reason) in [
-        (
-            "refuse-race",
-            ("Lab-C -NewName MultiLink", ""),
-            "it had to be refused",
-        ),
+        ("refuse-race", ("NameConflict", ""), "it had to be refused"),
         (
             "connect",
             (checks, "no, IPv6 left"),
@@ -783,7 +779,7 @@ fn a_person_who_does_nothing_or_sees_something_wrong_is_noticed() {
         ("connect", (after, ""), "another result"),
         (
             "remove-adapter",
-            ("pnputil", ""),
+            (steps::REMOVE_OUR_ADAPTER, ""),
             "the adapter was not removed",
         ),
         (
@@ -791,15 +787,19 @@ fn a_person_who_does_nothing_or_sees_something_wrong_is_noticed() {
             ("Type yes if it finds nothing", "no"),
             "filters are left",
         ),
-        ("unplug-network", ("pnputil", ""), "Lab-B was not removed"),
+        (
+            "unplug-network",
+            (steps::REMOVE_LAB_B, ""),
+            "Lab-B was not removed",
+        ),
         (
             "disable-network",
-            ("Disable-", ""),
+            ("DisableB", ""),
             "Lab-B was not switched off",
         ),
         (
             "replug-network",
-            ("pnputil", ""),
+            (steps::REMOVE_LAB_B, ""),
             "the route was not added again",
         ),
         (
@@ -821,7 +821,7 @@ fn a_person_who_does_nothing_or_sees_something_wrong_is_noticed() {
 fn recovery_notices_what_was_not_tested() {
     // The person did not add the route, or Windows was not restarted.
     let mut test = Test::new();
-    test.person.refuses = Some(("New-NetRoute", ""));
+    test.person.refuses = Some((steps::USER_ROUTE, ""));
     assert_eq!(test.run("keep-user-route").unwrap(), End::Halted);
     assert_eq!(test.recover().unwrap(), End::Failed);
 

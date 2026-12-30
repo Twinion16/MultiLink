@@ -22,17 +22,11 @@ const RECOVER: &str = "`recover` undoes everything and compares all settings wit
 const STOP: &str = "The harness says FAILED, or a setting differs from the baseline.";
 
 /// Used by several steps. The harness shows the same commands.
-pub const REMOVE_OUR_ADAPTER: &str =
-    "pnputil /remove-device (Get-PnpDevice -FriendlyName 'MultiLink*' -PresentOnly).InstanceId";
-pub const REMOVE_LAB_B: &str = "pnputil /remove-device (Get-NetAdapter -Name Lab-B).PnPDeviceID";
-pub const RETURN_LAB_B: &str = "pnputil /scan-devices, then give the new adapter its old settings: \
-     Get-NetAdapter | Where-Object Name -notlike 'Lab-*' | Where-Object Name -ne MultiLink | Rename-NetAdapter -NewName Lab-B; \
-     New-NetIPAddress -InterfaceAlias Lab-B -IPAddress 203.0.113.10 -PrefixLength 24 -DefaultGateway 203.0.113.1";
-pub const USER_ROUTE: &str = "Remove-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -Confirm:$false; \
-     Start-Sleep 15; \
-     New-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -NextHop 198.51.100.1 -RouteMetric 1 -PolicyStore ActiveStore";
-pub const REMOVE_USER_ROUTE: &str =
-    "Remove-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -Confirm:$false";
+pub const REMOVE_OUR_ADAPTER: &str = r"& C:\G3\GuestNic.ps1 RemoveTunnel";
+pub const REMOVE_LAB_B: &str = r"& C:\G3\GuestNic.ps1 UnplugB";
+pub const RETURN_LAB_B: &str = r"& C:\G3\GuestNic.ps1 ReturnB";
+pub const USER_ROUTE: &str = r"& C:\G3\GuestNic.ps1 ReplaceRoute";
+pub const REMOVE_USER_ROUTE: &str = r"& C:\G3\GuestNic.ps1 RemoveRoute";
 
 pub const STEPS: &[Step] = &[
     Step {
@@ -98,9 +92,9 @@ pub const STEPS: &[Step] = &[
         changes: "You rename the spare adapter Lab-C to MultiLink, and back. The harness must change nothing.",
         actions: &[
             "The harness makes its first check and stops at the warning about revocation data.",
-            "You: Rename-NetAdapter -Name Lab-C -NewName MultiLink. Then press Enter.",
+            "You: & C:\\G3\\GuestNic.ps1 NameConflict. Then press Enter.",
             "The harness goes on and must notice it.",
-            "You: Rename-NetAdapter -Name MultiLink -NewName Lab-C. Then press Enter.",
+            "You: & C:\\G3\\GuestNic.ps1 RestoreName. Then press Enter.",
         ],
         expected: &[
             "Refused, because another network interface has the name MultiLink. No driver is installed.",
@@ -157,11 +151,11 @@ pub const STEPS: &[Step] = &[
         changes: "The same as `connect`, then the program ends. You replace one route by hand.",
         actions: &[
             "The harness connects and ends itself.",
-            "You: Remove-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -Confirm:$false; Start-Sleep 15; New-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -NextHop 198.51.100.1 -RouteMetric 1 -PolicyStore ActiveStore",
+            "You: & C:\\G3\\GuestNic.ps1 ReplaceRoute",
             "Run `recover`. It asks you to remove your route at the end.",
         ],
         expected: &["`recover` keeps your route and removes everything else."],
-        undo: "You: Remove-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -Confirm:$false",
+        undo: "You: & C:\\G3\\GuestNic.ps1 RemoveRoute",
         stop: "Your route is gone after `recover`, or the harness says FAILED.",
         ends: true,
     },
@@ -171,7 +165,7 @@ pub const STEPS: &[Step] = &[
         changes: "The same as `connect`. You remove the adapter MultiLink.",
         actions: &[
             "The harness connects.",
-            "You: pnputil /remove-device (Get-PnpDevice -FriendlyName 'MultiLink*' -PresentOnly).InstanceId. Then press Enter.",
+            "You: & C:\\G3\\GuestNic.ps1 RemoveTunnel. Then press Enter.",
             "The harness disconnects.",
             "You: netsh wfp show filters file=C:\\G3\\filters.xml; Select-String MultiLink C:\\G3\\filters.xml",
         ],
@@ -189,7 +183,7 @@ pub const STEPS: &[Step] = &[
         changes: "The same as `connect`, then the /32 routes change to 203.0.113.91. You remove Lab-B.",
         actions: &[
             "The harness connects and changes the server.",
-            "You: pnputil /remove-device (Get-NetAdapter -Name Lab-B).PnPDeviceID. Then press Enter.",
+            "You: & C:\\G3\\GuestNic.ps1 UnplugB. Then press Enter.",
             "The harness disconnects.",
         ],
         expected: &[
@@ -205,9 +199,9 @@ pub const STEPS: &[Step] = &[
         changes: "The same as `unplug-network`, but you switch Lab-B off and on again.",
         actions: &[
             "The harness connects and changes the server.",
-            "You: Disable-NetAdapter -Name Lab-B -Confirm:$false. Then press Enter.",
+            "You: & C:\\G3\\GuestNic.ps1 DisableB. Then press Enter.",
             "The harness writes down whether Windows calls the adapter missing, and disconnects.",
-            "You: Enable-NetAdapter -Name Lab-B. Wait for its address, then press Enter.",
+            "You: & C:\\G3\\GuestNic.ps1 EnableB. Wait for its address, then press Enter.",
             "If disconnecting did not work before, the harness tries it again.",
         ],
         expected: &[
@@ -215,7 +209,7 @@ pub const STEPS: &[Step] = &[
             "The filters are gone in both cases, so normal connections work.",
             "After switching it on, everything is as in the baseline and the journal is empty.",
         ],
-        undo: "You: Enable-NetAdapter -Name Lab-B. The harness does the rest.",
+        undo: "You: & C:\\G3\\GuestNic.ps1 EnableB. The harness does the rest.",
         stop: "Something of ours is left after Lab-B is back.",
         ends: false,
     },
@@ -225,8 +219,8 @@ pub const STEPS: &[Step] = &[
         changes: "The same as `unplug-network`. You add Lab-B again. The harness then adds one /32 route on it.",
         actions: &[
             "The harness connects and changes the server.",
-            "You: pnputil /remove-device (Get-NetAdapter -Name Lab-B).PnPDeviceID",
-            "You: pnputil /scan-devices, then give the new adapter its old settings: Get-NetAdapter | Where-Object Name -notlike 'Lab-*' | Where-Object Name -ne MultiLink | Rename-NetAdapter -NewName Lab-B; New-NetIPAddress -InterfaceAlias Lab-B -IPAddress 203.0.113.10 -PrefixLength 24 -DefaultGateway 203.0.113.1. Then press Enter.",
+            "You: & C:\\G3\\GuestNic.ps1 UnplugB",
+            "You: & C:\\G3\\GuestNic.ps1 ReturnB. Then press Enter.",
             "The harness adds the route, checks it and disconnects.",
         ],
         expected: &[
@@ -346,4 +340,55 @@ mod tests {
             assert!(STEPS[..index].iter().all(|other| other.name != step.name));
         }
     }
+}
+
+#[test]
+fn only_guarded_nic_commands_appear_in_guest_instructions() {
+    let script = include_str!("../GuestNic.ps1");
+    for guard in [
+        "Check-Guest",
+        "Win32_ComputerSystemProduct",
+        "[guid]$lab.UUID",
+        "Count -ne 1",
+        "Single @($all",
+        "PnPDeviceID -eq $id",
+        "Mac $_.MacAddress",
+        "Remove-Checked (Find-Nic Tunnel)",
+        "Remove-Checked (Find-Nic B)",
+    ] {
+        assert!(script.contains(guard), "{guard}");
+    }
+    let plan = include_str!("../../../docs/G3_TEST_PLAN.md");
+    for src in [plan, &describe_all(), include_str!("harness.rs")] {
+        for command in [
+            "Rename-NetAdapter",
+            "Disable-NetAdapter",
+            "Enable-NetAdapter",
+            "pnputil /remove-device",
+            "Remove-NetRoute",
+            "New-NetRoute",
+            "New-NetIPAddress",
+            "New-NetNeighbor",
+            "Set-NetIPInterface",
+        ] {
+            assert!(!src.contains(command), "unguarded {command}");
+        }
+    }
+    for action in [
+        "RemoveTunnel",
+        "UnplugB",
+        "ReturnB",
+        "DisableB",
+        "EnableB",
+        "NameConflict",
+        "RestoreName",
+        "ReplaceRoute",
+        "RemoveRoute",
+    ] {
+        assert!(
+            describe_all().contains(&format!(r"& C:\G3\GuestNic.ps1 {action}")),
+            "{action}"
+        );
+    }
+    assert!(plan.contains(r"& C:\G3\GuestNic.ps1 Setup"));
 }

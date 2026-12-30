@@ -405,9 +405,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
         let owner = &mut *self.owner;
         let mut warn = |_: &str| {
             asked.get_or_insert_with(|| {
-                owner.ask(
-                    "Now: Rename-NetAdapter -Name Lab-C -NewName MultiLink\nThen press Enter: ",
-                )
+                owner.ask("Now: & C:\\G3\\GuestNic.ps1 NameConflict\nThen press Enter: ")
             });
         };
         let result = self.lab.create(&journal, &mut warn);
@@ -422,7 +420,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
             .map_err(Into::into)
             .and_then(|_| self.was_refused(result));
         self.owner
-            .ask("Now: Rename-NetAdapter -Name MultiLink -NewName Lab-C\nThen press Enter: ")?;
+            .ask("Now: & C:\\G3\\GuestNic.ps1 RestoreName\nThen press Enter: ")?;
         outcome
     }
 
@@ -579,7 +577,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
         let path = connected.config.paths[LAB_B];
         self.hold(
             &mut connected,
-            "Now: Disable-NetAdapter -Name Lab-B -Confirm:$false\nThen press Enter: ",
+            "Now: & C:\\G3\\GuestNic.ps1 DisableB\nThen press Enter: ",
         )?;
         let is_off = self.lab.paths()?[LAB_B].is_none();
         let route = Key::Route(path.interface, SERVERS[0], 32, path.gateway);
@@ -596,7 +594,7 @@ impl<'a, L: Lab + Clone + Send + 'static> Harness<'a, L> {
             Err(error) => format!("disconnecting did not work while it was off: {error:#}"),
         });
         self.owner.ask(
-            "Now: Enable-NetAdapter -Name Lab-B\nWait until it has its address, then press Enter: ",
+            "Now: & C:\\G3\\GuestNic.ps1 EnableB\nWait until it has its address, then press Enter: ",
         )?;
         if first.is_err() {
             lock(&session)

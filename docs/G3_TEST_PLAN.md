@@ -107,19 +107,22 @@ the ones in PROJECT_STATE.md. **Stop** if one of them differs.
 
 ### 3. Network of the virtual machine
 
-`Get-NetAdapter` shows three adapters. Compare their MAC addresses with
-`Get-VMNetworkAdapter -VMName MultiLink-G3` on the host, and rename them with
-`Rename-NetAdapter` to Lab-A (switch G3-A), Lab-B (G3-B) and Lab-C (G3-C). Then:
+Copy the reviewed `crates/multilink-g3/GuestNic.ps1` to `C:\G3\GuestNic.ps1` and verify its
+hash against the build source. Keep it and `C:\G3\guest.json` writable only by
+SYSTEM and administrators. Before setup, record this JSON inventory independently
+for the approved VM. Use its hypervisor firmware UUID (confirm SMBIOS UUID through
+the known guest console), and the three distinct static MACs from the host's
+VM inventory by private switch. Never auto-enrol the machine running the command.
+
+- `UUID` is the recorded nonzero guest UUID. `A`, `B`, `C` are the MAC strings for G3-A, G3-B and G3-C.
+- `TunnelId` is the exact expected device instance `SWD\WINTUN\{6E1B7C52-93D4-4F0A-8B6D-2F31C05A97E8}` (escape backslashes in JSON). Verify it against the adapter step before removal.
+
+Use only the guarded guest commands below. On any mismatch, missing device or
+duplicate, stop and restore the checkpoint. For ReturnB wait for PnP to rediscover
+the recorded MAC first. If it does not return, restore the checkpoint.
 
 ```powershell
-Set-NetIPInterface -InterfaceAlias Lab-A, Lab-B, Lab-C -Dhcp Disabled
-New-NetIPAddress -InterfaceAlias Lab-A -IPAddress 198.51.100.10 -PrefixLength 24 -DefaultGateway 198.51.100.1
-New-NetIPAddress -InterfaceAlias Lab-B -IPAddress 203.0.113.10 -PrefixLength 24 -DefaultGateway 203.0.113.1
-New-NetNeighbor -InterfaceAlias Lab-A -IPAddress 198.51.100.1 -LinkLayerAddress 00-15-5D-00-00-01 -State Permanent
-New-NetNeighbor -InterfaceAlias Lab-B -IPAddress 203.0.113.1 -LinkLayerAddress 00-15-5D-00-00-02 -State Permanent
-New-NetIPAddress -InterfaceAlias Lab-A -AddressFamily IPv6 -IPAddress 2001:db8:a::10 -PrefixLength 64
-New-NetRoute -InterfaceAlias Lab-A -DestinationPrefix ::/0 -NextHop fe80::1
-New-NetNeighbor -InterfaceAlias Lab-A -IPAddress fe80::1 -LinkLayerAddress 00-15-5D-00-00-01 -State Permanent
+& C:\G3\GuestNic.ps1 Setup
 ```
 
 The gateways do not exist. The fixed neighbour entries make Windows send packets
@@ -255,9 +258,9 @@ W2: is the check repeated right before Wintun is loaded?
 - **Changes:** You rename the spare adapter Lab-C to MultiLink, and back. The harness must change nothing.
 - **Steps:**
   1. The harness makes its first check and stops at the warning about revocation data.
-  2. You: Rename-NetAdapter -Name Lab-C -NewName MultiLink. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 NameConflict. Then press Enter.
   3. The harness goes on and must notice it.
-  4. You: Rename-NetAdapter -Name MultiLink -NewName Lab-C. Then press Enter.
+  4. You: & C:\G3\GuestNic.ps1 RestoreName. Then press Enter.
 - **Expected:** Refused, because another network interface has the name MultiLink. No driver is installed.
 - **Undo:** Rename the adapter back.
 - **Stop if:** An adapter is created: W2 is not fixed. Without the warning the step says FAILED, because nothing was tested. Then go back to a checkpoint without cached certificates.
@@ -305,10 +308,10 @@ After a crash, does a route of the user stay that looks like ours?
 - **Changes:** The same as `connect`, then the program ends. You replace one route by hand.
 - **Steps:**
   1. The harness connects and ends itself.
-  2. You: Remove-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -Confirm:$false; Start-Sleep 15; New-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -NextHop 198.51.100.1 -RouteMetric 1 -PolicyStore ActiveStore
+  2. You: & C:\G3\GuestNic.ps1 ReplaceRoute
   3. Run `recover`. It asks you to remove your route at the end.
 - **Expected:** `recover` keeps your route and removes everything else.
-- **Undo:** You: Remove-NetRoute -InterfaceAlias Lab-A -DestinationPrefix 203.0.113.90/32 -Confirm:$false
+- **Undo:** You: & C:\G3\GuestNic.ps1 RemoveRoute
 - **Stop if:** Your route is gone after `recover`, or the harness says FAILED.
 
 #### 10. `remove-adapter`
@@ -318,7 +321,7 @@ W3: are the filters gone if our adapter disappears while connected?
 - **Changes:** The same as `connect`. You remove the adapter MultiLink.
 - **Steps:**
   1. The harness connects.
-  2. You: pnputil /remove-device (Get-PnpDevice -FriendlyName 'MultiLink*' -PresentOnly).InstanceId. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 RemoveTunnel. Then press Enter.
   3. The harness disconnects.
   4. You: netsh wfp show filters file=C:\G3\filters.xml; Select-String MultiLink C:\G3\filters.xml
 - **Expected:**
@@ -334,7 +337,7 @@ W4: can we disconnect if a network was unplugged after a server change?
 - **Changes:** The same as `connect`, then the /32 routes change to 203.0.113.91. You remove Lab-B.
 - **Steps:**
   1. The harness connects and changes the server.
-  2. You: pnputil /remove-device (Get-NetAdapter -Name Lab-B).PnPDeviceID. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 UnplugB. Then press Enter.
   3. The harness disconnects.
 - **Expected:** PASSED. Everything is as before, except that Lab-B is missing, and the journal is empty.
 - **Undo:** Go back to the checkpoint, which brings Lab-B back.
@@ -347,15 +350,15 @@ W4: what happens if the network is switched off, but not unplugged?
 - **Changes:** The same as `unplug-network`, but you switch Lab-B off and on again.
 - **Steps:**
   1. The harness connects and changes the server.
-  2. You: Disable-NetAdapter -Name Lab-B -Confirm:$false. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 DisableB. Then press Enter.
   3. The harness writes down whether Windows calls the adapter missing, and disconnects.
-  4. You: Enable-NetAdapter -Name Lab-B. Wait for its address, then press Enter.
+  4. You: & C:\G3\GuestNic.ps1 EnableB. Wait for its address, then press Enter.
   5. If disconnecting did not work before, the harness tries it again.
 - **Expected:**
   1. Either result while it is switched off is allowed. Write it down: it decides whether the known limit of ADR-0054 is real.
   2. The filters are gone in both cases, so normal connections work.
   3. After switching it on, everything is as in the baseline and the journal is empty.
-- **Undo:** You: Enable-NetAdapter -Name Lab-B. The harness does the rest.
+- **Undo:** You: & C:\G3\GuestNic.ps1 EnableB. The harness does the rest.
 - **Stop if:** Something of ours is left after Lab-B is back.
 
 #### 13. `replug-network`
@@ -365,8 +368,8 @@ Does a network that comes back get its route to the server again?
 - **Changes:** The same as `unplug-network`. You add Lab-B again. The harness then adds one /32 route on it.
 - **Steps:**
   1. The harness connects and changes the server.
-  2. You: pnputil /remove-device (Get-NetAdapter -Name Lab-B).PnPDeviceID
-  3. You: pnputil /scan-devices, then give the new adapter its old settings: Get-NetAdapter | Where-Object Name -notlike 'Lab-*' | Where-Object Name -ne MultiLink | Rename-NetAdapter -NewName Lab-B; New-NetIPAddress -InterfaceAlias Lab-B -IPAddress 203.0.113.10 -PrefixLength 24 -DefaultGateway 203.0.113.1. Then press Enter.
+  2. You: & C:\G3\GuestNic.ps1 UnplugB
+  3. You: & C:\G3\GuestNic.ps1 ReturnB. Then press Enter.
   4. The harness adds the route, checks it and disconnects.
 - **Expected:** The route to 203.0.113.91 is back on Lab-B. After disconnecting, no route of ours is left.
 - **Undo:** Go back to the checkpoint.
