@@ -2,7 +2,8 @@
 //! ABI: https://git.zx2c4.com/wintun/plain/api/wintun.h?h=0.14.1
 use super::image;
 use crate::{
-    guard::{Surroundings, confirm_removed, create_in_order},
+    PrivateFolder,
+    guard::{Creation, Surroundings, confirm_removed, create_adapter},
     system,
 };
 use std::{
@@ -10,6 +11,7 @@ use std::{
     io,
     os::windows::io::BorrowedHandle,
     ptr::{NonNull, copy_nonoverlapping},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use windows_sys::{
     Win32::{
@@ -111,39 +113,64 @@ pub(super) struct Adapter {
 // loaded. No alias is exposed, and all packet operations require &mut.
 unsafe impl Send for Adapter {}
 
+struct Wintun<'a> {
+    guid: u128,
+    warn: &'a mut dyn FnMut(&str),
+}
+
+impl Creation for Wintun<'_> {
+    type Image = image::Verified;
+    type Library = Box<Api>;
+    type Adapter = Adapter;
+
+    fn now(&self) -> io::Result<u64> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        Ok(now.map_err(io::Error::other)?.as_secs())
+    }
+
+    fn look(&mut self) -> io::Result<Surroundings> {
+        Surroundings::read()
+    }
+
+    fn verify(&mut self) -> io::Result<(image::Verified, Option<&'static str>)> {
+        image::verify()
+    }
+
+    fn warn(&mut self, message: &str) {
+        (self.warn)(message);
+    }
+
+    fn load(&mut self, image: image::Verified) -> io::Result<Box<Api>> {
+        Api::load(image).map(Box::new)
+    }
+
+    fn create(&mut self, api: Box<Api>) -> io::Result<Adapter> {
+        let id = GUID::from_u128(self.guid);
+        // SAFETY: static terminated strings and a valid GUID for the
+        // duration of the synchronous call. Only new adapters.
+        let raw = unsafe {
+            (api.create)(
+                windows_sys::core::w!("MultiLink"),
+                windows_sys::core::w!("MultiLink"),
+                &id,
+            )
+        };
+        Ok(Adapter {
+            api,
+            handle: NonNull::new(raw).ok_or_else(io::Error::last_os_error)?,
+            guid: self.guid,
+        })
+    }
+}
+
 impl Adapter {
-    /// See [`create_in_order`] for the small gap that remains.
+    /// See [`create_adapter`] for the order and the small gap that remains.
     pub(super) fn create(
         guid: u128,
-        known_driver: Option<&str>,
+        journal: &PrivateFolder,
         warn: &mut dyn FnMut(&str),
     ) -> io::Result<Self> {
-        if guid == 0 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        create_in_order(
-            || Surroundings::read()?.check(guid, known_driver),
-            image::verify,
-            warn,
-            |image| Api::load(image).map(Box::new),
-            |api| {
-                let id = GUID::from_u128(guid);
-                // SAFETY: static terminated strings and a valid GUID for the
-                // duration of the synchronous call. Only new adapters.
-                let raw = unsafe {
-                    (api.create)(
-                        windows_sys::core::w!("MultiLink"),
-                        windows_sys::core::w!("MultiLink"),
-                        &id,
-                    )
-                };
-                Ok(Self {
-                    api,
-                    handle: NonNull::new(raw).ok_or_else(io::Error::last_os_error)?,
-                    guid,
-                })
-            },
-        )
+        create_adapter(&mut Wintun { guid, warn }, guid, journal)
     }
 
     /// Close the adapter and check that Windows removed it.

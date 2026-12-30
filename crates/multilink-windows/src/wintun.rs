@@ -16,14 +16,14 @@ pub struct Prepared(Adapter);
 
 impl Prepared {
     /// **Privileged and system-changing.** May install a driver and create a
-    /// new network interface. Requires explicit G3 consent, a journal intent
-    /// for the stable, deployment-specific adapter GUID, and an approved
-    /// installation of the pinned Wintun image. Never call in CI or tests.
+    /// new network interface. Requires explicit G3 consent, a stable,
+    /// deployment-specific adapter GUID, and an approved installation of the
+    /// pinned Wintun image. Never call in CI or tests.
     ///
-    /// Refuses with `AlreadyExists` if another interface has our name or
-    /// GUID, if another program uses Wintun, or if a Wintun driver other
-    /// than `known_driver` is installed. Pass what [`Self::driver_package`]
-    /// returned after an earlier creation, or `None` the first time.
+    /// Stores its intent and the installed driver in `journal`. Refuses with
+    /// `AlreadyExists` if another interface has our name or GUID, if another
+    /// program uses Wintun, or if there is an adapter or a driver that the
+    /// journal does not prove to be ours. The message is meant for the user.
     ///
     /// Write every message that `warn` receives to the log.
     ///
@@ -33,23 +33,14 @@ impl Prepared {
     /// no prior untrusted modules, and exclusive control until the process ends.
     pub unsafe fn create_after_g3_approval(
         adapter_guid: u128,
-        known_driver: Option<&str>,
+        journal: &PrivateFolder,
         warn: &mut dyn FnMut(&str),
     ) -> io::Result<Self> {
-        Adapter::create(adapter_guid, known_driver, warn).map(Self)
+        Adapter::create(adapter_guid, journal, warn).map(Self)
     }
 
     pub fn interface(&self) -> u64 {
         self.0.interface()
-    }
-
-    /// Name of the installed driver package, to record for the next creation.
-    pub fn driver_package(&self) -> io::Result<String> {
-        let mut packages = crate::system::driver_packages()?;
-        match (packages.pop(), packages.is_empty()) {
-            (Some(package), true) => Ok(package),
-            _ => Err(io::Error::other("expected exactly one Wintun driver")),
-        }
     }
 
     /// Close the adapter. An error means that it may still exist: keep the

@@ -121,10 +121,10 @@ Get-AuthenticodeSignature -LiteralPath "$dir\wintun.dll"
 ```
 
 4. The exact Rust entry is `Prepared::create_after_g3_approval(guid,
-   known_driver, warn)` using a new nonzero test GUID recorded before
-   creation, `None` as the known driver, and a `warn` that prints. It first
-   refuses if another interface has the name or GUID, or if a foreign
-   Wintun adapter or driver exists. Check each refusal in a separate lab
+   journal, warn)` using a new nonzero test GUID, a new `PrivateFolder` for
+   the journal, and a `warn` that prints. It stores its intent before it
+   loads the image. It first refuses if another interface has the name or
+   GUID, or if a Wintun adapter or driver exists without our record. Check each refusal in a separate lab
    run, and that nothing was loaded or changed. It then verifies the
    locked file's length, SHA-256 and WinVerifyTrust status before
    LoadLibraryExW, resolves the documented API, calls WintunCreateAdapter
@@ -139,9 +139,12 @@ Get-AuthenticodeSignature -LiteralPath "$dir\wintun.dll"
    then a check that the interface is gone. The DLL must stay loaded until
    the process ends: Wintun still runs a cleanup routine after the close.
    Keep the process alive for 30 seconds after closing and confirm that it
-   does not crash. Verify removal with the preflight commands. Record
-   `Prepared::driver_package` and pass it as the known driver when creating
-   the adapter again in the same checkpoint. Check that a wrong MTU returns
+   does not crash. Verify removal with the preflight commands. Create the adapter
+   again in the same checkpoint with the same journal. Record how long after
+   the intent the driver folder appeared: ADR-0053 allows 120 s. End the
+   process between driver installation and the finished record, and check
+   that the next start works. Delete `adapter.record` and check that the next
+   start is refused. Check that a wrong MTU returns
    the adapter with its settings intact. Repeat with
    forced process exit and a cold VM reboot. Stop if the adapter survives.
    Revert to the checkpoint between independent experiments.

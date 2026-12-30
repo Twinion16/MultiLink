@@ -1,11 +1,12 @@
 //! Read-only questions to Windows. Nothing here changes the system.
-use crate::guard::{ADAPTER_NAME, Surroundings};
+use crate::guard::{ADAPTER_NAME, DriverPackage, Surroundings};
 use std::{
     ffi::OsString,
     io,
     os::windows::ffi::OsStringExt,
     path::{Component, PathBuf, Prefix},
     ptr::{null, null_mut},
+    time::UNIX_EPOCH,
 };
 use windows_sys::{
     Win32::{
@@ -35,16 +36,16 @@ impl Surroundings {
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-fn text(units: &[u16]) -> String {
+pub(crate) fn text(units: &[u16]) -> String {
     let end = units.iter().position(|n| *n == 0).unwrap_or(units.len());
     String::from_utf16_lossy(&units[..end])
 }
 
-fn guid_value(guid: &GUID) -> u128 {
+pub(crate) fn guid_value(guid: &GUID) -> u128 {
     let tail = u64::from_be_bytes(guid.data4);
     u128::from(guid.data1) << 96
         | u128::from(guid.data2) << 80
@@ -52,7 +53,7 @@ fn guid_value(guid: &GUID) -> u128 {
         | u128::from(tail)
 }
 
-fn status(code: u32) -> io::Result<()> {
+pub(crate) fn status(code: u32) -> io::Result<()> {
     match code {
         0 => Ok(()),
         code => Err(io::Error::from_raw_os_error(code as i32)),
@@ -182,7 +183,7 @@ fn has_wintun_id(list: &Devices, device: &SP_DEVINFO_DATA) -> io::Result<bool> {
 }
 
 /// The folder name contains a hash of the package, so it identifies it.
-pub(super) fn driver_packages() -> io::Result<Vec<String>> {
+fn driver_packages() -> io::Result<Vec<DriverPackage>> {
     let mut path = [0u16; MAX_PATH as usize];
     // SAFETY: a writable buffer of the given length.
     let length = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), MAX_PATH) } as usize;
@@ -193,9 +194,17 @@ pub(super) fn driver_packages() -> io::Result<Vec<String>> {
         PathBuf::from(OsString::from_wide(&path[..length])).join(r"DriverStore\FileRepository");
     let mut found = Vec::new();
     for entry in store.read_dir()? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
         if name.to_ascii_lowercase().starts_with("wintun") {
-            found.push(name);
+            let created = entry.metadata()?.created()?;
+            let created = created
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?;
+            found.push(DriverPackage {
+                name,
+                created: created.as_secs(),
+            });
         }
     }
     Ok(found)

@@ -2,11 +2,14 @@
 
 ## What the fake backend can prove
 
+The rules for the real computer are at the end of this file.
+
 A test restart preserves the same simulated OS, including a private generation
 and intent digest for each owned write. The journal records the exact prior
 value, previous owner and intended result. A SHA-256 checksum detects accidental
-damage. The owner must provide exclusive access to a private local directory.
-Checksums do not authenticate a writer or confer ownership.
+damage. Checksums do not authenticate a writer or confer ownership. The
+folder does that: `PrivateFolder` refuses one that others can open, and only
+one process can hold it.
 
 The file data is flushed before publication. On Unix the directory is also
 synced. On Windows the hard link publishes the name without replacing an
@@ -58,9 +61,41 @@ same adapter keeps the safeguards in place until its owner removes it.
    is inadequate. Keep the evidence outside that checkpoint under owner
    control. Never infer an undo from default values.
 
-A future native backend must supply durable independent identity across
-boots, including adapter GUID and resource generation. The simulated markers
-exist solely in FakeSystem. Recreating a fresh FakeSystem from a snapshot
-discards them and cannot recover ownership. Any native backend lacking this
-evidence must block automated replay and new connections until owner review.
-The manual harness and Windows mutation backend are pending G3.
+## What the real computer can prove
+
+`FakeSystem` keeps ownership markers. Windows has none, so `native::Windows`
+compares each leftover with its intent, as ADR-0053 describes. It only reads.
+Every write is refused until the real writer exists.
+
+| Leftover | Ours if | Otherwise |
+| --- | --- | --- |
+| Route | Same adapter GUID, same boot number, created within 10 s after the intent | Left alone, and the intent is deleted. A `/1` route on our adapter keeps its intent until it is gone |
+| Address, packet size, DNS | On our own adapter, same boot number | Left alone, and the intent is deleted |
+| IPv6 block | Never. It ends with the process that made it | Nothing to do |
+| Any of these, but without a boot number | Cannot be decided | `RecoveryRequired`. Nothing is changed |
+
+`RecoveryRequired` also blocks new connections. Restart Windows and try again:
+the temporary routes are gone then, and the intents are deleted.
+
+## Adapter and driver after a crash
+
+`adapter.record` in the journal folder is the only proof that a leftover
+Wintun adapter or driver is ours.
+
+| Record | Found at the next start | Result |
+| --- | --- | --- |
+| None | Nothing | Start |
+| None | An adapter with our GUID, or any Wintun driver | Refused |
+| Finished | Our adapter or the recorded driver | Start |
+| Finished | Another driver | Refused |
+| Intent, no driver before | Nothing, our adapter, or one driver from the 120 s after the intent | Start, and the driver is recorded as ours |
+| Intent, no driver before | An older or later driver, or more than one | Refused |
+| For another GUID | Anything | Refused |
+| Damaged | Anything | Refused |
+
+A refusal changes nothing. The message names the driver or device. If it
+belongs to another program, remove that program and its driver. If the record
+is damaged, keep a copy of the folder and find out what happened before
+deleting anything. Do not write a record by hand to get past a refusal.
+
+The manual harness and the code that changes Windows settings are pending G3.
