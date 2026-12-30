@@ -20,7 +20,12 @@ A copied HELLO can still block a new path. G4 remains closed.
   this setup change are not directly comparable.
 - **Local:** all 596 locked workspace tests passed on Windows. Formatting and
   strict workspace Clippy passed. The proof round-trip benchmark ran in test mode.
-- No public server, device changes or field tests. Independent review pending.
+- **Local review follow-up:** losing the last registered path now gives the
+  client three heartbeat intervals to register another. Repeated moves or
+  refusals cannot extend the window. Closing or moving the last registered
+  path restored upload after a mock server restart. A timely replacement
+  kept the session. With automatic reconnect disabled, expiry led to Idle.
+- No public server, device changes or field tests. Draft review continues.
 
 ## Milestones
 

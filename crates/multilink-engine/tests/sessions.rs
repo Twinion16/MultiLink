@@ -193,6 +193,70 @@ fn a_lost_setup_message_recovers_on_the_next_hello() {
 }
 
 #[test]
+fn a_refusal_after_registration_gives_the_remaining_paths_three_heartbeats() {
+    use multilink_proto::{
+        Body, InnerPacket, PathAck, PathAckStatus, ResponsePayload, TransportSession,
+        decode_outer_frame, encode_outer_frame, handshake::accept_handshake,
+    };
+    for status in [PathAckStatus::Mtu, PathAckStatus::PathLimit] {
+        let (config, server) = configs(vec![path(0, 10, 20)]);
+        let interval = config.heartbeat_interval_us;
+        let mut client = ClientEngine::new(config).unwrap();
+        let init = client.start(T0).unwrap().outbound.remove(0);
+        let frame = decode_outer_frame(&init.datagram).unwrap();
+        let login = accept_handshake(&server.responder, &frame, T0).unwrap();
+        let (reply, established) = login
+            .respond(ResponsePayload {
+                session_id: 1,
+                server_time_us: T0,
+                accepted_mtu: server.accepted_mtu,
+                server_capabilities: server.capabilities,
+                server_label: server.server_label,
+            })
+            .unwrap();
+        client
+            .handle_datagram(0, &encode_outer_frame(&reply.frame).unwrap(), T0)
+            .unwrap();
+        let mut transport = TransportSession::from_established(established);
+        let mut ack = |client: &mut ClientEngine, status, now| {
+            let body = Body::PathAck(PathAck {
+                path_id: 0,
+                status,
+                observed_ip: [0; 16],
+                observed_port: 1,
+                server_mtu: server.accepted_mtu,
+                server_time_us: now,
+            });
+            let data = transport.send(&InnerPacket::new(0, now, body)).unwrap();
+            client.handle_datagram(0, &data, now).unwrap();
+        };
+        ack(&mut client, PathAckStatus::Accepted, T0);
+        assert_eq!(client.metrics(T0).paths.len(), 1);
+        let lost = T0 + 5 * interval;
+        ack(&mut client, status, lost);
+        assert!(client.metrics(lost).paths.is_empty());
+        ack(&mut client, status, lost + interval);
+        let deadline = lost + 3 * interval;
+        assert!(
+            client
+                .tick(deadline - 1)
+                .unwrap()
+                .events
+                .iter()
+                .all(|event| !matches!(event, ClientEvent::SessionLost))
+        );
+        assert!(
+            client
+                .tick(deadline)
+                .unwrap()
+                .events
+                .iter()
+                .any(|event| matches!(event, ClientEvent::SessionLost))
+        );
+    }
+}
+
+#[test]
 fn setup_stops_at_three_heartbeats_even_without_auto_reconnect() {
     let (mut client, settings) = configs(vec![path(0, 10, 20)]);
     client.reconnect_enabled = false;

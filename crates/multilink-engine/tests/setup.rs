@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Link, Net, SECOND, configs, path};
-use multilink_engine::{ClientEvent, ConnectionState};
+use multilink_engine::{ClientEvent, ConnectionState, ServerConfig, ServerEngine};
 use multilink_proto::HealthState;
 
 fn sessions_established(net: &Net) -> usize {
@@ -77,6 +77,90 @@ fn session_without_an_accepted_path_is_retried() {
     net.run(5 * SECOND);
     assert_eq!(sessions_established(&net), 2);
     assert_eq!(net.client.connection_state(), ConnectionState::Connected);
+}
+
+/// Only path 0 completed registration. Path 1 is open but cannot yet answer.
+fn one_registered_path() -> (Net, ServerConfig) {
+    let (client, server) = configs(vec![path(0, 10, 20), path(1, 10, 20)]);
+    let mut net = Net::new(
+        client,
+        server.clone(),
+        vec![Link::new(0, 10), Link::new(0, 10)],
+    );
+    net.links[1].up = false;
+    net.connect();
+    net.run(5 * SECOND);
+    assert_eq!(net.client.metrics(net.now).paths.len(), 1);
+    (net, server)
+}
+
+fn restart_on_other_link(mut net: Net, server: ServerConfig) {
+    net.run(5 * SECOND);
+    net.server = ServerEngine::new(server).unwrap();
+    net.links[1].up = true;
+    net.run(40 * SECOND);
+    let up = net.upload(2 * SECOND, 1_000, 1_000);
+    assert!(
+        up >= 0.95,
+        "delivered {up:.3} of 1 Mbps after server restart"
+    );
+    assert!(sessions_established(&net) >= 2);
+}
+
+#[test]
+fn closing_the_last_registered_path_recovers_after_restart() {
+    let (mut net, server) = one_registered_path();
+    let close = net.client.close_path(0, net.now).unwrap();
+    net.client_output(close);
+    net.links[0].up = false;
+    restart_on_other_link(net, server);
+}
+
+#[test]
+fn moving_the_last_registered_path_recovers_after_restart() {
+    let (mut net, server) = one_registered_path();
+    net.links[0].up = false;
+    net.client.move_path(0, 1, [0; 16], 1400, net.now).unwrap();
+    restart_on_other_link(net, server);
+}
+
+#[test]
+fn accepting_a_replacement_before_expiry_keeps_the_session() {
+    let (mut net, _) = one_registered_path();
+    let original = net.client.metrics(net.now).session_id;
+    let close = net.client.close_path(0, net.now).unwrap();
+    net.client_output(close);
+    net.run(2 * SECOND);
+    assert_eq!(net.client.metrics(net.now).session_id, original);
+    net.links[1].up = true;
+    net.client.move_path(1, 2, [0; 16], 1400, net.now).unwrap();
+    net.run(4 * SECOND);
+    assert_eq!(net.client.metrics(net.now).session_id, original);
+    assert_eq!(sessions_established(&net), 1);
+    assert!(net.upload(2 * SECOND, 1_000, 1_000) >= 0.95);
+}
+
+#[test]
+fn repeated_moves_cannot_extend_the_deadline_or_force_a_disabled_reconnect() {
+    let (mut client, server) = configs(vec![path(0, 10, 20)]);
+    client.reconnect_enabled = false;
+    let interval = client.heartbeat_interval_us;
+    let mut net = Net::new(client, server, vec![Link::new(0, 10)]);
+    net.connect();
+    net.run(5 * SECOND);
+    net.links[0].up = false;
+    let start = net.now;
+    for _ in 0..3 {
+        assert_eq!(net.client.connection_state(), ConnectionState::Connected);
+        net.client.move_path(0, 1, [0; 16], 1400, net.now).unwrap();
+        net.run(interval);
+    }
+    assert_eq!(net.now, start + 3 * interval);
+    assert_eq!(net.client.connection_state(), ConnectionState::Idle);
+    net.links[0].up = true;
+    net.run(5 * SECOND);
+    assert_eq!(sessions_established(&net), 1);
+    assert_eq!(net.client.connection_state(), ConnectionState::Idle);
 }
 
 #[test]

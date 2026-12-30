@@ -117,6 +117,11 @@ pub(crate) struct SessionSettings {
 }
 
 impl SessionSettings {
+    fn setup_deadline(&self, now_us: u64) -> Option<u64> {
+        (self.role == SessionRole::Client)
+            .then(|| now_us.saturating_add(self.heartbeat_interval_us.saturating_mul(3)))
+    }
+
     pub(crate) fn for_client(config: &crate::config::ClientConfig, accepted_mtu: u16) -> Self {
         Self {
             role: SessionRole::Client,
@@ -268,7 +273,7 @@ pub(crate) struct SessionCore {
     settings: SessionSettings,
     next_ping_id: u64,
     next_heartbeat_at_us: u64,
-    /// By when at least one path must have been registered.
+    /// Armed only while the client is waiting for its first or next registered path.
     setup_deadline_us: Option<u64>,
     inflight: VecDeque<InflightEntry>,
     /// When to try again to send packets that wait for link capacity.
@@ -289,7 +294,7 @@ impl SessionCore {
         let scheduler = PathScheduler::new(settings.scheduler.clone())?;
         let reorder = ReorderBuffer::new(settings.reorder)?;
         let transport = TransportSession::from_established(established);
-        let setup_time = settings.heartbeat_interval_us.saturating_mul(3);
+        let setup_deadline_us = settings.setup_deadline(now_us);
         let reported_mtu = settings.accepted_mtu;
         Ok(Self {
             transport,
@@ -300,7 +305,7 @@ impl SessionCore {
             settings,
             next_ping_id: 1,
             next_heartbeat_at_us: now_us,
-            setup_deadline_us: Some(now_us.saturating_add(setup_time)),
+            setup_deadline_us,
             inflight: VecDeque::new(),
             queue_retry_at_us: None,
             reported_mtu,
@@ -312,7 +317,7 @@ impl SessionCore {
 
     /// Configure a client path. It carries data once the server accepts it.
     pub(crate) fn configure_path(&mut self, config: ClientPathConfig, now_us: u64) {
-        self.unregister_path(config.path_id);
+        self.unregister_path(config.path_id, now_us);
         let runtime = self.paths.entry(config.path_id).or_default();
         runtime.reset();
         runtime.setup = Some(PathSetup {
@@ -368,7 +373,7 @@ impl SessionCore {
         {
             return Ok(output);
         }
-        self.unregister_path(path_id);
+        self.unregister_path(path_id, now_us);
         if let Some(runtime) = self.paths.get_mut(&path_id) {
             runtime.setup = None;
         }
@@ -387,10 +392,15 @@ impl SessionCore {
     }
 
     /// Remove a path from scheduling at once.
-    fn unregister_path(&mut self, path_id: u8) {
+    fn unregister_path(&mut self, path_id: u8, now_us: u64) {
         if let Some(runtime) = self.paths.get_mut(&path_id) {
-            runtime.registered = false;
+            let was_registered = std::mem::take(&mut runtime.registered);
             runtime.delayed_ping_at_us = None;
+            // Only the transition to zero starts a new grace period. Retries
+            // and repeated refusals of an unregistered path cannot extend it.
+            if was_registered && !self.paths.values().any(|path| path.registered) {
+                self.setup_deadline_us = self.settings.setup_deadline(now_us);
+            }
         }
         // Fails only when the path was not registered.
         let _ = self.scheduler.remove_path(path_id);
@@ -586,7 +596,7 @@ impl SessionCore {
                 self.send_ping(path_id, now_us, output)?;
             }
         } else if runtime.registered {
-            self.unregister_path(path_id);
+            self.unregister_path(path_id, now_us);
         }
         Ok(())
     }
@@ -873,7 +883,7 @@ impl SessionCore {
                     }
                     let grace = self.settings.heartbeat_interval_us.saturating_mul(3);
                     runtime.closing_until_us = Some(now_us.saturating_add(grace));
-                    self.unregister_path(path_id);
+                    self.unregister_path(path_id, now_us);
                     self.pump_scheduler(now_us, &mut output)?;
                     output.events.push(CoreEvent::PathClose { path_id });
                 }
@@ -1009,7 +1019,7 @@ impl SessionCore {
             self.pending.remove(&path_id);
         }
         if !runtime.registered || runtime.endpoint != Some(source) {
-            self.unregister_path(path_id);
+            self.unregister_path(path_id, now_us);
             self.paths.entry(path_id).or_default().reset();
             self.register_hello_path(path_id, now_us)?;
         }
@@ -1361,6 +1371,7 @@ impl SessionCore {
             .flatten()
             .chain(self.reorder.gap_deadline_us())
             .chain(self.queue_retry_at_us)
+            .chain(self.setup_deadline_us)
             .chain([self.next_heartbeat_at_us])
             .min()
     }
