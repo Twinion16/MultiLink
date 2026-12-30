@@ -43,11 +43,12 @@ jobs:
         run: cargo test --workspace --exclude multilink-core --exclude multilink-cli
       - name: Build the tunnel tests
         run: cargo test --release --no-run -p multilink-server --test netns
-      # Needs root. Everything happens inside temporary network namespaces.
+      # Needs root. The network of the runner stays as it is. The variable allows
+      # one test to install the server as a service, so never set it elsewhere.
       - name: Run the tunnel tests
         run: |
           sudo modprobe -a tun sch_netem nf_tables
-          sudo -E env "PATH=$PATH" cargo test --release -p multilink-server --test netns -- --ignored --nocapture
+          sudo -E env "PATH=$PATH" MULTILINK_TEST_SYSTEMD=1 cargo test --release -p multilink-server --test netns -- --ignored --nocapture
 
   dependency-policy:
     name: License and dependency policy

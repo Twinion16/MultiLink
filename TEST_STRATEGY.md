@@ -739,3 +739,7 @@ Before is `main` at `bef1749`. Counts are client/server over 20 rounds of 10 s. 
 In the full download with 1 s queues the first version delivered more (3.79 Mbps), but with more false alarms.
 
 **Known, not caused by this change:** when the RTT of a single link jumps by 0.4 to 0.8 s, its speed estimate collapses: 0.07 of 1 Mbps arrive, before and after.
+
+## Deployment files
+
+`crates/multilink-server/tests/netns/systemd.rs` installs `deploy/linux` with the real systemd and runs the server in a network namespace (**local**). It installs a service, so it skips itself everywhere except on GitHub. It checks: nothing starts without the internet interface, the privileges, a client's transfers, a crash, update and rollback, a program that refuses the settings, and that everything is undone. What no test covers is listed at the top of `docs/LINUX_SERVER_GUIDE.md`.

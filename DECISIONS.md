@@ -1162,7 +1162,7 @@ ownership.
 
 ## ADR-0057 — Quick probes for a silent path
 
-**Status:** Proposed. Implemented (draft PR) for review; both owners decide.
+**Status:** Accepted by both owners (2026-12-31). Implemented in PR #34. This does not approve G3 or G4.
 **Context:** After a cut, a path stays in use for 2 to 3 s, until two heartbeats are missed. Packets sent on it are lost, and TCP doubles its wait before each retry. In 100 local runs the longest pause was 6.85 s.
 **Decision:**
 - After the first missed heartbeat, send two more pings, 100 ms apart. If the path stays silent, it becomes `Suspect` after 1.25 times the RTT plus four times its average variation, but at least 100 ms. This is about 1.3 s after the unanswered ping instead of 2 s.
@@ -1232,7 +1232,7 @@ ownership.
 | 2026-12-30 | Administrators and the installing user, matched by SID, may control the service. The user may only connect, disconnect and see the status | Accepted | ADR-0055, amends ADR-0025; decided by both owners |
 | 2026-12-30 | Service with four commands, protected settings files and a separate simulation | Accepted | ADR-0055; simulated, the part for the Windows service manager is compiled only; decided by both owners |
 | 2026-12-30 | G3 test program that refuses to run without a virtual machine and an approval of both owners | Accepted | ADR-0056; simulated, never run for real; decided by both owners |
-| 2026-12-31 | Quick probes: a silent path that can be replaced becomes `Suspect` after about 1.3 s | Proposed | ADR-0057; no wire change; local and simulated evidence only |
+| 2026-12-31 | Quick probes: a silent path that can be replaced becomes `Suspect` after about 1.3 s | Accepted | ADR-0057; no wire change; local and simulated evidence only; decided by both owners |
 | 2026-11-24 | Windows 11 only v1 | Proposed | Revisit after v1 |
 
 ---

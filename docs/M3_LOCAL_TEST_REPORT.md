@@ -61,4 +61,4 @@ Checked by hand: the server runs as user 65534 with `CAP_NET_ADMIN` as its only 
 
 - An IPv4 packet that is too big for a client's smaller path is dropped without the ICMP message "fragmentation needed". The network script limits the TCP segment size, so TCP is not affected. Large UDP packets can be.
 - `apply` switches on IPv4 forwarding for the whole machine. Its rules restrict only traffic from and to the tunnel.
-- Not tested: real networks, several clients at the same time, long runs, more than two links, container and systemd deployment.
+- Not tested: real networks, several clients at the same time, long runs, more than two links and containers. The systemd units came later and have their own test (`tests/netns/systemd.rs`).

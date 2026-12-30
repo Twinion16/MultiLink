@@ -1,0 +1,58 @@
+[Unit]
+Description=MultiLink tunnel server
+Documentation=https://github.com/Twinion16/MultiLink/blob/main/docs/LINUX_SERVER_GUIDE.md
+Wants=network-online.target
+After=network-online.target multilink-network.service
+# The rules of this unit keep clients away from the machine itself, so the
+# server does not run without them.
+Requires=multilink-network.service
+# Keep trying after an error. Nobody is there to start it by hand.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStartPre=/usr/local/bin/multilink-server check /etc/multilink/server.toml
+ExecStart=/usr/local/bin/multilink-server run /etc/multilink/server.toml
+Restart=on-failure
+RestartSec=2
+
+User=multilink
+Group=multilink
+# For status.json.
+RuntimeDirectory=multilink
+RuntimeDirectoryMode=0750
+UMask=0027
+
+# Creating the tunnel interface needs this capability. It gets no other.
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+# A crash must not write the keys to the disk.
+LimitCORE=0
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

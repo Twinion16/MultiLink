@@ -1,0 +1,24 @@
+[Unit]
+Description=Forwarding and NAT for the MultiLink server
+Documentation=https://github.com/Twinion16/MultiLink/blob/main/docs/LINUX_SERVER_GUIDE.md
+Wants=network-online.target
+After=network-online.target
+
+# Started and stopped together with multilink-server.service.
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/multilink/network.env
+ExecStart=/bin/sh /usr/local/lib/multilink/server-network.sh apply --wan ${WAN} --subnet ${SUBNET} --yes
+ExecStop=/bin/sh /usr/local/lib/multilink/server-network.sh remove --yes
+# The script remembers the previous forwarding setting here.
+RuntimeDirectory=multilink-network
+
+# Root without its other privileges.
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+SystemCallArchitectures=native

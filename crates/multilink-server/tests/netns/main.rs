@@ -4,14 +4,16 @@
 //! `cargo test --release -p multilink-server --test netns -- --ignored`
 //!
 //! Three namespaces stand for the client, the server and "the internet".
-//! Nothing outside them changes. All results are local: both links are
-//! emulated on one machine and say nothing about real internet connections.
+//! Nothing outside them changes, except in `systemd.rs`, which runs only on
+//! GitHub. All results are local: both links are emulated on one machine and
+//! say nothing about real internet connections.
 #![cfg(target_os = "linux")]
 
 mod client;
 #[path = "../../../multilink-engine/tests/common/device_rules.rs"]
 mod device_rules;
 mod lab;
+mod systemd;
 
 use std::io::ErrorKind;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};

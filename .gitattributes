@@ -1,2 +1,4 @@
 # Shell scripts run on Linux and break with Windows line endings.
 *.sh text eol=lf
+# systemd and the shell read these on Linux.
+/deploy/linux/* text eol=lf
