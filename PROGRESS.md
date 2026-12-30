@@ -4,6 +4,12 @@ One place to see what works, what is broken and what comes next. Update it after
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
+## M5 Parts C and D — server deployment and G4 test plan (draft PR #35)
+
+- systemd units, an install script with update and rollback (`deploy/linux`), and a guide for beginners: [docs/LINUX_SERVER_GUIDE.md](docs/LINUX_SERVER_GUIDE.md). The server runs without root, with `CAP_NET_ADMIN` only, and never without its firewall rules.
+- **Local:** a GitHub machine installs the files with its real systemd and runs the server inside a network namespace: start, transfer, crash, update, rollback, stop, uninstall. Not tested on a real server.
+- Plan for the two-phone test, with the open decisions of both owners: [docs/G4_TEST_PLAN.md](docs/G4_TEST_PLAN.md). Not run. G4 is not approved.
+
 ## M5 Part A — shorter failover pause (PR #34, merged)
 
 After the first missed heartbeat the engine sends two quick probes. A silent path is taken out of use about 0.7 s earlier when another path is usable (ADR-0057, accepted by both owners).
@@ -58,7 +64,7 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 | M2 Protocol core and simulator | Code done; fuzz tests pending |
 | M3 Real networking | Linux server merged; tested locally only |
 | M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service and its commands written and simulated, never installed; G3 test program and plan written, never run; needs approval gate G3 |
-| M5 Server and phone field tests | Not started; needs approval gate G4 |
+| M5 Server and phone field tests | Failover pause shortened, address validation added, deployment files and test plan written; no real server or phone yet; needs approval gate G4 |
 | M6 Desktop app | In progress: UI merged; not connected to the engine |
 | M7 Installer and release | Not started; needs approval gate G5 |
 
@@ -100,6 +106,7 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 | #32 | M5 failover pause measurements | Merged |
 | #33 | M5 check of a new path address (ADR-0045) | Merged |
 | #34 | M5 quick probes for a silent path (ADR-0057) | Merged |
+| #35 | M5 server deployment files, server guide and G4 test plan | Draft |
 
 ## Backend bugs
 
@@ -167,7 +174,7 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ## Next
 
-1. Decide ADR-0044, ADR-0046 and ADR-0048. Review the ADR-0045 implementation before public exposure. Twinion16's side does this after the investigation of the 6.5 s failover pause.
+1. Before the two-phone test: fix the speed estimate that collapses when the RTT of a single link jumps by 0.4 to 0.8 s. Decide the list in `docs/G4_TEST_PLAN.md`, with ADR-0044, ADR-0046 and ADR-0048. Review the ADR-0045 implementation before public exposure.
 2. Connect the desktop app to the engine.
 3. M4: before G3, close W1, W2, W3 and W4 and let someone other than the author check those changes, the service, and the G3 test program with its plan. Then the owners decide about G3.
 4. Two-phone test, when the phones are available.
@@ -176,6 +183,7 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2026-12-31
 
+- M5: PR #35 adds the deployment files, the server guide and the G4 test plan. The plan starts with a stage that needs no Windows driver. The second stage waits for G3.
 - PR #32, PR #33 and PR #34 are merged. Both owners accepted ADR-0057. This does not approve G3 or G4.
 - M5 Part A: corrected the sweep attribution. The quoted 0.29/1.11/1.93/3.92 s numbers are from run [52757754943](https://github.com/Twinion16/MultiLink/actions/runs/52757754943) on `57dd9df`; the `e9937d8` re-run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865) measured 0.264/0.961/1.890/6.848 s (min/median/p90/max) with cut-to-Suspect median 2.451 s, and the long tail (6.85 s, 4.97 s) did recur. The captures show that it is TCP retry backoff. The original 6.53 s run has no capture, so the same cause there is very likely, not proven. PR #32 is cleaned for review: the sweep workflow, test, helpers and `SWEEP_*` output are removed, the netns test files match `main`, and the original 4 s test is unchanged.
 - M5 Part A experiment: `exp/m5-fast-probes` (`ee91ebd`, no PR, not merged) adds two RTT/jitter-adaptive quick probes after the first missed heartbeat. Its sweep run [52838756937](https://github.com/Twinion16/MultiLink/actions/runs/52838756937) gave pause 0.270/0.867/1.262/1.798 s and cut-to-Suspect median 1.751 s (0.70 s earlier), with Dead timing unchanged; in the simulated 10-minute loss study, false Suspects at 20% loss fell from 5.40/3.60 to 1.00/0.60 per minute (client/server). Shipping the probes is a recommendation only; nothing was merged and PR #32 contains no engine change.
