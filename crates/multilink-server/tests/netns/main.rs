@@ -18,7 +18,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use client::Client;
 use multilink_engine::PacketDevice;
@@ -248,6 +248,10 @@ fn spawn_capture(lab: &Lab, interface: &str, filter: &str, path: &Path) -> Child
     child
 }
 
+fn unix_ms() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+}
+
 fn wait_for_session_opened(lab: &Lab) -> u128 {
     let limit = Instant::now() + Duration::from_secs(5);
     loop {
@@ -311,15 +315,15 @@ fn failover_offset_sweep() {
     }
     let transfer = lab.start_transfer_down(40 * MEGABYTE, Duration::from_secs(40));
     let target_ms = opened_ms + 2_000 + offset_ms;
-    let now_ms = lab::unix_ms();
+    let now_ms = unix_ms();
     if target_ms > now_ms {
         std::thread::sleep(Duration::from_millis((target_ms - now_ms) as u64));
     }
-    let cut_ms = lab::unix_ms();
+    let cut_ms = unix_ms();
     lab.block_link(0, true);
-    let cut_done_ms = lab::unix_ms();
+    let cut_done_ms = unix_ms();
     let result = transfer.join().unwrap();
-    let end_ms = lab::unix_ms();
+    let end_ms = unix_ms();
     std::thread::sleep(Duration::from_millis(100));
     for (name, child) in &mut children {
         let _ = child.kill();
