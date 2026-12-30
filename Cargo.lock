@@ -679,6 +679,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "multilink-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "multilink-core",
+ "multilink-engine",
+ "multilink-proto",
+ "multilink-windows",
+ "serde",
+ "serde_json",
+ "toml",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "multilink-core"
 version = "0.1.0"
 dependencies = [

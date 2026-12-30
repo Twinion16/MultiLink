@@ -1,7 +1,7 @@
 # DECISIONS — MultiLink
 
 **Status:** Milestone 0 decision record (G0 approved); M1 and M2 refinement decisions added
-**Last updated:** 2026-12-29
+**Last updated:** 2026-12-30
 **Format:** Architecture Decision Records (ADRs), lightweight.
 
 Status values:
@@ -63,8 +63,12 @@ Status values:
 | 0044 | Path speed estimate separate from delivery rate | Proposed |
 | 0045 | Validate a new path address before using it | Proposed |
 | 0046 | One session per client key | Proposed |
-| 0047 | Fixed inner addresses and one MTU for all paths | Proposed |
+| 0047 | Fixed inner addresses and one MTU for all paths | Accepted |
 | 0048 | Maximum hold time and a larger replay window | Proposed |
+| 0049 | The receiver learns how long to wait for a slower path | Proposed |
+| 0050 | A lasting queue lowers the speed estimate | Proposed |
+| 0051 | Linux server without an asynchronous runtime | Proposed |
+| 0052 | Windows client: networks, DNS server and secrets | Accepted for DNS; the rest is Proposed |
 
 ---
 
@@ -894,7 +898,7 @@ a valid Authenticode signature.
 
 ## ADR-0047 — Fixed inner addresses and one MTU for all paths
 
-**Status:** Proposed (2026-12-30)
+**Status:** Accepted (2026-12-30) by both owners. Each client gets a fixed tunnel address; the client reads it from its own configuration (ADR-0052).
 **Context:** The server delivered every decrypted payload to the tunnel, whatever its source address, so one client could use another client's or the server's address. Nothing told the server which client should receive a reply. Path MTUs were exchanged but not used: packets of 1,400 bytes were sent on a path that had announced 600. A server with an MTU below the client's refused every path.
 **Decision:**
 - The server configuration gives each allowlisted client key one inner IPv4 address. Addresses must be unique and usable. A client without an address is a configuration error.
@@ -1004,6 +1008,31 @@ a valid Authenticode signature.
 
 ---
 
+## ADR-0052 — Windows client: networks, DNS server and secrets
+
+**Status:** The DNS decision is Accepted (2026-12-30) by both owners. The rest is Proposed (2026-12-30).
+**Context:** The Windows client has to keep one session over several networks that come and go, such as USB phones. The server has no DNS proxy, so something else must say which DNS server is used.
+**Decision (DNS, accepted):**
+- The client configuration names one DNS server by its IPv4 address. It is reached through the tunnel.
+- The address is checked when the configuration is loaded. It is refused if it is missing, not usable, the client's own address, or the outer address of the server, which is reached outside of the tunnel.
+- The client never falls back to another DNS server while it is connected. If the DNS server does not answer, names do not resolve.
+**Decision (proposed):**
+- `multilink-client` is a library with one loop, like the server. It gets a tunnel device that is ready and never creates an adapter. It changes no Windows setting.
+- The configuration names each network by adapter name or LUID. Every socket is bound to the address and, with `IP_UNICAST_IF`, to the adapter. Two phones can use the same address range, and the adapter index tells them apart.
+- The client reads the list of adapters every 2 s, and earlier after a socket error. A changed address or a failed socket gets a new socket in the same session. Without any network the session ends, and the client logs in again when one returns.
+- A smaller packet size stops the device until the change is verified. If the change fails, packets wait and the client tries again every second.
+- Packets for the device wait in order when it is full, at most 1,024. Packets of applications are dropped while there is no connection.
+- The private key and the PSK are separate files, encrypted with DPAPI for this computer. Only the account that created them, SYSTEM and Administrators can open files that the client writes.
+- The log has no keys, addresses or packets. Errors in the configuration name the line but do not quote it.
+**Consequences:**
+- The configured DNS server sees the names that the user looks up, from the address of the server.
+- This decision does not stop leaks by itself. Setting the DNS server in Windows and the temporary filters (ADR-0009, ADR-0027) follow in the next M4 pull requests.
+- The client does not check who can open a key file that somebody else has created. The installer or the service has to protect the folder.
+- Whether Windows keeps two phones with the same address range apart needs a field test.
+**Alternatives:** A DNS proxy on the server (more code and one more exposed service), a built-in list of public DNS servers (a silent fallback), Windows notifications instead of a 2 s check (possible later; the check is needed anyway if a notification is lost).
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -1036,12 +1065,14 @@ a valid Authenticode signature.
 | 2026-12-29 | Path speed estimate separate from delivery rate | Proposed | ADR-0044; amends ADR-0034; simulated evidence only |
 | 2026-12-30 | Validate a new path address before using it | Proposed | ADR-0045; protocol change, not implemented |
 | 2026-12-30 | One session per client key | Proposed | ADR-0046; replayed or repeated logins cannot use up sessions |
-| 2026-12-30 | Fixed inner addresses and one MTU for all paths | Proposed | ADR-0047; no wire change; client and server configuration must agree |
+| 2026-12-30 | Fixed inner addresses and one MTU for all paths | Accepted | ADR-0047; decided by both owners; no wire change; client and server configuration must agree |
 | 2026-12-30 | Maximum hold time and a larger replay window | Proposed | ADR-0048; amends ADR-0035; simulated evidence only |
 | 2026-12-30 | The receiver learns how long to wait for a slower path | Proposed | ADR-0049; amends ADR-0035 and ADR-0048; no wire change |
 | 2026-12-30 | A lasting queue lowers the speed estimate | Proposed | ADR-0050; amends ADR-0044 |
 | 2026-12-30 | Linux server without an asynchronous runtime | Proposed | ADR-0051; `nix` and `toml`; device rules decided, with two Linux exceptions |
 | 2026-12-30 | Wintun trust policy: missing revocation data gives a warning, a revoked certificate blocks | Accepted | ADR-0002 amendment; decided by both owners |
+| 2026-12-30 | The client configuration names the only DNS server, reached through the tunnel; no fallback | Accepted | ADR-0052; decided by both owners |
+| 2026-12-30 | Windows client: one loop, sockets bound to adapters, DPAPI key files | Proposed | ADR-0052; tested with a fake device and loopback only |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

@@ -100,6 +100,36 @@ pub fn discover() -> Result<DiscoverySnapshot> {
     discover_with_options(&DiscoveryOptions::default())
 }
 
+/// What a program needs to use one adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterAddress {
+    pub name: String,
+    pub luid: String,
+    pub if_index: u32,
+    pub up: bool,
+    pub mtu: u32,
+    pub ipv4: Vec<Ipv4Addr>,
+}
+
+/// A short form of [`discover`] without routes, counters and device details,
+/// fast enough to be repeated every few seconds. Read only.
+pub fn adapter_addresses() -> Result<Vec<AdapterAddress>> {
+    let adapters = collect_adapters().context("native Windows adapter discovery failed")?;
+    let short = adapters.into_iter().map(|adapter| AdapterAddress {
+        name: adapter.name,
+        luid: format_luid(adapter.luid),
+        if_index: adapter.if_index,
+        up: adapter.oper_status == IfOperStatusUp,
+        mtu: adapter.mtu,
+        ipv4: adapter
+            .ipv4_addresses
+            .iter()
+            .filter_map(|info| info.address.parse().ok())
+            .collect(),
+    });
+    Ok(short.collect())
+}
+
 /// Discover adapters, apply in-memory manual classification overrides, and
 /// return routes/default routes using the same read-only Win32 API surface.
 pub fn discover_with_options(options: &DiscoveryOptions) -> Result<DiscoverySnapshot> {

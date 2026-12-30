@@ -17,7 +17,8 @@
 use std::fmt;
 
 use sha2::{Digest, Sha256};
-use snow::params::NoiseParams;
+use snow::params::{DHChoice, NoiseParams};
+use snow::resolvers::{CryptoResolver, DefaultResolver};
 use snow::{Builder, HandshakeState, TransportState};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -206,6 +207,26 @@ pub struct InitiatorConfig {
     pub remote_public_key: PublicKey,
     /// Required deployment PSK.
     pub psk: Psk,
+}
+
+impl StaticKeypair {
+    /// Calculate the public key that belongs to a stored private key.
+    pub fn from_private(private: PrivateKey) -> Result<Self, HandshakeError> {
+        let mut dh = DefaultResolver
+            .resolve_dh(&DHChoice::Curve25519)
+            .ok_or_else(|| HandshakeError::Noise("X25519 is not available".to_owned()))?;
+        dh.set(private.as_bytes());
+        let public = dh
+            .pubkey()
+            .try_into()
+            .map_err(|_| HandshakeError::Noise("unexpected X25519 key length".to_owned()))?;
+        // `snow` does not wipe its copy of the private key.
+        dh.set(&[0; KEY_LEN]);
+        Ok(Self {
+            private,
+            public: PublicKey(public),
+        })
+    }
 }
 
 impl InitiatorConfig {
@@ -1174,5 +1195,12 @@ mod tests {
             fixture.server.public
         );
         let _ = SessionCloseReason::Normal;
+    }
+
+    #[test]
+    fn the_public_key_follows_from_the_private_key() {
+        let pair = generate_static_keypair().unwrap();
+        let derived = StaticKeypair::from_private(pair.private.clone()).unwrap();
+        assert_eq!(derived.public, pair.public);
     }
 }

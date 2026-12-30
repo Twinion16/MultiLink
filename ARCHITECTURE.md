@@ -83,19 +83,16 @@ flowchart TB
     SRR["Server reorder buffer"]
     STUN["TUN multilink0<br/>10.77.0.1/24"]
     NAT["NAT / forwarding<br/>nftables"]
-    DNS["DNS proxy (M4+)"]
     SMET["Metrics<br/>Prometheus / JSON"]
     SRV --> SSESS
     SSESS --> SR
     SR --> SRR
     SRR --> STUN
     STUN --> NAT
-    SSESS --> DNS
     SRV --> SMET
   end
 
   NAT --> NET2["Internet"]
-  DNS --> NET2
 
   classDef later fill:#eee,stroke:#999,stroke-dasharray: 4 3;
 ```
@@ -130,6 +127,8 @@ MultiLink/
    ├─ integration/            # local UDP client/server
    └─ field/                  # recorded field test plans/results
 ```
+
+**Update (2026-12-30):** `multilink-server`, `multilink-windows` (Wintun adapter, never run) and `multilink-client` (Windows client loop, tested with a fake device) exist now. The client cannot connect a real computer yet: the journal, the routes and DNS settings and the service are missing.
 
 **Implementation status (2026-12-29):** the actual workspace has `multilink-core` (M1 Windows discovery/probes/config/doctor), `multilink-cli`, `multilink-proto` (M2: codec, `snow` `IKpsk2` handshake wrapper, replay, transport, reorder, scheduler), `multilink-sim` (M2 deterministic virtual-clock simulator) and **`multilink-engine`** (M3 first slice: portable client/server session state machines — handshake orchestration, session/path management, `PATH_HELLO`/`PATH_ACK`, PING/PONG feedback, scheduler/reorder integration, reconnect, limits/rate-limiting, redundant same-seq copies — plus nonblocking `std::net::UdpSocket` wrappers tested over real loopback UDP). `multilink-discovery`, `multilink-client`, `multilink-server` (Linux TUN/NAT), `multilinkd`, the desktop app, Wintun integration and interface-bound/platform socket code remain planned (M3+/M4); see [PROJECT_STATE.md](PROJECT_STATE.md), [TECH_STACK.md](TECH_STACK.md) and ADR-0041/0042.
 
@@ -315,7 +314,7 @@ Duplicate private subnets (for example, two Android phones both using `192.168.4
 ### 7.4 DNS
 
 v1 policy options:
-- `tunnel`: set the Wintun adapter's DNS servers to the server's DNS proxy (`10.77.0.1`) and prefer the Wintun interface. The server resolves queries through its configured upstream.
+- `tunnel`: set the Wintun adapter's DNS server to the one in the client configuration and prefer the Wintun interface. It is reached through the tunnel, and there is no fallback to another one (ADR-0052).
 - `system`: leave DNS unchanged; document that queries may use physical interfaces and leak.
 
 For strict leak prevention, a later hardening step adds a WFP filter or NRPT rule that forces DNS to the tunnel and blocks port 53 on physical interfaces. This requires administrator approval and is tested for rollback.
@@ -347,7 +346,7 @@ If IPv6 is not carried:
 - Scheduler per session.
 - TUN device `multilink0` with `10.77.0.1/24`, MTU 1400.
 - NAT/forwarding via nftables (configured by a setup script, not silently by the daemon).
-- DNS proxy (M4+) on `10.77.0.1:53`.
+- No DNS proxy. The client configuration names the DNS server (ADR-0052).
 - Metrics on `127.0.0.1:9100` (Prometheus) and a JSON status socket/file.
 - Structured logs with secret redaction.
 

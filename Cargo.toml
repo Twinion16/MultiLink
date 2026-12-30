@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/multilink-core",
   "crates/multilink-cli",
+  "crates/multilink-client",
   "crates/multilink-engine",
   "crates/multilink-proto",
   "crates/multilink-server",
