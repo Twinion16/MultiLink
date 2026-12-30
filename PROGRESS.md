@@ -28,13 +28,17 @@ A copied HELLO can still block a new path. G4 remains closed.
 
 ## M5 Part A — failover pause sweep (draft PR #32)
 
-When a link is cut, the server marks its path Suspect only 2-3 s later. Packets sent on that path until then are lost, and TCP waits longer before each retry. A 100-run offset sweep in the Linux network namespaces (20 cut offsets from 0 to 950 ms, 5 runs each; GitHub run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865) on `e9937d8`, all 20 matrix jobs passed) measured the application pause on one emulated machine (**local**, not field):
+When a link is cut, the server marks its path Suspect only 2-3 s later. Packets sent on that path until then are lost, and TCP waits longer before each retry. Two 100-run offset sweeps in the Linux network namespaces (20 cut offsets from 0 to 950 ms, 5 runs each) measured the application pause on one emulated machine (**local**, not field):
 
-- pause: min 0.29 s, median 1.11 s, p90 1.93 s, max 3.92 s.
-- One older CI run reached 6.53 s; it was never reproduced, so its cause (likely runner scheduling or the packet captures) is probable, not proven.
+- First sweep, GitHub run [52757754943](https://github.com/Twinion16/MultiLink/actions/runs/52757754943) on `57dd9df`: pause min 0.293 s, median 1.108 s, p90 1.926 s, max 3.916 s.
+- Re-run after merging `main`, GitHub run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865) on `e9937d8` (all 20 jobs passed): pause min 0.264 s, median 0.961 s, p90 1.890 s, max 6.848 s (p95 2.434 s, mean 1.124 s). Cut-to-Suspect was min 2.000 s, median 2.451 s, p90 2.851 s, max 2.951 s; cut-to-Dead median 3.451 s. Two long pauses (6.85 s at offset 400 run 4; 4.97 s at offset 200 run 1) show the long tail did recur in this run; the cause remains probable runner/tcpdump scheduling contention, not proven. The earlier 6.53 s CI outlier came from an older run.
 - Resending the same ciphertext on the other path does not help: the receiver drops it as late.
 
-Before review, PR #32 removes the temporary sweep workflow, the `failover_offset_sweep` test, its capture/timestamp helpers and its `SWEEP_*` diagnostic output. The netns test files are byte-identical to `origin/main`; the original 4 s pause test is unchanged. Quick-probe experiments stay on the temporary `exp/m5-fast-probes` branch and are not part of PR #32.
+Before review, PR #32 removes the temporary sweep workflow, the `failover_offset_sweep` test, its capture/timestamp helpers and its `SWEEP_*` diagnostic output. The netns test files are byte-identical to `origin/main`; the original 4 s pause test is unchanged.
+
+A quick-probe experiment stays on the temporary `exp/m5-fast-probes` branch (head `ee91ebd`, based on `e9937d8`): after the first unanswered heartbeat on a usable path it sends two extra probes about 100 ms apart, marks the path Suspect about 100 ms after the last one unless a valid PONG cancels the sequence, and grows that wait with measured RTT and jitter; Dead timing is deliberately unchanged. It is not part of PR #32, has no PR and is not merged. Virtual-clock tests (**simulated**) cover probe spacing, PONG cancellation, timer registration, adaptive waiting and unchanged Dead time. The matching 100-run sweep, GitHub run [52838756937](https://github.com/Twinion16/MultiLink/actions/runs/52838756937) on `ee91ebd` (all 20 jobs passed), measured pause min 0.270 s, median 0.867 s, p90 1.262 s, max 1.798 s (mean 0.845 s); cut-to-Suspect min 1.300 s, median 1.751 s, p90 2.201 s, max 2.260 s, a near-constant 0.70 s earlier than the `e9937d8` baseline (one heartbeat interval minus the ~0.3 s quick decision); cut-to-Dead median 3.489 s, unchanged within run-to-run noise.
+
+A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG streams are not paired) measured false Suspect transitions per minute. At 20% loss, client/server went from 5.40/3.60 to 1.00/0.60 (Dead transitions over 10 minutes: 26/19 to 4/2); at 5% loss the client went 0.90 to 0 and the server 0.50 to 0.10; at 1% loss and on a 300 ms-RTT link with jitter both versions stayed at zero.
 
 ## Milestones
 
@@ -160,7 +164,8 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2026-12-31
 
-- M5 Part A: recorded the 100-run failover pause sweep (min 0.29, median 1.11, p90 1.93, max 3.92 s; run 52818275865 on `e9937d8`). PR #32 is cleaned for review: the sweep workflow, test, helpers and `SWEEP_*` output are removed, the netns test files match `main`, and the original 4 s test is unchanged. Any quick-probe engine experiment stays on `exp/m5-fast-probes`, never in PR #32.
+- M5 Part A: corrected the sweep attribution. The quoted 0.29/1.11/1.93/3.92 s numbers are from run [52757754943](https://github.com/Twinion16/MultiLink/actions/runs/52757754943) on `57dd9df`; the `e9937d8` re-run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865) measured 0.264/0.961/1.890/6.848 s (min/median/p90/max) with cut-to-Suspect median 2.451 s, and the long tail (6.85 s, 4.97 s) did recur; runner/capture contention remains the probable but unproven cause. PR #32 is cleaned for review: the sweep workflow, test, helpers and `SWEEP_*` output are removed, the netns test files match `main`, and the original 4 s test is unchanged.
+- M5 Part A experiment: `exp/m5-fast-probes` (`ee91ebd`, no PR, not merged) adds two RTT/jitter-adaptive quick probes after the first missed heartbeat. Its sweep run [52838756937](https://github.com/Twinion16/MultiLink/actions/runs/52838756937) gave pause 0.270/0.867/1.262/1.798 s and cut-to-Suspect median 1.751 s (0.70 s earlier), with Dead timing unchanged; in the simulated 10-minute loss study, false Suspects at 20% loss fell from 5.40/3.60 to 1.00/0.60 per minute (client/server). Shipping the probes is a recommendation only; nothing was merged and PR #32 contains no engine change.
 
 ### 2026-12-30
 
