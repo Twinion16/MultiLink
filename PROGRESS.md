@@ -13,13 +13,12 @@ A copied HELLO can still block a new path. G4 remains closed.
 
 - **Local:** in-memory and loopback tests cover source, token and expiry checks,
   control ordering, loss and retries, and route ownership across login replacement.
-- **Simulated:** the scheduler waits for the validated ACK. SIM-005 and SIM-012
-  now start their traffic at 250 ms and inject 20 ms of extra packet delay.
-  This separates setup from the reorder tests and exercises packets arriving
-  after the gap timer. All previous pass criteria remain. Results from before
-  this setup change are not directly comparable.
-- **Local:** all 596 locked workspace tests passed on Windows. Formatting and
-  strict workspace Clippy passed. The proof round-trip benchmark ran in test mode.
+- **Simulated:** SIM-005 and SIM-012 start traffic at 250 ms, after the
+  scheduler can validate the path. Both use the original 8 ms reorder delay.
+  All 19 simulator tests passed with the existing checks.
+- **Local:** the pre-review workspace run passed 596 tests. After review,
+  all 101 engine tests passed on Windows. Workspace formatting and Clippy
+  with warnings denied passed. The full workspace rerun is left to CI.
 - **Local review follow-up:** losing the last registered path now gives the
   client three heartbeat intervals to register another. Repeated moves or
   refusals cannot extend the window. Closing or moving the last registered
