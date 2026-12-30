@@ -195,6 +195,9 @@ impl PathRuntime {
     fn reset(&mut self) {
         *self = Self {
             last_control_seq: self.last_control_seq,
+            // The peer keeps its sequence across socket moves and reopens.
+            tx_path_seq: self.tx_path_seq,
+            rx_datagrams: self.rx_datagrams,
             ..Self::default()
         };
     }
@@ -242,17 +245,31 @@ struct InflightEntry {
     release_at_us: u64,
 }
 
+/// One address may be under validation alongside the working address.
+/// Keep setup bytes and timers out of the active path's measurements.
+struct Candidate {
+    source: SocketAddr,
+    challenge: multilink_proto::PathChallenge,
+    mtu: u16,
+    seq: u64,
+    expires_us: u64,
+    last_sent_us: Option<u64>,
+    received: usize,
+    sent: usize,
+}
+
 /// Established session data plane and control state.
 pub(crate) struct SessionCore {
     transport: TransportSession,
     scheduler: PathScheduler,
     reorder: ReorderBuffer,
     paths: BTreeMap<u8, PathRuntime>,
+    pending: BTreeMap<u8, Candidate>,
     settings: SessionSettings,
     next_ping_id: u64,
     next_heartbeat_at_us: u64,
     /// By when at least one path must have been registered.
-    setup_deadline_us: u64,
+    setup_deadline_us: Option<u64>,
     inflight: VecDeque<InflightEntry>,
     /// When to try again to send packets that wait for link capacity.
     queue_retry_at_us: Option<u64>,
@@ -279,10 +296,11 @@ impl SessionCore {
             scheduler,
             reorder,
             paths: BTreeMap::new(),
+            pending: BTreeMap::new(),
             settings,
             next_ping_id: 1,
             next_heartbeat_at_us: now_us,
-            setup_deadline_us: now_us.saturating_add(setup_time),
+            setup_deadline_us: Some(now_us.saturating_add(setup_time)),
             inflight: VecDeque::new(),
             queue_retry_at_us: None,
             reported_mtu,
@@ -479,11 +497,17 @@ impl SessionCore {
         now_us: u64,
         destination_override: Option<SocketAddr>,
     ) -> Result<CoreOutbound, EngineError> {
+        // Setup may be retried from another address, or refused statelessly.
+        // Count only probes and data in path_seq on both ends.
+        let measured = matches!(body, Body::Ping(_) | Body::Pong(_));
         let packet = InnerPacket::new(path_id, now_us, body);
         let datagram = self.transport.send(&packet)?;
-        let runtime = self.paths.entry(path_id).or_default();
-        runtime.tx_path_seq = runtime.tx_path_seq.saturating_add(1);
-        let destination = destination_override.or(runtime.endpoint);
+        if measured {
+            let runtime = self.paths.entry(path_id).or_default();
+            runtime.tx_path_seq = runtime.tx_path_seq.saturating_add(1);
+        }
+        let destination = destination_override
+            .or_else(|| self.paths.get(&path_id).and_then(|path| path.endpoint));
         Ok(CoreOutbound {
             path_id,
             destination,
@@ -558,6 +582,7 @@ impl SessionCore {
                 .with_backup(path.backup);
             if !runtime.registered {
                 self.add_path(config, now_us)?;
+                self.setup_deadline_us = None;
                 self.send_ping(path_id, now_us, output)?;
             }
         } else if runtime.registered {
@@ -606,6 +631,7 @@ impl SessionCore {
         }
         let mut output = CoreOutput::default();
         self.release_due_inflight(now_us)?;
+        self.pending.retain(|_, p| now_us < p.expires_us);
         self.release_closed_paths(now_us);
         self.scheduler.tick(now_us);
         let steps = self.reorder.poll(now_us);
@@ -678,19 +704,28 @@ impl SessionCore {
             Err(_) => return Ok(output),
         };
         let path_id = opened.packet.path_id;
-        self.paths.entry(path_id).or_default();
-
         let body = opened.packet.body;
         let seq = opened.seq;
         let role = self.settings.role;
 
-        // Traffic other than PATH_HELLO must come from an address registered by
-        // an authenticated PATH_HELLO in this session. DATA may arrive on any
-        // registered path, because redundant copies share one ciphertext;
-        // path control messages must arrive on the path they describe.
+        // Only HELLO and a matching proof may establish a new address.
+        // DATA copies may arrive on any validated path.
         let arrival_path = self.arrival_path(arrival, Some(path_id));
         let accepted = match body {
-            Body::PathHello(_) => role == SessionRole::Server,
+            Body::PathHello(_) | Body::PathResponse(_) => role == SessionRole::Server,
+            Body::PathChallenge(_) => {
+                role == SessionRole::Client
+                    && arrival_path == Some(path_id)
+                    && self
+                        .paths
+                        .get(&path_id)
+                        .is_some_and(|path| path.setup.is_some())
+            }
+            Body::PathClose if role == SessionRole::Server => {
+                arrival_path == Some(path_id)
+                    || matches!(arrival, Arrival::Address(src) if self.pending.get(&path_id)
+                        .is_some_and(|c| c.source == src && now_us < c.expires_us))
+            }
             Body::Data(_) | Body::SessionClose(_) | Body::Error(_) => arrival_path.is_some(),
             _ => arrival_path == Some(path_id),
         };
@@ -701,9 +736,12 @@ impl SessionCore {
         if !accepted {
             return Ok(output);
         }
-        output.peer_active = true;
+        output.peer_active = !matches!(
+            body,
+            Body::PathHello(_) | Body::PathResponse(_) | Body::PathClose
+        ) || arrival_path == Some(path_id) && matches!(body, Body::PathClose);
         let arrival_path = arrival_path.unwrap_or(path_id);
-        if !matches!(body, Body::Data(_) | Body::PathHello(_)) {
+        if matches!(body, Body::Ping(_) | Body::Pong(_)) {
             self.paths.entry(arrival_path).or_default().rx_datagrams += 1;
         }
 
@@ -717,7 +755,24 @@ impl SessionCore {
             }
             Body::PathHello(hello) => {
                 if let Arrival::Address(source) = arrival {
-                    self.handle_path_hello(path_id, hello, seq, source, now_us, &mut output)?;
+                    self.handle_path_hello(
+                        path_id,
+                        hello,
+                        seq,
+                        (source, datagram.len()),
+                        now_us,
+                        &mut output,
+                    )?;
+                }
+            }
+            Body::PathResponse(response) => {
+                if let Arrival::Address(source) = arrival
+                    && let Some(proof) = self.pending.get(&path_id)
+                    && source == proof.source
+                    && now_us < proof.expires_us
+                    && response.token == proof.challenge.token
+                {
+                    self.activate(path_id, source, proof.mtu, proof.seq, now_us, &mut output)?;
                 }
             }
             Body::PathChallenge(challenge) if role == SessionRole::Client => {
@@ -728,7 +783,7 @@ impl SessionCore {
                     .outbound
                     .push(self.send_control_to(path_id, answer, now_us, None)?);
             }
-            Body::PathChallenge(_) | Body::PathResponse(_) => {}
+            Body::PathChallenge(_) => {}
             Body::PathAck(ack) => {
                 if role == SessionRole::Client {
                     let runtime = self.paths.entry(path_id).or_default();
@@ -806,6 +861,16 @@ impl SessionCore {
             Body::PathClose => {
                 let runtime = self.paths.entry(path_id).or_default();
                 if role == SessionRole::Server && runtime.accept_control(seq) {
+                    if self
+                        .pending
+                        .get(&path_id)
+                        .is_some_and(|proof| seq > proof.seq)
+                    {
+                        self.pending.remove(&path_id);
+                    }
+                    if !output.peer_active {
+                        return Ok(output);
+                    }
                     let grace = self.settings.heartbeat_interval_us.saturating_mul(3);
                     runtime.closing_until_us = Some(now_us.saturating_add(grace));
                     self.unregister_path(path_id);
@@ -835,7 +900,100 @@ impl SessionCore {
         path_id: u8,
         hello: PathHello,
         seq: u64,
+        incoming: (SocketAddr, usize),
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
+        let (source, bytes) = incoming;
+        self.pending.retain(|_, proof| now_us < proof.expires_us);
+        let active = self.paths.get(&path_id);
+        if active
+            .and_then(|p| p.last_control_seq)
+            .is_some_and(|last| seq <= last)
+        {
+            return Ok(());
+        }
+        let registered = active.is_some_and(|path| path.registered);
+        let reserved = self.paths.values().filter(|p| p.registered).count()
+            + self
+                .pending
+                .keys()
+                .filter(|id| !self.paths.get(id).is_some_and(|p| p.registered))
+                .count();
+        let status = if !registered
+            && !self.pending.contains_key(&path_id)
+            && reserved >= self.settings.max_paths
+        {
+            PathAckStatus::PathLimit
+        } else if hello.mtu > self.settings.accepted_mtu {
+            PathAckStatus::Mtu
+        } else {
+            PathAckStatus::Accepted
+        };
+        if status != PathAckStatus::Accepted {
+            return self.acknowledge(path_id, status, source, now_us, output);
+        }
+        if registered && active.and_then(|path| path.endpoint) == Some(source) {
+            return self.activate(path_id, source, hello.mtu, seq, now_us, output);
+        }
+
+        let proof = match self.pending.entry(path_id) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let token = multilink_proto::random_bytes::<8>()
+                    .map_err(|err| EngineError::Random(err.to_string()))?;
+                slot.insert(Candidate {
+                    source,
+                    challenge: multilink_proto::PathChallenge { token },
+                    mtu: hello.mtu,
+                    seq,
+                    expires_us: now_us.saturating_add(5_000_000),
+                    last_sent_us: None,
+                    received: 0,
+                    sent: 0,
+                })
+            }
+            std::collections::btree_map::Entry::Occupied(slot) => {
+                let proof = slot.into_mut();
+                if proof.source != source || seq <= proof.seq {
+                    return Ok(());
+                }
+                proof.seq = seq;
+                proof.mtu = hello.mtu;
+                proof
+            }
+        };
+        proof.received = proof.received.saturating_add(bytes);
+        if proof
+            .last_sent_us
+            .is_some_and(|last| now_us.saturating_sub(last) < HELLO_RETRY_INITIAL_US)
+        {
+            return Ok(());
+        }
+        // The setup messages have fixed wire lengths. Check credit before
+        // consuming a transport sequence number, including on retries.
+        let cost = multilink_proto::PREFIX_LEN
+            + multilink_proto::CLEAR_HEADER_LEN
+            + multilink_proto::INNER_HEADER_LEN
+            + multilink_proto::AEAD_TAG_LEN
+            + proof.challenge.token.len();
+        if proof.sent.saturating_add(cost) > proof.received.saturating_mul(3) {
+            return Ok(());
+        }
+        proof.last_sent_us = Some(now_us);
+        proof.sent += cost;
+        let challenge = Body::PathChallenge(proof.challenge);
+        output
+            .outbound
+            .push(self.send_control_to(path_id, challenge, now_us, Some(source))?);
+        Ok(())
+    }
+
+    fn activate(
+        &mut self,
+        path_id: u8,
         source: SocketAddr,
+        mtu: u16,
+        seq: u64,
         now_us: u64,
         output: &mut CoreOutput,
     ) -> Result<(), EngineError> {
@@ -843,32 +1001,37 @@ impl SessionCore {
         if !runtime.accept_control(seq) {
             return Ok(());
         }
-        let is_new = !runtime.registered;
-        let registered = self.paths.values().filter(|path| path.registered).count();
-        let status = if is_new && registered >= self.settings.max_paths {
-            PathAckStatus::PathLimit
-        } else if hello.mtu > self.settings.accepted_mtu {
-            PathAckStatus::Mtu
-        } else {
-            PathAckStatus::Accepted
-        };
-
-        if status == PathAckStatus::Accepted {
-            if is_new {
-                self.paths.entry(path_id).or_default().reset();
-                self.register_hello_path(path_id, now_us)?;
-            }
-            let runtime = self.paths.entry(path_id).or_default();
-            runtime.rx_datagrams = runtime.rx_datagrams.saturating_add(1);
-            runtime.endpoint = Some(source);
-            runtime.mtu = Some(hello.mtu);
-            runtime.last_ack_status = None;
-            output.events.push(CoreEvent::PathRegistered {
-                path_id,
-                mtu: hello.mtu,
-            });
+        if self
+            .pending
+            .get(&path_id)
+            .is_some_and(|candidate| candidate.source == source)
+        {
+            self.pending.remove(&path_id);
         }
+        if !runtime.registered || runtime.endpoint != Some(source) {
+            self.unregister_path(path_id);
+            self.paths.entry(path_id).or_default().reset();
+            self.register_hello_path(path_id, now_us)?;
+        }
+        let runtime = self.paths.entry(path_id).or_default();
+        runtime.endpoint = Some(source);
+        runtime.mtu = Some(mtu);
+        runtime.last_ack_status = None;
+        output.peer_active = true;
+        output
+            .events
+            .push(CoreEvent::PathRegistered { path_id, mtu });
+        self.acknowledge(path_id, PathAckStatus::Accepted, source, now_us, output)
+    }
 
+    fn acknowledge(
+        &mut self,
+        path_id: u8,
+        status: PathAckStatus,
+        source: SocketAddr,
+        now_us: u64,
+        output: &mut CoreOutput,
+    ) -> Result<(), EngineError> {
         let ack = PathAck {
             path_id,
             status,
@@ -914,6 +1077,9 @@ impl SessionCore {
                 false
             };
             if health != HealthState::Suspect && health_after == HealthState::Suspect {
+                // Start address validation before the delayed probe. Otherwise
+                // a rebound path's first probe beats its proof to the server.
+                self.send_path_hello(path_id, now_us, output)?;
                 // Data stops on this path now. An immediate ping would join
                 // the queue that lost the previous ones, so let it drain.
                 let delay = self.settings.heartbeat_interval_us / 4;
@@ -1199,6 +1365,11 @@ impl SessionCore {
             .min()
     }
 
+    pub(crate) fn setup_expired(&self, now_us: u64) -> bool {
+        self.setup_deadline_us
+            .is_some_and(|deadline| now_us >= deadline)
+    }
+
     /// Whether every registered path is dead, or none was registered in time.
     pub(crate) fn has_no_usable_path(&self, now_us: u64) -> bool {
         let mut any = false;
@@ -1211,7 +1382,7 @@ impl SessionCore {
                 return false;
             }
         }
-        any || now_us >= self.setup_deadline_us
+        any || self.setup_expired(now_us)
     }
 
     pub(crate) fn snapshots(&mut self, now_us: u64) -> Vec<PathSnapshot> {

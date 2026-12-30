@@ -293,6 +293,10 @@ impl ClientEngine {
                 self.handle_login_reply(login, datagram, now_us, &mut output);
             }
             ClientState::Connected(mut core) => {
+                if core.setup_expired(now_us) {
+                    self.on_session_lost(now_us, &mut output);
+                    return Ok(output);
+                }
                 let result = core.handle_datagram(Arrival::Path(ingress_path), datagram, now_us);
                 let core_output = match result {
                     Ok(core_output) => core_output,
@@ -445,6 +449,10 @@ impl ClientEngine {
                 }
             }
             ClientState::Connected(mut core) => {
+                if core.setup_expired(now_us) {
+                    self.on_session_lost(now_us, &mut output);
+                    return Ok(output);
+                }
                 let core_output = match core.tick(now_us) {
                     Ok(core_output) => core_output,
                     Err(error) => {

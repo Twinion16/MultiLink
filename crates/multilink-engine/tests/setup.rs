@@ -13,6 +13,42 @@ fn sessions_established(net: &Net) -> usize {
         .count()
 }
 
+fn assert_no_loss(net: &mut Net) {
+    let up = net.client.metrics(net.now).paths[0].loss_ppm;
+    let down = net.server.metrics(net.now).sessions[0].paths[0].loss_ppm;
+    assert_eq!((up, down), (0, 0));
+}
+
+#[test]
+fn path_setup_is_outside_measurement_but_lost_data_is_counted_both_ways() {
+    let (client, server) = configs(vec![path(0, 10, 20)]);
+    let mut net = Net::new(client, server, vec![Link::new(10, 10)]);
+    net.connect();
+    net.upload(3 * SECOND, 1000, 1000);
+    net.download(3 * SECOND, 1000, 1000);
+    assert_no_loss(&mut net);
+    let now = net.now;
+    net.client.move_path(0, 1, [0; 16], 1400, now).unwrap();
+    net.links[0].port = 50000;
+    net.run(4 * SECOND);
+    assert_no_loss(&mut net);
+    net.links[0].loss_ppm = 50_000;
+    net.upload(4 * SECOND, 1000, 1000);
+    assert!(net.client.metrics(net.now).paths[0].loss_ppm > 0);
+    net.download(4 * SECOND, 1000, 1000);
+    assert!(net.server.metrics(net.now).sessions[0].paths[0].loss_ppm > 0);
+}
+
+#[test]
+fn a_fifth_of_packets_lost_still_allows_validation() {
+    let (client, server) = configs(vec![path(0, 10, 20)]);
+    let mut net = Net::new(client, server, vec![Link::new(0, 10).loss_ppm(200_000)]);
+    net.connect();
+    net.run(6 * SECOND);
+    assert_eq!(net.client.metrics(net.now).paths.len(), 1);
+    assert_eq!(net.server.metrics(net.now).sessions[0].paths.len(), 1);
+}
+
 #[test]
 fn refused_path_carries_no_data() {
     let (client, mut server) = configs(vec![path(0, 10, 20), path(1, 10, 20)]);

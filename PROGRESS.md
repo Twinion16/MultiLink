@@ -6,8 +6,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 
 ## M5 Part B — ADR-0045 (in progress)
 
-The codec has two 58-byte encrypted validation messages. Both engines require
-PATH_VALIDATION. Address validation and login confirmation are pending. G4 remains closed.
+The engine now requires a challenge and response before first registration or
+a change of address. Only a validated path confirms a login. Local engine tests
+cover loss, expiry, replay and retries. Simulator and final checks pending. G4 remains closed.
 
 ## Milestones
 

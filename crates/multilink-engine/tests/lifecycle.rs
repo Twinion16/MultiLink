@@ -37,13 +37,15 @@ fn exchange(
     sent: &ClientOutbound,
     port: u16,
 ) {
-    let output = server
-        .handle_datagram(addr(port), &sent.datagram, T0)
-        .unwrap();
-    for reply in output.outbound {
-        client
-            .handle_datagram(sent.path_id, &reply.datagram, T0)
-            .unwrap();
+    let mut queue = vec![sent.datagram.clone()];
+    while let Some(packet) = queue.pop() {
+        let output = server.handle_datagram(addr(port), &packet, T0).unwrap();
+        for reply in output.outbound {
+            let client_output = client
+                .handle_datagram(sent.path_id, &reply.datagram, T0)
+                .unwrap();
+            queue.extend(client_output.outbound.into_iter().map(|d| d.datagram));
+        }
     }
 }
 
@@ -58,6 +60,12 @@ fn late_hello_does_not_move_a_path_back() {
         .handle_datagram(addr(45_000), &new[0].datagram, T0)
         .unwrap();
     assert_eq!(ack.outbound.len(), 1);
+    let proof = client
+        .handle_datagram(0, &ack.outbound[0].datagram, T0)
+        .unwrap()
+        .outbound
+        .remove(0);
+    exchange(&mut client, &mut server, &proof, 45_000);
     let ignored = server
         .handle_datagram(addr(40_000), &old[0].datagram, T0)
         .unwrap();

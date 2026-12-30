@@ -265,6 +265,13 @@ impl ServerEngine {
                         .push(ServerEvent::UnknownSession { session_id });
                     return Ok(output);
                 };
+                // A reply at the deadline cannot beat the expiry timer.
+                if !session.confirmed
+                    && now_us.saturating_sub(session.last_activity_us)
+                        >= session_timeout_us(&self.config, false)
+                {
+                    return Ok(output);
+                }
                 let result =
                     session
                         .core
@@ -706,9 +713,22 @@ mod tests {
                 .unwrap()
                 .outbound
                 .remove(0);
-            server
+            let challenge = server
                 .handle_datagram(source, &hello.datagram, now)
-                .unwrap();
+                .unwrap()
+                .outbound
+                .remove(0);
+            let proof = client
+                .handle_datagram(0, &challenge.datagram, now)
+                .unwrap()
+                .outbound
+                .remove(0);
+            let ack = server
+                .handle_datagram(source, &proof.datagram, now)
+                .unwrap()
+                .outbound
+                .remove(0);
+            client.handle_datagram(0, &ack.datagram, now).unwrap();
         }
         let failing = server.session_ids()[0];
         server.sessions.get_mut(&failing).unwrap().core.fail_tick = true;
