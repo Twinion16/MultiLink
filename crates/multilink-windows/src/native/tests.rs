@@ -99,6 +99,8 @@ fn single_values_match_the_snapshot() {
         ),
         Key::Address(interface, [203, 0, 113, 77].into()),
         Key::Mtu(u64::MAX),
+        Key::Dns(u64::MAX),
+        Key::Dns(53 << 48 | 0xFFFFF0 << 24),
         Key::BlockIpv6(interface),
     ] {
         assert_eq!(system.read(absent).unwrap(), None);
@@ -197,6 +199,51 @@ fn a_restart_keeps_what_it_cannot_undo_or_decide() {
         Some(Failure::RecoveryRequired)
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// Windows removes our adapter when our process dies, and its settings go too.
+#[test]
+fn a_restart_forgets_the_settings_of_an_adapter_that_is_gone() {
+    let gone = 53 << 48 | 0xFFFFF0 << 24;
+    let dir = Temp::new();
+    let journal = Journal::empty(&dir.0).unwrap();
+    for (owner, key, value) in [
+        (
+            1,
+            Key::Address(gone, [192, 0, 2, 13].into()),
+            Value::Prefix(24),
+        ),
+        (2, Key::Mtu(gone), Value::Mtu(1400)),
+        (3, Key::BlockIpv6(gone), Value::BlockOutboundIpv6),
+        (
+            4,
+            Key::Dns(gone),
+            Value::Servers(vec![[192, 0, 2, 1].into()]),
+        ),
+        (
+            5,
+            Key::Route(gone, [0, 0, 0, 0].into(), 1, [0, 0, 0, 0].into()),
+            Value::Metric(1),
+        ),
+    ] {
+        let entry = Entry {
+            change: Change {
+                key,
+                before: None,
+                after: Some(value),
+            },
+            prior_owner: None,
+            owner,
+            origin: Origin {
+                interface: ADAPTER,
+                boot: Some(1),
+                uptime: 1,
+            },
+        };
+        journal.save(&entry).unwrap();
+    }
+    let session = Session::open(system(), &dir.0).unwrap();
+    assert_eq!(session.pending(), 0);
 }
 
 #[test]

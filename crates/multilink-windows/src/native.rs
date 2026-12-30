@@ -267,12 +267,17 @@ fn routes() -> io::Result<Vec<(Key, Found)>> {
 
 /// `None` if the interface has no DNS settings.
 fn dns(interface: Interface) -> io::Result<Option<Value>> {
+    let guid = match guid(interface) {
+        // The interface is gone, and its settings with it.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
     let mut settings = DNS_INTERFACE_SETTINGS {
         Version: DNS_INTERFACE_SETTINGS_VERSION1,
         ..Default::default()
     };
     // SAFETY: a GUID by value and writable settings with their version.
-    match unsafe { GetInterfaceDnsSettings(guid(interface)?, &mut settings) } {
+    match unsafe { GetInterfaceDnsSettings(guid, &mut settings) } {
         ERROR_FILE_NOT_FOUND | ERROR_NOT_FOUND => return Ok(None),
         code => status(code)?,
     }
