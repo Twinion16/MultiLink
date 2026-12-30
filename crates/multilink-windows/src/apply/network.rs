@@ -164,6 +164,14 @@ impl<O: Os> System for Network<O> {
         };
         let action = Action::new(change, at.interface == self.adapter)?;
         let done = self.os.act(&action);
+        // A duplicate is definitive even if the other writer chose our metric.
+        if matches!(action, Action::AddRoute(..))
+            && done
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists)
+        {
+            return done;
+        }
         // Even a failed call can have had its effect.
         if done.is_err() && self.read(change.key)? != change.after {
             return done;
@@ -202,6 +210,10 @@ impl<O: Os> System for Network<O> {
     }
 
     fn owner(&self, key: Key, entries: &[Entry]) -> Result<Option<u64>, Failure> {
+        let newest = entries.iter().rfind(|entry| entry.change.key == key);
+        if newest.is_some_and(|entry| entry.foreign) {
+            return Ok(None);
+        }
         let unknown = |_| Failure::RecoveryRequired;
         let written = self
             .written
@@ -215,8 +227,7 @@ impl<O: Os> System for Network<O> {
         if let (Some(written), Some(_)) = (written, self.own_filters(key)) {
             return Ok(Some(written.owner));
         }
-        let newest = || entries.iter().rfind(|entry| entry.change.key == key);
-        let (owner, made) = match (written, newest()) {
+        let (owner, made) = match (written, newest) {
             (Some(written), _) if written.present => (written.owner, written.at),
             (None, Some(entry)) => (entry.owner, entry.origin),
             _ => return Ok(None),

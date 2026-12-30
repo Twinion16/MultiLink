@@ -16,7 +16,7 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::HANDLE,
+    Foundation::{ERROR_OBJECT_ALREADY_EXISTS, HANDLE},
     NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH, WindowsFilteringPlatform::*},
     Networking::WinSock::AF_INET,
     System::Rpc::RPC_C_AUTHN_DEFAULT,
@@ -85,7 +85,10 @@ impl Os for Writer {
             // Routes made this way are gone after a restart.
             Action::AddRoute(route, metric) => {
                 // SAFETY: a completely filled row.
-                status(unsafe { CreateIpForwardEntry2(&rows::route_row(*route, *metric)) })
+                match unsafe { CreateIpForwardEntry2(&rows::route_row(*route, *metric)) } {
+                    ERROR_OBJECT_ALREADY_EXISTS => Err(io::ErrorKind::AlreadyExists.into()),
+                    code => status(code),
+                }
             }
             Action::RemoveRoute(route) => {
                 // SAFETY: a row with the interface, destination and gateway.

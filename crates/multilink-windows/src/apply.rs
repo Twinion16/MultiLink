@@ -85,6 +85,10 @@ pub trait System: Send {
 /// The intent for one change, as the journal stores it.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
+    /// Windows rejected this create. Retain capture dependencies without
+    /// treating the other program's route as a candidate for undo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) foreign: bool,
     pub(crate) change: Change,
     pub(crate) prior_owner: Option<u64>,
     pub(crate) owner: u64,
@@ -147,7 +151,21 @@ impl<S: System> Session<S> {
 
     fn apply_step(&mut self, i: usize, step: &Change) -> Result<(), Failure> {
         let intent = self.prepare(i, step)?;
-        if self.system.write(step, Some(intent.owner)).is_err()
+        let result = self.system.write(step, Some(intent.owner));
+        if matches!(step.key, Key::Route(..))
+            && step.before.is_none()
+            && result
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists)
+        {
+            let rejected = self.entries.last_mut().expect("just prepared");
+            rejected.foreign = true;
+            if let Some(journal) = &self.journal {
+                journal.reject(rejected)?;
+            }
+            return Err(Failure::Apply(i));
+        }
+        if result.is_err()
             || self.system.fails(Fault::After(i))
             || !self.reads(step.key, &step.after)
         {
@@ -169,6 +187,7 @@ impl<S: System> Session<S> {
             return Err(Failure::Apply(i));
         }
         let entry = Entry {
+            foreign: false,
             change: step.clone(),
             prior_owner,
             origin: self
@@ -238,7 +257,8 @@ impl<S: System> Session<S> {
     fn undo(&mut self, i: usize, entry: &Entry) -> Result<(), Failure> {
         let key = entry.change.key;
         let read = |system: &S| system.read(key).map_err(|_| Failure::Rollback);
-        if self.system.owner(key, &self.entries)? == Some(entry.owner)
+        if !entry.foreign
+            && self.system.owner(key, &self.entries)? == Some(entry.owner)
             && read(&self.system)? == entry.change.after
         {
             if self.system.fails(Fault::Undo(i)) {
