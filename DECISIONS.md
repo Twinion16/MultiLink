@@ -868,16 +868,19 @@ a valid Authenticode signature.
 
 ## ADR-0045 — Validate a new path address before using it
 
-**Status:** Accepted, not implemented (2026-12-30). Accepted by both owners. It must be implemented before any public server. Twinion16's side does this after the investigation of the 6.5 s failover pause.
-**Context:** The server sends a path's traffic to the source address of its newest `PATH_HELLO`. Someone on the network path can capture a fresh `PATH_HELLO` and deliver it first from their own address. They cannot read the traffic, but the path stops working for the client until it sends another `PATH_HELLO`. Comparing the source address with the address in the packet does not help, because NAT changes it.
+**Status:** Accepted by both owners. Implemented in M5 Part B. Public deployment still requires G4.
+**Context:** Previously the server sent a path's traffic to the source address of its newest `PATH_HELLO`. Someone on the network path can capture a fresh `PATH_HELLO` and deliver it first from their own address. They cannot read the traffic, but the path stops working for the client until it sends another `PATH_HELLO`. Comparing the source address with the address in the packet does not help, because NAT changes it.
 **Decision:**
-- Add two control messages, `PATH_CHALLENGE` and `PATH_RESPONSE`, each carrying 8 random bytes.
+- `PATH_CHALLENGE` carries an unpredictable 8-byte value. `PATH_RESPONSE` echoes those exact bytes on the challenged path, under the same authenticated session. Both endpoints require capability bit 4.
 - When a `PATH_HELLO` arrives from a new address, the server sends a challenge there and keeps using the old address until the response arrives from the new one.
 - Limit what is sent to an unvalidated address to three times what was received from it.
 **Consequences:**
 - Changing address takes one more round trip.
 - Someone who can relay in both directions can still place themselves on the path, as on any network. They can only drop or delay encrypted traffic.
-- This adds message types, so client and server must be updated together or negotiate a capability.
+- The first path also needs proof. Until then the previous login owns the route. Unconfirmed logins keep their original 10 s deadline. The client waits three heartbeat intervals for its first accepted path.
+- One live candidate per path reserves capacity. It expires after 5 s. Only a newer HELLO from the same source can prompt another challenge after 250 ms. Closing cancels it. See [the wire rules](docs/PROTOCOL.md#62-path_hello).
+- A copied HELLO delivered first can still block a new path by occupying the slot. It cannot independently move an active endpoint. A relay able to forward the entire exchange both ways remains possible.
+- Old peers cannot use this mode. Both ends must upgrade together. The server reports an unsupported client in its rejection events. A client rejects an authenticated server missing bit 4.
 **Alternatives:** Keep the current behaviour (acceptable only on trusted networks), reject address changes (rejected; breaks NAT rebinding).
 
 ---
