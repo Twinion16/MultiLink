@@ -13,7 +13,10 @@ mod client;
 mod device_rules;
 mod lab;
 
+use std::fs::{self, File};
 use std::io::ErrorKind;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
@@ -91,39 +94,10 @@ fn a_dead_link_interrupts_a_transfer_only_briefly() {
     let _server = lab.start_server();
     let client = Client::connect(&lab);
     let session = client.session();
-    println!("DIAG transfer_start unix_ms={}", lab::unix_ms());
-    let transfer = lab.start_transfer_down_traced(40 * MEGABYTE, Duration::from_secs(40));
+    let transfer = lab.start_transfer_down(40 * MEGABYTE, Duration::from_secs(40));
     std::thread::sleep(Duration::from_secs(2));
-    let cut_start_unix_ms = lab::unix_ms();
     lab.block_link(0, true);
-    let cut_end_unix_ms = lab::unix_ms();
-    println!(
-        "DIAG cut unix_ms={} start_unix_ms={cut_start_unix_ms} end_unix_ms={cut_end_unix_ms}",
-        lab::unix_ms()
-    );
     let result = transfer.join().unwrap();
-    println!(
-        "DIAG transfer_end unix_ms={} longest_pause_us={}",
-        lab::unix_ms(),
-        result.longest_pause.as_micros()
-    );
-    for line in lab.server_log().lines() {
-        if [
-            "session_opened",
-            "session_closed",
-            "session_expired",
-            "session_replaced",
-            "session_failed",
-            "path_registered",
-            "path_closed",
-            "path_health",
-        ]
-        .iter()
-        .any(|event| line.contains(event))
-        {
-            println!("DIAG server_log {line}");
-        }
-    }
     println!("local: longest pause {:?}", result.longest_pause);
     assert!(result.longest_pause < Duration::from_secs(4));
     assert_eq!(client.session(), session, "the session survives");
@@ -248,6 +222,136 @@ fn the_tunnel_device_follows_the_shared_rules() {
     })
     .join()
     .unwrap();
+}
+
+fn spawn_capture(lab: &Lab, interface: &str, filter: &str, path: &Path) -> Child {
+    let output = File::create(path).unwrap();
+    let child = Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            &lab.server_space(),
+            "tcpdump",
+            "-n",
+            "-tt",
+            "-S",
+            "-l",
+            "-q",
+            "-i",
+            interface,
+            filter,
+        ])
+        .stdout(Stdio::from(output))
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+}
+
+fn wait_for_session_opened(lab: &Lab) -> u128 {
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        for line in lab.server_log().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if value["event"] == "session_opened"
+                && let Some(opened) = value["unix_ms"].as_u64()
+            {
+                return u128::from(opened);
+            }
+        }
+        assert!(
+            Instant::now() < limit,
+            "no session_opened: {}",
+            lab.server_log()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "needs root"]
+fn failover_offset_sweep() {
+    let _turn = shared();
+    let offset_ms: u128 = std::env::var("SWEEP_OFFSET_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let run = std::env::var("SWEEP_RUN").unwrap_or_else(|_| "1".to_owned());
+    let capture_dir = std::env::var("SWEEP_CAPTURE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    fs::create_dir_all(&capture_dir).unwrap();
+    let lab = Lab::new(&format!("sweep-{offset_ms}-{run}"), fast());
+    let _server = lab.start_server();
+    let client = Client::connect(&lab);
+    let opened_ms = wait_for_session_opened(&lab);
+    let tag = format!("offset{offset_ms}-run{run}");
+    let captures = [
+        ("multilink0", "tcp and dst host 10.77.0.2", "tun"),
+        ("link0", "udp and dst net 10.10.1.0/24", "link0"),
+        ("link1", "udp and dst net 10.10.2.0/24", "link1"),
+    ];
+    let mut children: Vec<(String, Child)> = captures
+        .iter()
+        .map(|(interface, filter, name)| {
+            let path = capture_dir.join(format!("{tag}-{name}.txt"));
+            (
+                format!("{name}:{}", path.display()),
+                spawn_capture(&lab, interface, filter, &path),
+            )
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    for (name, child) in &mut children {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("capture {name} ended early: {status}");
+        }
+    }
+    let transfer = lab.start_transfer_down(40 * MEGABYTE, Duration::from_secs(40));
+    let target_ms = opened_ms + 2_000 + offset_ms;
+    let now_ms = lab::unix_ms();
+    if target_ms > now_ms {
+        std::thread::sleep(Duration::from_millis((target_ms - now_ms) as u64));
+    }
+    let cut_ms = lab::unix_ms();
+    lab.block_link(0, true);
+    let cut_done_ms = lab::unix_ms();
+    let result = transfer.join().unwrap();
+    let end_ms = lab::unix_ms();
+    std::thread::sleep(Duration::from_millis(100));
+    for (name, child) in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+        println!("SWEEP_CAPTURE {name}");
+    }
+    println!(
+        "SWEEP_RESULT offset_ms={offset_ms} run={run} opened_ms={opened_ms} cut_ms={cut_ms} cut_done_ms={cut_done_ms} end_ms={end_ms} longest_pause_us={} mbps={:.1}",
+        result.longest_pause.as_micros(),
+        result.mbps
+    );
+    for line in lab.server_log().lines() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if matches!(
+            value["event"].as_str(),
+            Some(
+                "session_opened"
+                    | "session_closed"
+                    | "session_expired"
+                    | "session_replaced"
+                    | "session_failed"
+                    | "path_registered"
+                    | "path_closed"
+                    | "path_health"
+            )
+        ) {
+            println!("SWEEP_SERVER {line}");
+        }
+    }
+    assert!(client.session().is_some(), "the client still has a session");
 }
 
 #[test]

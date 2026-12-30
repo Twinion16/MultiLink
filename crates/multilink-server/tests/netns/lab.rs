@@ -10,10 +10,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use multilink_proto::handshake::StaticKeypair;
 use multilink_proto::{Psk, generate_static_keypair};
@@ -173,6 +171,10 @@ impl Lab {
         format!("{}-{role}", self.prefix)
     }
 
+    pub fn server_space(&self) -> String {
+        self.space("server")
+    }
+
     /// Run code in a namespace, on a thread of its own.
     pub fn spawn_in<T: Send + 'static>(
         &self,
@@ -264,27 +266,21 @@ impl Lab {
     }
 
     /// Send bytes over one TCP connection and compare every byte.
-    fn transfer(
-        &self,
-        to_internet: bool,
-        len: usize,
-        limit: Duration,
-        trace: bool,
-    ) -> JoinHandle<Transfer> {
+    fn transfer(&self, to_internet: bool, len: usize, limit: Duration) -> JoinHandle<Transfer> {
         let (ready, address) = std::sync::mpsc::channel();
         let internet = self.spawn_in("internet", move || {
             let listener = TcpListener::bind((INTERNET, 0)).unwrap();
             ready.send(listener.local_addr().unwrap()).unwrap();
             let (stream, peer) = listener.accept().unwrap();
             stream.set_read_timeout(Some(limit)).unwrap();
-            let received = move_bytes_traced(stream, !to_internet, len, limit, trace);
+            let received = move_bytes(stream, !to_internet, len, limit);
             (received, peer)
         });
         let address: SocketAddr = address.recv().unwrap();
         let client = self.spawn_in("client", move || {
             let stream = TcpStream::connect_timeout(&address, Duration::from_secs(10)).unwrap();
             stream.set_read_timeout(Some(limit)).unwrap();
-            move_bytes_traced(stream, to_internet, len, limit, trace)
+            move_bytes(stream, to_internet, len, limit)
         });
         std::thread::spawn(move || {
             let sent_or_received = client.join().unwrap();
@@ -305,16 +301,16 @@ impl Lab {
         })
     }
 
-    pub fn start_transfer_down_traced(&self, len: usize, limit: Duration) -> JoinHandle<Transfer> {
-        self.transfer(false, len, limit, true)
+    pub fn start_transfer_down(&self, len: usize, limit: Duration) -> JoinHandle<Transfer> {
+        self.transfer(false, len, limit)
     }
 
     pub fn transfer_down(&self, len: usize, limit: Duration) -> Transfer {
-        self.transfer(false, len, limit, false).join().unwrap()
+        self.transfer(false, len, limit).join().unwrap()
     }
 
     pub fn transfer_up(&self, len: usize, limit: Duration) -> Transfer {
-        self.transfer(true, len, limit, false).join().unwrap()
+        self.transfer(true, len, limit).join().unwrap()
     }
 
     pub fn server_receive_buffer(&self) -> usize {
@@ -416,120 +412,25 @@ fn pattern(position: usize) -> u8 {
     (position.wrapping_mul(31) ^ (position >> 8)) as u8
 }
 
-pub fn unix_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis()
-}
-
-fn move_bytes_traced(
-    stream: TcpStream,
-    send: bool,
-    len: usize,
-    limit: Duration,
-    trace: bool,
-) -> (Duration, Duration) {
-    if !(trace && send) {
-        return move_bytes(stream, send, len, limit, trace);
-    }
-    let port = stream.local_addr().unwrap().port();
-    let stop = Arc::new(AtomicBool::new(false));
-    let monitor_stop = stop.clone();
-    let monitor = std::thread::spawn(move || monitor_tcp(port, monitor_stop));
-    let result = move_bytes(stream, send, len, limit, trace);
-    stop.store(true, Ordering::Relaxed);
-    let _ = monitor.join();
-    result
-}
-
-fn monitor_tcp(port: u16, stop: Arc<AtomicBool>) {
-    let mut last: Option<(u64, String, String)> = None;
-    let mut error_reported = false;
-    while !stop.load(Ordering::Relaxed) {
-        let output = Command::new("ss")
-            .args([
-                "-tinH",
-                "state",
-                "established",
-                "sport",
-                "=",
-                &format!(":{port}"),
-            ])
-            .output();
-        match output {
-            Ok(output) if output.status.success() => {
-                let text = String::from_utf8_lossy(&output.stdout);
-                let Some(info) = text.lines().find(|line| line.contains("retrans:")) else {
-                    std::thread::sleep(Duration::from_millis(50));
-                    continue;
-                };
-                let mut total = None;
-                let mut rto = String::from("?");
-                let mut unacked = String::from("?");
-                for token in info.split_whitespace() {
-                    if let Some(value) = token.strip_prefix("retrans:") {
-                        total = value
-                            .split_once('/')
-                            .and_then(|(_, total)| total.parse::<u64>().ok());
-                    } else if let Some(value) = token.strip_prefix("rto:") {
-                        rto = value.to_owned();
-                    } else if let Some(value) = token.strip_prefix("unacked:") {
-                        unacked = value.to_owned();
-                    }
-                }
-                if let Some(total) = total {
-                    let changed = last.as_ref().is_none_or(|(old_total, old_rto, _)| {
-                        *old_total != total || *old_rto != rto
-                    });
-                    if changed {
-                        println!(
-                            "DIAG tcp unix_ms={} port={port} total_retrans={total} rto={rto} unacked={unacked}",
-                            unix_ms()
-                        );
-                        last = Some((total, rto, unacked));
-                    }
-                }
-            }
-            Ok(_) | Err(_) if !error_reported => {
-                error_reported = true;
-                println!("DIAG tcp_monitor_failed unix_ms={}", unix_ms());
-            }
-            _ => {}
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// Returns the duration and the longest time without progress.
 fn move_bytes(
     mut stream: TcpStream,
     send: bool,
     len: usize,
     limit: Duration,
-    trace: bool,
 ) -> (Duration, Duration) {
     let started = Instant::now();
-    let started_unix = unix_ms();
-    if trace {
-        println!("DIAG transfer_side_start unix_ms={started_unix} send={send}");
-    }
     if send {
         let data: Vec<u8> = (0..len).map(pattern).collect();
         stream.write_all(&data).unwrap();
         // Wait until the other side has read everything.
         let _ = stream.shutdown(std::net::Shutdown::Write);
         let _ = stream.read(&mut [0]);
-        if trace {
-            println!("DIAG transfer_side_end unix_ms={} send=true", unix_ms());
-        }
         return (started.elapsed(), Duration::ZERO);
     }
     let mut buffer = vec![0; 65_536];
     let (mut position, mut longest_pause) = (0, Duration::ZERO);
     let mut last = Instant::now();
-    let mut last_unix = unix_ms();
-    let mut saw_read = false;
     while position < len {
         assert!(
             started.elapsed() < limit,
@@ -541,25 +442,12 @@ fn move_bytes(
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => panic!("{error} after {position} bytes"),
         };
-        let now_unix = unix_ms();
-        let gap = last.elapsed();
-        if trace && saw_read && gap >= Duration::from_millis(100) {
-            println!(
-                "DIAG read_gap unix_ms={now_unix} start_unix_ms={last_unix} gap_us={} position={position} read={count}",
-                gap.as_micros()
-            );
-        }
-        longest_pause = longest_pause.max(gap);
+        longest_pause = longest_pause.max(last.elapsed());
         last = Instant::now();
-        last_unix = unix_ms();
-        saw_read = true;
         for (offset, &byte) in buffer[..count].iter().enumerate() {
             assert_eq!(byte, pattern(position + offset), "wrong byte");
         }
         position += count;
-    }
-    if trace {
-        println!("DIAG transfer_side_end unix_ms={} send=false", unix_ms());
     }
     (started.elapsed(), longest_pause)
 }

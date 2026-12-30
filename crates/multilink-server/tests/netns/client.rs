@@ -18,7 +18,7 @@ use multilink_server::linux::tun::Tun;
 use nix::poll::{PollFd, PollFlags, ppoll};
 use nix::sys::time::TimeSpec;
 
-use crate::lab::{CLIENT_INNER, Lab, SERVER_OUTER, run, unix_ms};
+use crate::lab::{CLIENT_INNER, Lab, SERVER_OUTER, run};
 
 const VIEW_INTERVAL_US: u64 = 20_000;
 
@@ -117,7 +117,6 @@ fn drive(config: ClientConfig, view: &Mutex<View>, stop: &AtomicBool) {
     let clock = Clock::start();
     let mut device_mtu = 1_400;
     let mut next_view_us = 0;
-    let mut last_health: Vec<(u8, HealthState)> = Vec::new();
     client.start(clock.now_us()).unwrap();
     while !stop.load(Ordering::Relaxed) {
         let now = clock.now_us();
@@ -139,35 +138,6 @@ fn drive(config: ClientConfig, view: &Mutex<View>, stop: &AtomicBool) {
         if now >= next_view_us {
             next_view_us = now + VIEW_INTERVAL_US;
             let metrics = client.metrics(now);
-            let health: Vec<(u8, HealthState)> = metrics
-                .paths
-                .iter()
-                .map(|path| (path.path_id, path.health))
-                .collect();
-            if health != last_health && !last_health.is_empty() {
-                for (path_id, state) in &health {
-                    match last_health.iter().find(|(id, _)| id == path_id) {
-                        Some((_, old)) if old == state => {}
-                        Some((_, old)) => println!(
-                            "DIAG client_health unix_ms={} path={path_id} from={old:?} to={state:?}",
-                            unix_ms()
-                        ),
-                        None => println!(
-                            "DIAG client_health unix_ms={} path={path_id} from=none to={state:?}",
-                            unix_ms()
-                        ),
-                    }
-                }
-                for (path_id, old) in &last_health {
-                    if !health.iter().any(|(id, _)| id == path_id) {
-                        println!(
-                            "DIAG client_health unix_ms={} path={path_id} from={old:?} to=gone",
-                            unix_ms()
-                        );
-                    }
-                }
-            }
-            last_health = health;
             let connected = metrics.state == ConnectionState::Connected;
             let usable = |health| matches!(health, HealthState::Ready | HealthState::Degraded);
             let new = View {
