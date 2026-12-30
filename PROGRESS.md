@@ -8,7 +8,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 
 The engine now requires a challenge and response before first registration or
 a change of address. Only a validated path confirms a login. Local engine tests
-cover loss, expiry, replay and retries. Simulator and final checks pending. G4 remains closed.
+cover loss, expiry, replay and retries. The simulator now models both proof messages
+before scheduling data. Final workspace checks pending. G4 remains closed.
 
 ## Milestones
 

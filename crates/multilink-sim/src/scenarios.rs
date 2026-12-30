@@ -198,15 +198,16 @@ fn sim_004() -> SimConfig {
 fn sim_005() -> SimConfig {
     SimConfig::new("SIM-005", "5% random loss + 1% reordering", ms(3_500))
         .with_measurement_window(ms(500), ms(3_000))
+        // Exercise late delivery even when no setup packet opened an early gap.
         .with_paths(vec![
             path(0, 10, 20)
                 .with_loss_ppm(50_000)
-                .with_reorder(10_000, ms(8)),
+                .with_reorder(10_000, ms(20)),
             path(1, 10, 20)
                 .with_loss_ppm(50_000)
-                .with_reorder(10_000, ms(8)),
+                .with_reorder(10_000, ms(20)),
         ])
-        .with_source(SourceConfig::new(0, ms(3_000), mbps(18)))
+        .with_source(SourceConfig::new(ms(250), ms(3_000), mbps(18)))
 }
 
 fn sim_006() -> SimConfig {
@@ -283,15 +284,16 @@ fn sim_012() -> SimConfig {
         ms(4_500),
     )
     .with_measurement_window(ms(500), ms(4_000))
+    // Exercise late delivery even when no setup packet opened an early gap.
     .with_paths(vec![
         path(0, 10, 20)
             .with_loss_ppm(30_000)
-            .with_reorder(20_000, ms(8)),
+            .with_reorder(20_000, ms(20)),
         path(1, 10, 20)
             .with_loss_ppm(30_000)
-            .with_reorder(20_000, ms(8)),
+            .with_reorder(20_000, ms(20)),
     ])
-    .with_source(SourceConfig::new(0, ms(4_200), mbps(8)))
+    .with_source(SourceConfig::new(ms(250), ms(4_200), mbps(8)))
 }
 
 fn evaluate(scenario: &str, report: &mut SimReport) -> Result<(), SimError> {

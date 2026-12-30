@@ -169,6 +169,34 @@ fn bench_transport(c: &mut Criterion) {
         );
     });
 
+    // Only the encrypted round trip. Token creation is outside the measurement.
+    group.throughput(Throughput::Bytes(116));
+    group.bench_function("path_proof_round_trip", |b| {
+        let probe = InnerPacket::new(
+            0,
+            NOW_US,
+            Body::PathChallenge(multilink_proto::PathChallenge { token: [7; 8] }),
+        );
+        b.iter(|| {
+            let challenge = server.send(&probe).expect("challenge");
+            let Body::PathChallenge(proof) = client
+                .receive(&challenge)
+                .expect("open challenge")
+                .packet
+                .body
+            else {
+                panic!("expected challenge")
+            };
+            let answer = InnerPacket::new(
+                0,
+                NOW_US,
+                Body::PathResponse(multilink_proto::PathResponse { token: proof.token }),
+            );
+            let reply = client.send(&answer).expect("response");
+            black_box(server.receive(&reply).expect("open response"))
+        });
+    });
+
     group.finish();
 }
 
