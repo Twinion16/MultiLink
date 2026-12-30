@@ -199,11 +199,15 @@ fn adaptive_decision_wait_grows_with_path_rtt() {
     // Long settle so the scheduler's slow EWMA and the jitter estimate have
     // real samples; a long-lived transfer path has exactly this history.
     let cluster = |delay_ms: u64, jitter_us: u64| -> u64 {
-        let (client, server) = configs(vec![path(0, 100, delay_ms * 2)]);
+        // A second path: the only usable one is never judged early.
+        let (client, server) = configs(vec![path(0, 100, delay_ms * 2), path(1, 100, 20)]);
         let mut net = Net::new(
             client,
             server,
-            vec![Link::new(0, delay_ms).jitter_us(jitter_us)],
+            vec![
+                Link::new(0, delay_ms).jitter_us(jitter_us),
+                Link::new(0, 10),
+            ],
         );
         net.connect();
         net.run(12 * SECOND);
@@ -225,7 +229,7 @@ fn adaptive_decision_wait_grows_with_path_rtt() {
     );
 }
 
-/// False-alarm study: no link is ever cut. Counts Suspect transitions over
+/// False-alarm study: no link is ever cut, and path 1 is always clean. Counts Suspect transitions over
 /// 60 simulated seconds of constant traffic at each loss/jitter setting.
 /// Run explicitly:
 /// `cargo test -p multilink-engine --test fast_probes false_alarm_study -- --ignored --nocapture`
@@ -288,11 +292,11 @@ fn false_alarm_study() {
     );
 
     for scenario in scenarios {
-        let (client, server) = configs(vec![path(0, 100, scenario.delay_ms * 2)]);
+        let (client, server) = configs(vec![path(0, 100, scenario.delay_ms * 2), path(1, 100, 20)]);
         let link = Link::new(0, scenario.delay_ms)
             .loss_ppm(scenario.loss_ppm)
             .jitter_us(scenario.jitter_us);
-        let mut net = Net::new(client, server, vec![link]);
+        let mut net = Net::new(client, server, vec![link, Link::new(0, 10)]);
         net.connect();
         net.run(3 * SECOND);
 
