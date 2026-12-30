@@ -142,7 +142,7 @@ a valid Authenticode signature.
 **Loading and creating:**
 
 - The DLL stays loaded until the process ends. This replaces the earlier rule to unload it last. Wintun runs a cleanup routine on a system thread after closing an adapter, and unloading its code then would crash the process.
-- Before loading, the client refuses if another interface has the name "MultiLink" or our GUID, if any other Wintun adapter exists, or if a Wintun driver is installed that MultiLink did not record as its own. Otherwise Wintun could rename, remove or replace things that belong to other programs, such as another VPN.
+- Before loading, the client refuses if another interface has the name "MultiLink" or our GUID, if any other Wintun adapter exists, or if a Wintun adapter or driver exists that the journal does not prove to be ours (ADR-0053). Otherwise Wintun could rename, remove or replace things that belong to other programs, such as another VPN.
 - After closing, the client checks that the adapter is gone and reports an error if not.
 
 **Consequences:**
@@ -266,6 +266,7 @@ a valid Authenticode signature.
 **Date:** 2026-11-24
 **Context:** Replacing the default route is invasive and hard to roll back. The tunnel needs to capture all IPv4 traffic without breaking the transport.
 **Decision:** Add `0.0.0.0/1` and `128.0.0.0/1` via Wintun, plus `/32` host routes to the server via each physical gateway. Do not delete the user's default route. Journal every change and remove only MultiLink-owned entries.
+**Amendment (2026-12-30):** Both owners decided to keep the `/32` host routes, although every socket is also bound to its adapter (ADR-0052). ADR-0053 says how the client recognises its own routes after a crash.
 **Consequences:**
 - The original default route remains for rollback and non-tunneled cases.
 - Route ordering/metrics must be tested; some VPNs may conflict.
@@ -1033,6 +1034,29 @@ a valid Authenticode signature.
 
 ---
 
+## ADR-0053 — Journal: proof of what belongs to MultiLink
+
+**Status:** Proposed (2026-12-30)
+**Context:** After a crash the client must remove its own adapter and routes and nothing else. Windows does not say who created a route, an adapter or a driver package. A matching name, GUID or value proves nothing (finding W1).
+**Decision:**
+- Every change starts with an intent in the journal. It is stored before the change is made.
+- The journal is in a folder that only SYSTEM and administrators own and can open. An existing folder with other rules is refused and not repaired. Links are refused. Only one process can hold the folder, and nobody can rename it meanwhile.
+- **Adapter and driver:** one record names the GUID of our adapter and our driver package. Without this record, a leftover adapter or driver is refused, whatever its name is. A record with another GUID or driver is refused too.
+- **Crash while creating:** the intent says which driver was installed before. If there was none, exactly one package that appeared within 120 s after the intent is ours. Anything else is refused. If creation stops before Wintun is loaded, the earlier record returns, so that the intent cannot excuse a foreign driver.
+- **Routes:** an intent also stores the adapter GUID, the boot number of Windows and the uptime. A route is ours if the adapter and the boot number match and the route is as old as the intent, with at most 10 s in between.
+- **Address, packet size and DNS** have no age. They count as ours only on our own adapter and before the next restart.
+- If a leftover route cannot be judged, nothing is changed and no connection starts. Restarting Windows removes our temporary routes and so resolves this.
+- MultiLink never uninstalls a driver.
+**Consequences:**
+- If another program installs Wintun within 120 s after our crash, its driver is taken for ours. MultiLink then uses it but does not remove it. Windows gives no better evidence.
+- A route of ours that was changed or created again counts as foreign and stays until the next restart.
+- A driver that Wintun installed later than 120 s, or while the clock was changed, is refused with a message. The user has to remove it.
+- The folder above the journal must be protected as well. The service has to check it, because normal users can create folders in `%ProgramData%`.
+**Alternatives:** Trust the GUID (a copied GUID would be enough), trust the package name (another program with the same Wintun version has the same name), compare values only (would remove identical routes of the user).
+**Revisit:** G3, which must check with the real driver when its package folder appears and what Windows keeps after a crash.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -1073,6 +1097,8 @@ a valid Authenticode signature.
 | 2026-12-30 | Wintun trust policy: missing revocation data gives a warning, a revoked certificate blocks | Accepted | ADR-0002 amendment; decided by both owners |
 | 2026-12-30 | The client configuration names the only DNS server, reached through the tunnel; no fallback | Accepted | ADR-0052; decided by both owners |
 | 2026-12-30 | Windows client: one loop, sockets bound to adapters, DPAPI key files | Proposed | ADR-0052; tested with a fake device and loopback only |
+| 2026-12-30 | Keep the `/32` host routes to the server | Accepted | ADR-0010 amendment; decided by both owners |
+| 2026-12-30 | Journal: an intent before every change, and only proven leftovers are ours | Proposed | ADR-0053; simulated, and read-only on Windows |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
 | 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |

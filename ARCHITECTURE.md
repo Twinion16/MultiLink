@@ -128,7 +128,7 @@ MultiLink/
    └─ field/                  # recorded field test plans/results
 ```
 
-**Update (2026-12-30):** `multilink-server`, `multilink-windows` (Wintun adapter, never run) and `multilink-client` (Windows client loop, tested with a fake device) exist now. The client cannot connect a real computer yet: the journal, the routes and DNS settings and the service are missing.
+**Update (2026-12-30):** `multilink-server`, `multilink-windows` (Wintun adapter, never run) and `multilink-client` (Windows client loop, tested with a fake device) exist now. The client cannot connect a real computer yet: the code that changes routes and DNS settings and the service are missing. The journal and a read-only view of the Windows settings exist.
 
 **Implementation status (2026-12-29):** the actual workspace has `multilink-core` (M1 Windows discovery/probes/config/doctor), `multilink-cli`, `multilink-proto` (M2: codec, `snow` `IKpsk2` handshake wrapper, replay, transport, reorder, scheduler), `multilink-sim` (M2 deterministic virtual-clock simulator) and **`multilink-engine`** (M3 first slice: portable client/server session state machines — handshake orchestration, session/path management, `PATH_HELLO`/`PATH_ACK`, PING/PONG feedback, scheduler/reorder integration, reconnect, limits/rate-limiting, redundant same-seq copies — plus nonblocking `std::net::UdpSocket` wrappers tested over real loopback UDP). `multilink-discovery`, `multilink-client`, `multilink-server` (Linux TUN/NAT), `multilinkd`, the desktop app, Wintun integration and interface-bound/platform socket code remain planned (M3+/M4); see [PROJECT_STATE.md](PROJECT_STATE.md), [TECH_STACK.md](TECH_STACK.md) and ADR-0041/0042.
 
@@ -333,7 +333,7 @@ If IPv6 is not carried:
 - Discovery: no admin.
 - Wintun adapter creation, route changes, DNS changes, firewall rules: administrator/LocalSystem.
 - Every privileged operation is preceded by a dry-run summary and explicit consent (CLI flag or UI confirmation).
-- A journal (`%ProgramData%\MultiLink\state.json`) records adapter GUID, routes, DNS settings and firewall rule IDs. On startup, reconcile.
+- A journal in a protected folder below `%ProgramData%\MultiLink` has one file per change and one for the adapter and its driver (ADR-0053). On startup, reconcile.
 - Wintun's documented behavior: `WintunCloseAdapter` removes an adapter created by `WintunCreateAdapter`. This is the primary crash cleanup mechanism; it must be verified on Windows 11 26200.
 
 ## 8. Aggregation server

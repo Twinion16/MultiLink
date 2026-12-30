@@ -167,3 +167,65 @@ fn identical_user_capture_is_never_removed_or_left_without_dependencies() {
     s.cleanup().unwrap();
     assert_eq!(s.system.snapshot(), &initial);
 }
+
+/// A system that reports success or failure without changing anything.
+struct Stubborn(FakeSystem, std::io::Result<()>);
+
+impl System for Stubborn {
+    fn read(&self, key: Key) -> std::io::Result<Option<Value>> {
+        self.0.read(key)
+    }
+    fn write(&mut self, _: &Change, _: Option<u64>) -> std::io::Result<()> {
+        match &self.1 {
+            Ok(()) => Ok(()),
+            Err(e) => Err(e.kind().into()),
+        }
+    }
+    fn origin(&self, key: Key) -> std::io::Result<Origin> {
+        self.0.origin(key)
+    }
+    fn check(&self, entries: &[Entry]) -> Result<(), Failure> {
+        self.0.check(entries)
+    }
+    fn owner(&self, key: Key, entries: &[Entry]) -> Result<Option<u64>, Failure> {
+        self.0.owner(key, entries)
+    }
+    fn next_owner(&mut self, entries: &[Entry]) -> Option<u64> {
+        self.0.next_owner(entries)
+    }
+}
+
+#[test]
+fn a_write_that_fails_or_changes_nothing_is_rolled_back() {
+    let (initial, plan) = fixture();
+    for result in [Ok(()), Err(std::io::ErrorKind::PermissionDenied.into())] {
+        let mut s = Session::new(Stubborn(FakeSystem::new(initial.clone()), result));
+        assert_eq!(s.apply(&plan), Err(Failure::Apply(0)));
+        assert_eq!(s.pending(), 0);
+    }
+}
+
+#[test]
+fn an_undo_that_fails_or_changes_nothing_keeps_its_intent() {
+    let (initial, connect) = fixture();
+    let mtu = Plan::change_mtu(config().adapter, &initial, 1300).unwrap();
+    let denied = || Err(std::io::ErrorKind::PermissionDenied.into());
+    for (plan, result) in [
+        (&connect, Ok(())),
+        (&connect, denied()),
+        (&mtu, Ok(())),
+        (&mtu, denied()),
+    ] {
+        let mut s = Session::new(FakeSystem::new(initial.clone()));
+        s.apply(plan).unwrap();
+        let mut s = Session {
+            system: Stubborn(s.system, result),
+            entries: s.entries,
+            needs_recovery: false,
+            journal: None,
+        };
+        assert_eq!(s.cleanup(), Err(Failure::Rollback));
+        assert_eq!(s.pending(), plan.steps().len());
+        assert_eq!(s.apply(plan), Err(Failure::RecoveryRequired));
+    }
+}

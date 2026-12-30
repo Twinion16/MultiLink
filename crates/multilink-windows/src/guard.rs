@@ -1,14 +1,21 @@
 //! Checks around adapter creation that need no Windows call, so that tests
 //! can cover them. Wintun itself removes, renames or replaces what it finds.
+mod record;
 #[cfg(test)]
 mod tests;
 
+use crate::PrivateFolder;
+use record::Record;
 use std::io::{self, ErrorKind};
 
 pub(super) const ADAPTER_NAME: &str = "MultiLink";
 
+/// Wintun installs its driver within this time after our intent. A package
+/// that appears later belongs to another program.
+const CREATION_SECONDS: u64 = 120;
+
 /// What already exists before Wintun is loaded.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Surroundings {
     /// GUID of the interface that is named [`ADAPTER_NAME`].
     pub name_owner: Option<u128>,
@@ -17,16 +24,34 @@ pub(super) struct Surroundings {
     /// Instance IDs of Wintun devices, including absent ones.
     pub wintun_devices: Vec<String>,
     /// Wintun packages in the driver store.
-    pub driver_packages: Vec<String>,
+    pub driver_packages: Vec<DriverPackage>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct DriverPackage {
+    /// The folder name. It contains a hash of the package.
+    pub name: String,
+    /// Seconds since 1970.
+    pub created: u64,
 }
 
 impl Surroundings {
-    /// Refuse if creating our adapter could change something that is not ours.
-    /// Our own adapter may be left over from a crash; Wintun replaces it.
-    pub fn check(&self, guid: u128, known_driver: Option<&str>) -> io::Result<()> {
+    /// Refuse if creating our adapter could change something that is not
+    /// ours. A crash can leave our adapter and driver behind, but a name or a
+    /// GUID proves nothing. Only our record of the creation does.
+    ///
+    /// Returns the installed driver package if it is ours.
+    fn check(&self, guid: u128, record: Option<&Record>) -> io::Result<Option<String>> {
         let refuse = |what: String| Err(io::Error::new(ErrorKind::AlreadyExists, what));
+        if record.is_some_and(|record| record.adapter != guid) {
+            return refuse("the MultiLink journal belongs to another adapter".into());
+        }
         if self.interfaces.contains(&guid) {
-            return refuse("an interface with the MultiLink adapter GUID already exists".into());
+            return refuse(
+                "an interface with the MultiLink adapter GUID already exists. \
+                 Is MultiLink running already?"
+                    .into(),
+            );
         }
         if self.name_owner.is_some_and(|owner| owner != guid) {
             return refuse(format!(
@@ -39,44 +64,116 @@ impl Surroundings {
             .iter()
             .find(|id| !id.eq_ignore_ascii_case(&ours))
         {
-            return refuse(format!("another program uses Wintun: {id}"));
+            return refuse(format!(
+                "another program uses Wintun: {id}. MultiLink does not touch it and cannot \
+                 start next to it. Remove that program, for example another VPN, and try again"
+            ));
         }
-        if let Some(name) = self
-            .driver_packages
-            .iter()
-            .find(|name| Some(name.as_str()) != known_driver)
-        {
-            return refuse(format!("unknown Wintun driver installed: {name}"));
+        if record.is_none() && (self.name_owner.is_some() || !self.wintun_devices.is_empty()) {
+            return refuse(
+                "an adapter with the MultiLink GUID was found, but there is no record that \
+                 MultiLink created it"
+                    .into(),
+            );
         }
-        Ok(())
+        let ours = |package: &DriverPackage| {
+            record.is_some_and(|record| match (&record.driver, record.creating_since) {
+                (Some(driver), _) => *driver == package.name,
+                (None, Some(since)) => package
+                    .created
+                    .checked_sub(since)
+                    .is_some_and(|after| after <= CREATION_SECONDS),
+                (None, None) => false,
+            })
+        };
+        if let Some(package) = self.driver_packages.iter().find(|package| !ours(package)) {
+            return refuse(format!(
+                "the Wintun driver of another program is installed: {}. MultiLink has no record \
+                 of installing it and does not touch it. Remove that program, for example \
+                 another VPN, and its driver, and try again",
+                package.name
+            ));
+        }
+        match &self.driver_packages[..] {
+            [] => Ok(None),
+            [package] => Ok(Some(package.name.clone())),
+            _ => refuse("more than one Wintun driver is installed".into()),
+        }
     }
 }
 
-/// Create an adapter in the only allowed order. `check` compares the
-/// [`Surroundings`]. The first check avoids needless work. Verifying and
-/// logging take time, so it is repeated right before loading, because the DLL
-/// then already removes old-style adapters, and right before creating.
+/// The steps that need Windows. Tests simulate them.
+pub(super) trait Creation {
+    type Image;
+    type Library;
+    type Adapter;
+
+    /// Seconds since 1970.
+    fn now(&self) -> io::Result<u64>;
+    fn look(&mut self) -> io::Result<Surroundings>;
+    /// Returns the locked image and an optional warning for the log.
+    fn verify(&mut self) -> io::Result<(Self::Image, Option<&'static str>)>;
+    fn warn(&mut self, message: &str);
+    fn load(&mut self, image: Self::Image) -> io::Result<Self::Library>;
+    fn create(&mut self, library: Self::Library) -> io::Result<Self::Adapter>;
+}
+
+/// Create an adapter in the only allowed order. The first check avoids
+/// needless work. Verifying and logging take time, so it is repeated right
+/// before loading, because the DLL then already removes old-style adapters,
+/// and right before creating.
+///
+/// The intent is stored before loading. If the program stops at any later
+/// point, the next start recognises what this one left behind. All checks use
+/// the earlier record: the new one would also excuse a driver that another
+/// program installs in this moment.
 ///
 /// Another program can still add an adapter or a driver in the moment after
 /// a check. Windows offers no way to rule that out.
-///
-/// `verify` returns the locked image and an optional warning for the log.
-pub(super) fn create_in_order<Image, Library, Adapter>(
-    mut check: impl FnMut() -> io::Result<()>,
-    verify: impl FnOnce() -> io::Result<(Image, Option<&'static str>)>,
-    warn: &mut dyn FnMut(&str),
-    load: impl FnOnce(Image) -> io::Result<Library>,
-    create: impl FnOnce(Library) -> io::Result<Adapter>,
-) -> io::Result<Adapter> {
-    check()?;
-    let (image, warning) = verify()?;
-    if let Some(warning) = warning {
-        warn(warning);
+pub(super) fn create_adapter<C: Creation>(
+    steps: &mut C,
+    guid: u128,
+    folder: &PrivateFolder,
+) -> io::Result<C::Adapter> {
+    if guid == 0 {
+        return Err(ErrorKind::InvalidInput.into());
     }
-    check()?;
-    let library = load(image)?;
-    check()?;
-    create(library)
+    let earlier = Record::load(folder)?;
+    steps.look()?.check(guid, earlier.as_ref())?;
+    let (image, warning) = steps.verify()?;
+    if let Some(warning) = warning {
+        steps.warn(warning);
+    }
+    let driver = steps.look()?.check(guid, earlier.as_ref())?;
+    let intent = Record {
+        adapter: guid,
+        driver,
+        creating_since: Some(steps.now()?),
+    };
+    intent.save(folder)?;
+    let ready = steps.load(image).and_then(|library| {
+        steps.look()?.check(guid, earlier.as_ref())?;
+        Ok(library)
+    });
+    let library = match ready {
+        Ok(library) => library,
+        Err(error) => {
+            // Nothing was created, so the intent must not excuse anything.
+            Record::restore(folder, earlier.as_ref())?;
+            return Err(error);
+        }
+    };
+    let adapter = steps.create(library)?;
+    match &steps.look()?.driver_packages[..] {
+        [package] => Record {
+            adapter: guid,
+            driver: Some(package.name.clone()),
+            creating_since: None,
+        }
+        .save(folder)?,
+        _ => return Err(io::Error::other("expected exactly one Wintun driver")),
+    }
+    Ok(adapter)
 }
 
 fn instance_id(guid: u128) -> String {

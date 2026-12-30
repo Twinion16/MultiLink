@@ -1,28 +1,5 @@
 use super::*;
-use crate::apply::tests::fixture;
-
-struct Temp(std::path::PathBuf);
-impl Temp {
-    fn new() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "multilink-journal-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        for file in std::fs::read_dir(&self.0).unwrap() {
-            std::fs::remove_file(file.unwrap().path()).unwrap();
-        }
-        std::fs::remove_dir(&self.0).unwrap();
-    }
-}
+use crate::{apply::tests::fixture, folder::tests::Temp, plan::Snapshot};
 
 #[test]
 fn crash_before_and_after_each_step_then_recover_twice() {
@@ -37,7 +14,7 @@ fn crash_before_and_after_each_step_then_recover_twice() {
             let intent = s.prepare(index, &plan.steps()[index]).unwrap();
             let mut os = s.system;
             if after {
-                os.write(intent.change, Some(intent.owner));
+                os.write(&intent.change, Some(intent.owner)).unwrap();
             }
             let recovered = Session::open(os, &dir.0).unwrap();
             assert_eq!(recovered.system().snapshot(), &initial);
@@ -76,7 +53,7 @@ fn failed_save_prevents_write_and_corrupt_input_prevents_replay() {
     let (initial, plan) = fixture();
     let dir = Temp::new();
     let mut s = Session::open(FakeSystem::new(initial.clone()), &dir.0).unwrap();
-    let entry = dir.0.join("00000000000000000001.json");
+    let entry = dir.path().join("00000000000000000001.json");
     std::fs::write(&entry, b"invalid").unwrap();
     assert_eq!(s.apply(&plan), Err(Failure::Journal));
     assert_eq!(s.system.snapshot(), &initial);
@@ -113,7 +90,7 @@ fn recovery_cannot_promote_a_value_only_snapshot_to_owned_state() {
         Session::repair_from_backup(values_only, &backup.0, &target.0),
         Err(Failure::MissingIntent)
     ));
-    assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(target.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -124,28 +101,28 @@ fn operator_recovery_uses_checked_backup_and_preserves_original_evidence() {
     let target = Temp::new();
     let mut s = Session::open(FakeSystem::new(initial.clone()), &dir.0).unwrap();
     s.apply(&plan).unwrap();
-    for item in std::fs::read_dir(&dir.0).unwrap() {
+    for item in std::fs::read_dir(dir.path()).unwrap() {
         let file = item.unwrap();
-        std::fs::copy(file.path(), copy.0.join(file.file_name())).unwrap();
+        std::fs::copy(file.path(), copy.path().join(file.file_name())).unwrap();
     }
-    let corrupt = dir.0.join("00000000000000000007.json");
+    let corrupt = dir.path().join("00000000000000000007.json");
     std::fs::write(&corrupt, b"torn record").unwrap();
     let dns = Key::Dns(101);
     s.system
         .user_set(dns, Some(Value::Servers(vec![[192, 0, 2, 96].into()])));
     assert!(Session::open(s.system.clone(), &dir.0).is_err());
     assert!(Session::repair_from_backup(s.system.clone(), &dir.0, &target.0).is_err());
-    assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(target.path()).unwrap().count(), 0);
     let mut expected = initial;
     expected.insert(dns, s.system.state[&dns].clone());
     let recovered = Session::repair_from_backup(s.system, &copy.0, &target.0).unwrap();
     assert_eq!(recovered.system.snapshot(), &expected);
     assert_eq!(std::fs::read(&corrupt).unwrap(), b"torn record");
     assert_eq!(
-        std::fs::read_dir(&copy.0).unwrap().count(),
+        std::fs::read_dir(copy.path()).unwrap().count(),
         plan.steps().len()
     );
-    assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(target.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -163,10 +140,13 @@ fn unrelated_backup_or_nonempty_destination_is_rejected() {
         .apply(&Plan::connect(&crate::plan::tests::config(), &other).unwrap())
         .unwrap();
     assert!(Session::repair_from_backup(live.system.clone(), &backup.0, &target.0).is_err());
-    assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0);
-    std::fs::write(target.0.join("unrelated"), b"keep").unwrap();
+    assert_eq!(std::fs::read_dir(target.path()).unwrap().count(), 0);
+    std::fs::write(target.path().join("unrelated"), b"keep").unwrap();
     assert!(Session::repair_from_backup(live.system, &dir.0, &target.0).is_err());
-    assert_eq!(std::fs::read(target.0.join("unrelated")).unwrap(), b"keep");
+    assert_eq!(
+        std::fs::read(target.path().join("unrelated")).unwrap(),
+        b"keep"
+    );
 }
 
 #[test]
@@ -177,12 +157,12 @@ fn absent_predecessor_of_owned_mtu_blocks_startup() {
     s.apply(&plan).unwrap();
     let delta = Plan::change_mtu(101, s.system.snapshot(), 1190).unwrap();
     s.apply(&delta).unwrap();
-    std::fs::remove_file(dir.0.join("00000000000000000002.json")).unwrap();
+    std::fs::remove_file(dir.path().join("00000000000000000002.json")).unwrap();
     assert!(matches!(
         Session::open(s.system, &dir.0),
         Err(Failure::MissingIntent)
     ));
-    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 8);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 8);
 }
 
 #[test]
@@ -193,7 +173,7 @@ fn missing_user_replaced_intent_does_not_establish_ownership() {
     s.apply(&plan).unwrap();
     let user = &plan.steps()[2];
     s.system.user_set(user.key, user.after.clone());
-    std::fs::remove_file(dir.0.join("00000000000000000003.json")).unwrap();
+    std::fs::remove_file(dir.path().join("00000000000000000003.json")).unwrap();
     let recovered = Session::open(s.system, &dir.0).unwrap();
     assert_eq!(recovered.system.state.get(&user.key), user.after.as_ref());
 }
@@ -206,10 +186,10 @@ fn missing_intents_prevent_any_replay_even_for_an_empty_directory() {
     s.apply(&plan).unwrap();
     let os = s.system;
     for id in [7, 3, 6, 8, 2, 1, 4, 5] {
-        std::fs::remove_file(dir.0.join(format!("{id:020}.json"))).unwrap();
-        let before = std::fs::read_dir(&dir.0).unwrap().count();
+        std::fs::remove_file(dir.path().join(format!("{id:020}.json"))).unwrap();
+        let before = std::fs::read_dir(dir.path()).unwrap().count();
         assert!(Session::open(os.clone(), &dir.0).is_err());
-        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
     }
 }
 
@@ -221,7 +201,7 @@ fn capture_failure_keeps_durable_dependencies_for_retry() {
     s.apply(&plan).unwrap();
     s.system.failures.push(Fault::Undo(7));
     assert_eq!(s.cleanup(), Err(Failure::Rollback));
-    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 7);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 7);
     let recovered = Session::open(s.system, &dir.0).unwrap();
     assert_eq!(recovered.system.snapshot(), &initial);
 }
@@ -248,4 +228,28 @@ fn mtu_is_published_only_after_readback() {
     );
     let recovered = Session::open(s.system, &dir.0).unwrap();
     assert_eq!(recovered.system.snapshot(), &initial);
+}
+
+#[test]
+fn no_other_process_can_use_the_journal_of_a_running_one() {
+    let dir = Temp::new();
+    let _running = Session::open(FakeSystem::default(), &dir.0).unwrap();
+    assert!(crate::PrivateFolder::open(dir.path()).is_err());
+}
+
+#[test]
+fn an_intent_says_where_and_when_it_was_written() {
+    let (initial, plan) = fixture();
+    let dir = Temp::new();
+    let mut system = FakeSystem::new(initial);
+    system.origin = Origin {
+        interface: u128::MAX,
+        boot: Some(7),
+        uptime: 99,
+    };
+    let mut s = Session::open(system, &dir.0).unwrap();
+    s.apply(&plan).unwrap();
+    let (_, entries) = Journal::load(&dir.0).unwrap();
+    assert_eq!(entries.len(), plan.steps().len());
+    assert!(entries.iter().all(|e| e.origin == s.system.origin));
 }

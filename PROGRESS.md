@@ -39,11 +39,12 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #16 | UI-5 saved theme | Merged |
 | #17 | Project status | Merged |
 | #18 | M4 Windows, first part | Merged |
-| #23 | M4 Windows client | Draft |
+| #23 | M4 Windows client | Merged |
 | #19 | M3 Linux server | Merged |
 | #20 | M4 one shared device interface | Merged |
 | #21 | M4 fixes from the Wintun review | Merged |
-| #22 | M4 repeated check before loading Wintun | Draft, needs a short independent check |
+| #22 | M4 repeated check before loading Wintun | Merged |
+| #24 | M4 journal and reading Windows settings | Draft, needs an independent check |
 
 ## Backend bugs
 
@@ -80,8 +81,8 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 | ID | Severity | Problem | Fixed in | Status |
 |---|---|---|---|---|
-| W1 | Medium (Sol: High) | A matching adapter GUID or driver folder name is accepted as ours without proof | Journal and service PRs: an intent in our protected journal before creation, also for a crash between driver installation and record | Open |
-| W2 | Medium | Another program can add an adapter or driver between the check and the creation | PR #22: the check runs again right before loading and right before creating | Open until PR #22 is checked by someone else and merged |
+| W1 | Medium (Sol: High) | A matching adapter GUID or driver folder name is accepted as ours without proof | PR #24: only our record in a protected journal proves ownership. It is an intent before creation, so a crash in between is recognised too | Open until PR #24 is checked by someone else and merged |
+| W2 | Medium | Another program can add an adapter or driver between the check and the creation | PR #22: the check runs again right before loading and right before creating | Merged (simulated). Nobody recorded an independent check of PR #22 yet, so it is still open for G3 |
 
 ## Desktop bugs
 
@@ -111,6 +112,8 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2026-12-30
 
+- M4: PR #24 adds the protected journal, one interface for the simulated and the real network settings, and a reader for the real ones (simulated, plus read-only tests on Windows). After a crash only what the journal proves to be ours is used or removed (ADR-0053). The client says so clearly if another program's Wintun driver is in the way. Nothing can change Windows settings yet: that is the next M4 pull request.
+- M4: PR #22 and PR #23 are merged.
 - M4: a second independent review of the Wintun code found two more problems, W1 and W2. PR #22 fixes W2 (order tested without Wintun). A tiny gap remains, because Windows cannot lock other programs out.
 - M4: all 8 findings of the Wintun review are addressed in PR #21, but only compiled and tested without Wintun. The owners decided what happens without revocation data: load and log a warning (ADR-0002).
 - M4: the server and the Windows code now share one device interface and one set of rule tests (PR #20). The server also counts damaged packets from the device and goes on.

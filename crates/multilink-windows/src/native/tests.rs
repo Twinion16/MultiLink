@@ -1,0 +1,209 @@
+use super::*;
+use crate::{
+    apply::{Session, journal::Journal},
+    folder::tests::Temp,
+};
+
+const ADAPTER: u128 = 0x4d4c_0000_0000_0000_0000_0000_0000_0001;
+
+fn system() -> Windows {
+    Windows {
+        adapter: ADAPTER,
+        boot: Some(1),
+    }
+}
+
+/// Every Windows has this route on its software loopback interface.
+fn loopback() -> (Key, Found) {
+    routes()
+        .unwrap()
+        .into_iter()
+        .find(|(key, _)| matches!(key, Key::Route(_, ip, 8, _) if ip.is_loopback()))
+        .unwrap()
+}
+
+/// An intent that claims to have made this route.
+fn claim(key: Key, value: Value, made: u64) -> Entry {
+    Entry {
+        change: Change {
+            key,
+            before: None,
+            after: Some(value),
+        },
+        prior_owner: None,
+        owner: 1,
+        origin: Origin {
+            uptime: made,
+            ..system().origin(key).unwrap()
+        },
+    }
+}
+
+#[test]
+fn the_snapshot_describes_this_computer() {
+    let system = Windows::new(ADAPTER);
+    let all = system.snapshot().unwrap();
+    let count = |kind: fn(&Key) -> bool| all.keys().filter(|key| kind(key)).count();
+    println!(
+        "{} addresses, {} routes, {} packet sizes, {} DNS settings",
+        count(|k| matches!(k, Key::Address(..))),
+        count(|k| matches!(k, Key::Route(..))),
+        count(|k| matches!(k, Key::Mtu(_))),
+        count(|k| matches!(k, Key::Dns(_))),
+    );
+    let loopback = all
+        .iter()
+        .find(|(key, _)| matches!(key, Key::Address(_, Ipv4Addr::LOCALHOST)));
+    assert_eq!(loopback.unwrap().1, &Value::Prefix(8));
+    // The interface that leads to the internet, without sending anything.
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    if socket.connect("192.0.2.1:9").is_ok() {
+        let own = socket.local_addr().unwrap().ip();
+        let interface = all
+            .keys()
+            .find_map(|key| match key {
+                Key::Address(interface, ip) if *ip == own => Some(*interface),
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(all[&Key::Mtu(interface)], Value::Mtu(576..)));
+        assert!(all.contains_key(&Key::Dns(interface)));
+        assert!(
+            all.keys()
+                .any(|key| matches!(key, Key::Route(i, ..) if *i == interface))
+        );
+    }
+}
+
+#[test]
+fn single_values_match_the_snapshot() {
+    let system = system();
+    let all = system.snapshot().unwrap();
+    for (key, value) in &all {
+        // Routes and addresses can come and go while this runs.
+        if let Some(now) = system.read(*key).unwrap() {
+            assert_eq!(std::mem::discriminant(&now), std::mem::discriminant(value));
+        }
+    }
+    let (key, found) = loopback();
+    assert_eq!(system.read(key).unwrap(), Some(found.value));
+    let Key::Route(interface, ..) = key else {
+        unreachable!()
+    };
+    for absent in [
+        Key::Route(
+            interface,
+            [203, 0, 113, 77].into(),
+            32,
+            [192, 0, 2, 1].into(),
+        ),
+        Key::Address(interface, [203, 0, 113, 77].into()),
+        Key::Mtu(u64::MAX),
+        Key::BlockIpv6(interface),
+    ] {
+        assert_eq!(system.read(absent).unwrap(), None);
+    }
+}
+
+#[test]
+fn writing_is_not_possible() {
+    let (key, found) = loopback();
+    let change = Change {
+        key,
+        before: Some(found.value.clone()),
+        after: None,
+    };
+    let error = system().write(&change, Some(1)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(system().read(key).unwrap(), Some(found.value));
+}
+
+#[test]
+fn only_a_route_made_right_after_the_intent_is_ours() {
+    let (key, found) = loopback();
+    let system = system();
+    let made = system.origin(key).unwrap().uptime - found.age.unwrap();
+    let owner = |entry: Entry| system.owner(key, &[entry]);
+    assert_eq!(
+        owner(claim(key, found.value.clone(), made)),
+        Ok(Some(1)),
+        "{made}"
+    );
+    // The same route, but made long after such an intent.
+    let later = made.saturating_sub(3600);
+    if later + 60 < made {
+        assert_eq!(owner(claim(key, found.value.clone(), later)), Ok(None));
+    }
+    // An intent that is newer than the route.
+    assert_eq!(
+        owner(claim(key, found.value.clone(), made + 60)),
+        Ok(None),
+        "{made}"
+    );
+    assert_eq!(system.owner(key, &[]), Ok(None));
+}
+
+#[test]
+fn settings_without_an_age_are_ours_only_on_our_adapter() {
+    let own = addresses()
+        .unwrap()
+        .into_iter()
+        .find(|(key, _)| matches!(key, Key::Address(_, Ipv4Addr::LOCALHOST)))
+        .unwrap();
+    let now = system().origin(own.0).unwrap();
+    let entry = claim(own.0, own.1, now.uptime);
+    let entries = [entry];
+    assert_eq!(system().owner(own.0, &entries), Ok(None));
+    let ours = Windows {
+        adapter: now.interface,
+        ..system()
+    };
+    assert_eq!(ours.owner(own.0, &entries), Ok(Some(1)));
+}
+
+#[test]
+fn a_restart_leaves_the_routes_of_others_alone() {
+    let (key, found) = loopback();
+    let made = system().origin(key).unwrap().uptime - found.age.unwrap();
+    let dir = Temp::new();
+    let journal = Journal::empty(&dir.0).unwrap();
+    journal
+        .save(&claim(key, found.value.clone(), made + 60))
+        .unwrap();
+    let session = Session::open(system(), &dir.0).unwrap();
+    assert_eq!(session.pending(), 0);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(system().read(key).unwrap(), Some(found.value));
+}
+
+#[test]
+fn a_restart_keeps_what_it_cannot_undo_or_decide() {
+    let (key, found) = loopback();
+    let made = system().origin(key).unwrap().uptime - found.age.unwrap();
+    let dir = Temp::new();
+    let journal = Journal::empty(&dir.0).unwrap();
+    journal.save(&claim(key, found.value, made)).unwrap();
+    // Ours, but this version cannot remove it.
+    assert_eq!(
+        Session::open(system(), &dir.0).err(),
+        Some(Failure::Rollback)
+    );
+    let unsure = Windows {
+        boot: None,
+        ..system()
+    };
+    assert_eq!(
+        Session::open(unsure, &dir.0).err(),
+        Some(Failure::RecoveryRequired)
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn dns_server_lists_are_understood() {
+    let two = Value::Servers(vec![[192, 0, 2, 1].into(), [192, 0, 2, 2].into()]);
+    assert_eq!(servers("").unwrap(), Value::Automatic);
+    assert_eq!(servers("192.0.2.1,192.0.2.2").unwrap(), two);
+    assert_eq!(servers("192.0.2.1 192.0.2.2").unwrap(), two);
+    servers("192.0.2.1,nonsense").unwrap_err();
+}
