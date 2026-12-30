@@ -2,6 +2,27 @@
 //! every single point is right.
 
 use serde::Deserialize;
+use std::net::Ipv6Addr;
+
+#[derive(Clone, Debug, Default)]
+pub struct Ipv6Interface {
+    pub lab_a: bool,
+    pub addresses: Vec<Ipv6Addr>,
+    pub gateways: Vec<Ipv6Addr>,
+}
+
+impl Ipv6Interface {
+    fn isolated(&self) -> bool {
+        let address = Ipv6Addr::new(0x2001, 0xdb8, 0xa, 0, 0, 0, 0, 0x10);
+        let gateway = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
+        self.addresses.iter().all(|ip| {
+            ip.is_loopback() || ip.is_unicast_link_local() || (self.lab_a && *ip == address)
+        }) && self
+            .gateways
+            .iter()
+            .all(|ip| ip.is_unspecified() || (self.lab_a && *ip == gateway))
+    }
+}
 
 use crate::smbios::Machine;
 use crate::steps::STEPS;
@@ -48,6 +69,8 @@ pub struct Facts {
     pub remote: bool,
     /// Names and IPv4 addresses of all connected adapters, except loopback.
     pub adapters: Option<Vec<(String, Vec<[u8; 4]>)>>,
+    /// All IPv6 unicast addresses and route next hops, including IPv6-only adapters.
+    pub ipv6: Option<Vec<Ipv6Interface>>,
     /// SHA-256 of this program.
     pub harness: Option<String>,
     pub now_unix: u64,
@@ -119,6 +142,13 @@ pub fn check(
     need(
         facts.adapters.as_ref().is_some_and(isolated),
         "an adapter has an address of a real network",
+    );
+    need(
+        facts
+            .ipv6
+            .as_ref()
+            .is_some_and(|all| all.iter().all(Ipv6Interface::isolated)),
+        "cannot verify lab IPv6 addresses and gateways",
     );
     match approval {
         None => need(false, "there is no approval of the owners"),
@@ -222,6 +252,14 @@ pub(crate) mod tests {
                 ("Lab-A".to_owned(), vec![[198, 51, 100, 10]]),
                 ("Lab-B".to_owned(), vec![[203, 0, 113, 10]]),
             ]),
+            ipv6: Some(vec![Ipv6Interface {
+                lab_a: true,
+                addresses: vec![
+                    "fe80::2".parse().unwrap(),
+                    "2001:db8:a::10".parse().unwrap(),
+                ],
+                gateways: vec!["::".parse().unwrap(), "fe80::1".parse().unwrap()],
+            }]),
             harness: Some("cd".repeat(32)),
             now_unix: NOW,
         }
@@ -244,6 +282,30 @@ pub(crate) mod tests {
         assert_eq!(refusals(&text(), &facts(), Some("adapter")), [""; 0]);
         // Cleaning up belongs to every approved run.
         assert_eq!(refusals(&text(), &facts(), None), [""; 0]);
+    }
+
+    #[test]
+    fn ipv6_must_be_read_and_match_the_lab_even_without_ipv4() {
+        let mut lab = facts();
+        lab.adapters.as_mut().unwrap()[0].1.clear();
+        assert!(refusals(&text(), &lab, Some("adapter")).is_empty());
+        for (address, gateway, on_a) in [
+            ("2001:db8:2::1", "fe80::1", true),
+            ("fd00::10", "fe80::1", true),
+            ("2001:db8:a::10", "fe80::2", true),
+            ("fe80::2", "2001:db8::1", true),
+            ("2001:db8:a::10", "::", false),
+            ("fe80::2", "fe80::1", false),
+        ] {
+            lab.ipv6 = Some(vec![Ipv6Interface {
+                lab_a: on_a,
+                addresses: vec![address.parse().unwrap()],
+                gateways: vec![gateway.parse().unwrap()],
+            }]);
+            assert_eq!(refusals(&text(), &lab, Some("adapter")).len(), 1);
+        }
+        lab.ipv6 = None;
+        assert_eq!(refusals(&text(), &lab, None).len(), 1);
     }
 
     #[test]
