@@ -23,7 +23,7 @@ pub struct Path {
 pub enum DnsPolicy {
     /// Preserve system settings. Queries may use physical paths.
     System,
-    /// Set only the owned adapter. Strict DNS isolation requires more policy.
+    /// Set only the owned adapter, and block DNS on all others.
     Tunnel(Ipv4Addr),
 }
 

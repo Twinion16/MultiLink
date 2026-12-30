@@ -35,3 +35,7 @@ jobs:
       # Compile the library only. No execution, adapter, or staged binaries.
       - run: cargo build --locked -p multilink-windows --lib --features wintun
       - run: cargo clippy --locked -p multilink-windows --lib --features wintun -- -D warnings
+      # This code changes network settings. Never run it here: the runner has
+      # administrator rights.
+      - run: cargo build --locked -p multilink-windows --lib --features network-writer
+      - run: cargo clippy --locked -p multilink-windows --lib --features network-writer -- -D warnings

@@ -248,7 +248,7 @@ a valid Authenticode signature.
 
 ## ADR-0009 — IPv4 first with an explicit IPv6 leak policy
 
-**Status:** Proposed (awaiting user decision)
+**Status:** Accepted by both owners (2026-12-30, with the amendment below)
 **Date:** 2026-11-24
 **Context:** v1 can carry IPv4 only, but Windows may still use IPv6 on physical interfaces, causing a leak. Carrying IPv6 adds protocol and testing work.
 **Decision (proposed):** v1 carries IPv4. IPv6 is either blocked for tunneled traffic with explicit consent, or documented as unsupported with a clear warning. The framing remains IP-version agnostic so IPv6 can be added later.
@@ -257,6 +257,7 @@ a valid Authenticode signature.
 - A privacy-focused release must treat an unblocked IPv6 leak as a release blocker.
 **Alternatives:** Carry IPv6 in v1 (more work), ignore IPv6 (unacceptable for privacy claims).
 **Revisit:** M4 leak tests; decide whether to carry IPv6 in v1.1.
+**Amendment (2026-12-30):** Both owners decided to use temporary filters of the Windows Filtering Platform against IPv6 and DNS leaks. They belong to a dynamic session, so Windows removes them when our process ends, for whatever reason. ADR-0054 lists what they block.
 
 ---
 
@@ -519,7 +520,7 @@ a valid Authenticode signature.
 
 ## ADR-0027 — No kill switch in v1
 
-**Status:** Proposed (awaiting user decision)
+**Status:** Accepted by both owners (2026-12-30, with the amendment below)
 **Date:** 2026-11-24
 **Context:** A kill switch can prevent leaks when the tunnel drops, but a bug can lock the user out of the internet. It also complicates rollback and support.
 **Decision (proposed):** Do not ship an automatic kill switch in v1. Document the leak behavior, provide a clear disconnect, and consider an opt-in kill switch in v1.1 with a tested recovery path.
@@ -529,6 +530,7 @@ a valid Authenticode signature.
 - Users who need strict leak prevention must wait or use OS firewall rules.
 **Alternatives:** Always-on kill switch (lockout risk), opt-in kill switch (extra scope), WFP-based (complex).
 **Revisit:** M4/M6, based on leak tests and user demand.
+**Amendment (2026-12-30):** The filters of ADR-0009 are not a kill switch. If our process crashes or is ended, they disappear with it, and all traffic uses the normal connections without protection until the user connects again. The user documentation and the app have to say this.
 
 ---
 
@@ -1057,6 +1059,31 @@ a valid Authenticode signature.
 
 ---
 
+## ADR-0054 — What the client may change in Windows
+
+**Status:** Proposed (2026-12-30). The filters and the missing kill switch are accepted (ADR-0009, ADR-0027).
+**Context:** The code that changes Windows settings runs with administrator rights and cannot be tested on the owners' computers before G3.
+**Decision:**
+- All changes go through one short list of actions. Everything else is refused before Windows is called:
+  - on our adapter: its address, packet size and DNS servers, and the two `/1` routes without a gateway;
+  - on any other adapter: only `/32` routes, which the server needs;
+  - the temporary filters.
+- **IPv6 filters:** outgoing IPv6 is blocked on every adapter. Allowed are loopback, and ICMPv6 and DHCPv6 to the local network (`fe80::/10`, `ff02::/16`). Without these two, the normal IPv6 connection could still be broken after disconnecting.
+- **DNS filters** (if DNS goes through the tunnel, `DnsPolicy::Tunnel`): outgoing IPv4 to port 53 is blocked, except on loopback and on our adapter.
+- All filters are added in one transaction, in a group of their own. Each rule works without relying on how Windows combines several conditions of the same kind, because Microsoft describes this differently for different versions.
+- Routes and the address are not permanent. The feature `network-writer` is off by default. The code behind it is compiled on GitHub, never run.
+- The process remembers what it changed itself. The journal alone cannot say this: undoing the removal of a route creates a new route, which is younger than its intent (ADR-0053).
+**Consequences:**
+- The filters do not cover encrypted DNS (port 443 or 853) that an application sends by itself. Over IPv4 it goes through the tunnel like other traffic, but not to the configured DNS server.
+- Connections that other computers open to this one over IPv6 are not blocked.
+- A server that listens on port 53 cannot be used if DNS goes through the tunnel.
+- If the client crashes between adding and removing a route during a server change, a `/32` route to a server can stay until Windows restarts.
+- Windows can keep the DNS setting of an adapter in the registry after the adapter is gone. It has no effect without the adapter. G3 has to check this.
+**Alternatives:** Windows Firewall rules (stay after a crash and could cut off IPv6 for good), NRPT rules (permanent, and applications can ignore them), disabling IPv6 on the adapters of the user (permanent).
+**Revisit:** G3, with packet captures.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -1101,8 +1128,9 @@ a valid Authenticode signature.
 | 2026-12-30 | Journal: an intent before every change, and only proven leftovers are ours | Proposed | ADR-0053; simulated, and read-only on Windows |
 | 2026-11-24 | Tauri 2 desktop | Proposed | M6 decision |
 | 2026-11-24 | Single-tenant server | Proposed | v1 scope |
-| 2026-11-24 | IPv4 first + leak policy | Proposed | M4 decision |
-| 2026-11-24 | No kill switch v1 | Proposed | Revisit M4/M6 |
+| 2026-12-30 | IPv4 only, with temporary filters against IPv6 and DNS leaks | Accepted | ADR-0009 amendment; decided by both owners |
+| 2026-12-30 | No kill switch in v1; traffic is unprotected after a crash | Accepted | ADR-0027 amendment; decided by both owners |
+| 2026-12-30 | Short list of what the client may change in Windows | Proposed | ADR-0054; simulated, the Windows calls are compiled only |
 | 2026-11-24 | Windows 11 only v1 | Proposed | Revisit after v1 |
 
 ---
@@ -1111,7 +1139,7 @@ a valid Authenticode signature.
 
 1. Copyright holder final legal name/entity confirmation (LICENSE files currently use provisional "MultiLink contributors" per ADR-0030).
 2. ~~IPv6 at v1: block or carry.~~ Resolved by ADR-0042: IPv4 inner only with explicit IPv6 leak block at v1 (capture verification at M4/G3).
-3. Kill switch at v1.
+3. ~~Kill switch at v1.~~ Resolved by ADR-0027: none in v1.
 4. ~~Multi-user server at v1.~~ Resolved by ADR-0042: single-tenant v1 with client allowlist + deployment PSK.
 5. VPS budget/provider.
 6. Windows 10 support.

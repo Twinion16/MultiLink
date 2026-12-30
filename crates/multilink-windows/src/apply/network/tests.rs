@@ -343,6 +343,55 @@ fn after_a_restart_an_equal_route_belongs_to_the_user() {
     assert_eq!(s.pending(), 0);
 }
 
+/// An address has no age, so only the memory of this process can tell.
+#[test]
+fn the_memory_of_this_process_ends_with_the_intent() {
+    let key = Key::Address(101, [192, 0, 2, 13].into());
+    let add = Change {
+        key,
+        before: None,
+        after: Some(Value::Prefix(24)),
+    };
+    let remove = Change {
+        key,
+        before: add.after.clone(),
+        after: None,
+    };
+    let mut network = Network::new(Simulated::new(&Snapshot::new()), ADAPTER);
+    let intent = |network: &Network<Simulated>, change: &Change, owner| Entry {
+        change: change.clone(),
+        prior_owner: None,
+        owner,
+        origin: network.origin(change.key).unwrap(),
+    };
+    let added = intent(&network, &add, 1);
+    network.write(&add, Some(1)).unwrap();
+    assert_eq!(network.owner(key, &[added]), Ok(Some(1)));
+    // The intent is gone.
+    assert_eq!(network.owner(key, &[]), Ok(None));
+
+    // We undid it, the user made the same, and the number is used again.
+    network.write(&remove, None).unwrap();
+    network.os.user_adds(key, Value::Prefix(24));
+    let other = Change {
+        key: Key::Mtu(101),
+        before: None,
+        after: Some(Value::Mtu(1400)),
+    };
+    let other = intent(&network, &other, 1);
+    assert_eq!(network.owner(key, &[other]), Ok(None));
+
+    // We removed it, and the user made it again at once.
+    let removed = intent(&network, &remove, 2);
+    network.write(&remove, Some(2)).unwrap();
+    assert_eq!(
+        network.owner(key, std::slice::from_ref(&removed)),
+        Ok(Some(2))
+    );
+    network.os.user_adds(key, Value::Prefix(24));
+    assert_eq!(network.owner(key, &[removed]), Ok(None));
+}
+
 fn action(key: Key, before: Option<Value>, after: Option<Value>, on_adapter: bool) -> bool {
     Action::new(&Change { key, before, after }, on_adapter).is_ok()
 }
@@ -374,6 +423,9 @@ fn other_adapters_only_get_routes_to_one_address() {
     assert!(action(host, None, metric.clone(), false));
     assert!(action(host, metric.clone(), None, false));
     assert!(!action(host, None, metric.clone(), true));
+    // Ours have no gateway.
+    let capture = Key::Route(1, any, 1, gateway);
+    assert!(!action(capture, None, metric.clone(), true));
     // The default route and networks of the user are never touched.
     for (dst, prefix) in [(any, 0), (ip, 24), (any, 1), (any, 32)] {
         for change in [(None, metric.clone()), (metric.clone(), None)] {

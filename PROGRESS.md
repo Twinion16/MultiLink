@@ -12,7 +12,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | M1 Discovery tool | Code done; two-phone test pending |
 | M2 Protocol core and simulator | Code done; fuzz tests pending |
 | M3 Real networking | Linux server merged; tested locally only |
-| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; the rest is in progress; needs approval gate G3 |
+| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service missing; needs approval gate G3 |
 | M5 Server and phone field tests | Not started; needs approval gate G4 |
 | M6 Desktop app | In progress: UI merged; not connected to the engine |
 | M7 Installer and release | Not started; needs approval gate G5 |
@@ -45,6 +45,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #21 | M4 fixes from the Wintun review | Merged |
 | #22 | M4 repeated check before loading Wintun | Merged |
 | #24 | M4 journal and reading Windows settings | Draft, needs an independent check |
+| #25 | M4 changing Windows settings | Draft, needs an independent check and #24 first |
 
 ## Backend bugs
 
@@ -112,7 +113,9 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2026-12-30
 
-- M4: PR #24 adds the protected journal, one interface for the simulated and the real network settings, and a reader for the real ones (simulated, plus read-only tests on Windows). After a crash only what the journal proves to be ours is used or removed (ADR-0053). The client says so clearly if another program's Wintun driver is in the way. Nothing can change Windows settings yet: that is the next M4 pull request.
+- M4: PR #25 adds the code that changes Windows network settings (simulated; the Windows calls are compiled, never run). It is off by default. A short list says what it may change, and everything else is refused (ADR-0054). Temporary filters block IPv6 and DNS outside the tunnel. They end with our process, so traffic is unprotected after a crash. The owners accepted this (ADR-0009, ADR-0027).
+- Found while writing PR #25 and fixed in PR #24: after a crash, the DNS setting of an adapter that is gone would have blocked every later start.
+- M4: PR #24 adds the protected journal, one interface for the simulated and the real network settings, and a reader for the real ones (simulated, plus read-only tests on Windows). After a crash only what the journal proves to be ours is used or removed (ADR-0053). The client says so clearly if another program's Wintun driver is in the way. It cannot change Windows settings: that is PR #25.
 - M4: PR #22 and PR #23 are merged.
 - M4: a second independent review of the Wintun code found two more problems, W1 and W2. PR #22 fixes W2 (order tested without Wintun). A tiny gap remains, because Windows cannot lock other programs out.
 - M4: all 8 findings of the Wintun review are addressed in PR #21, but only compiled and tested without Wintun. The owners decided what happens without revocation data: load and log a warning (ADR-0002).

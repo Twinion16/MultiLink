@@ -128,7 +128,7 @@ MultiLink/
    └─ field/                  # recorded field test plans/results
 ```
 
-**Update (2026-12-30):** `multilink-server`, `multilink-windows` (Wintun adapter, never run) and `multilink-client` (Windows client loop, tested with a fake device) exist now. The client cannot connect a real computer yet: the code that changes routes and DNS settings and the service are missing. The journal and a read-only view of the Windows settings exist.
+**Update (2026-12-30):** `multilink-server`, `multilink-windows` (Wintun adapter, never run) and `multilink-client` (Windows client loop, tested with a fake device) exist now. The client cannot connect a real computer yet: the service is missing, and the code that changes routes, DNS settings and filters has only been compiled (feature `network-writer`, off by default). The journal and a read-only view of the Windows settings exist.
 
 **Implementation status (2026-12-29):** the actual workspace has `multilink-core` (M1 Windows discovery/probes/config/doctor), `multilink-cli`, `multilink-proto` (M2: codec, `snow` `IKpsk2` handshake wrapper, replay, transport, reorder, scheduler), `multilink-sim` (M2 deterministic virtual-clock simulator) and **`multilink-engine`** (M3 first slice: portable client/server session state machines — handshake orchestration, session/path management, `PATH_HELLO`/`PATH_ACK`, PING/PONG feedback, scheduler/reorder integration, reconnect, limits/rate-limiting, redundant same-seq copies — plus nonblocking `std::net::UdpSocket` wrappers tested over real loopback UDP). `multilink-discovery`, `multilink-client`, `multilink-server` (Linux TUN/NAT), `multilinkd`, the desktop app, Wintun integration and interface-bound/platform socket code remain planned (M3+/M4); see [PROJECT_STATE.md](PROJECT_STATE.md), [TECH_STACK.md](TECH_STACK.md) and ADR-0041/0042.
 
@@ -317,7 +317,7 @@ v1 policy options:
 - `tunnel`: set the Wintun adapter's DNS server to the one in the client configuration and prefer the Wintun interface. It is reached through the tunnel, and there is no fallback to another one (ADR-0052).
 - `system`: leave DNS unchanged; document that queries may use physical interfaces and leak.
 
-For strict leak prevention, a later hardening step adds a WFP filter or NRPT rule that forces DNS to the tunnel and blocks port 53 on physical interfaces. This requires administrator approval and is tested for rollback.
+Temporary WFP filters block port 53 on all adapters except ours (ADR-0054). They end with the process. This requires administrator rights and has not run yet.
 
 ### 7.5 IPv6
 
@@ -325,7 +325,7 @@ v1 carries IPv4 only by default. The protocol framing is IP-version agnostic, so
 
 If IPv6 is not carried:
 - Do not assign an IPv6 address to Wintun.
-- Add an explicit IPv6 leak policy: block IPv6 for tunneled traffic (WFP/firewall) or disable IPv6 on the Wintun adapter only.
+- Block outgoing IPv6 with temporary WFP filters that end with the process (ADR-0009, ADR-0054).
 - Document the chosen behavior and test it. "IPv6 silently leaks around the tunnel" is a release blocker for a privacy-focused release.
 
 ### 7.6 Privileges and rollback

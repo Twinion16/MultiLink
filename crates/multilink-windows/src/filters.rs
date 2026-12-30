@@ -168,6 +168,8 @@ mod tests {
     #[test]
     fn ipv6_to_the_internet_is_blocked_on_every_adapter() {
         for dns in [false, true] {
+            // An old kind of local address, next to the allowed ones.
+            assert!(!allowed(dns, &packet("fec0::1", ICMPV6, 0, Phone)));
             for interface in [Ours, Phone] {
                 for (protocol, port) in [(TCP, 443), (UDP, 443), (UDP, 53), (UDP, 547), (ICMPV6, 0)]
                 {
