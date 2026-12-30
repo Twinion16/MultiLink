@@ -945,7 +945,7 @@ a valid Authenticode signature.
 
 ## ADR-0049 — The receiver learns how long to wait for a slower path
 
-**Status:** Proposed (2026-12-30). Amends ADR-0035 and ADR-0048.
+**Status:** Accepted (2026-12-30) by both owners. Amends ADR-0035 and ADR-0048.
 **Context:** The receiver gave up a missing packet after 5 ms. With one TCP connection over two links that were 10 ms apart, about 20% of the packets came too late, and the connection stayed at about 0.5 Mbps. At high speed this had not shown, because the timer restarted for every gap. Under loss, those restarts added up to 200 ms.
 **Decision:**
 - The receiver measures how late packets arrive, compared with the first packet that had a higher sequence number. It waits for the largest recent lag plus a quarter, at least the configured 5 ms and at most 200 ms.
@@ -972,7 +972,7 @@ a valid Authenticode signature.
 
 ## ADR-0050 — A lasting queue lowers the speed estimate
 
-**Status:** Proposed (2026-12-30). Amends ADR-0044.
+**Status:** Accepted (2026-12-30) by both owners. Amends ADR-0044.
 **Context:** ADR-0044 lowered the estimate only if a path delivered less than 95% of what it was given. A TCP connection slows down to what a full link delivers, so this condition was never met: a 20 Mbps link kept an estimate of 40 Mbps with a queue of 45 ms, and a download over 50+20 Mbps links stayed at 27 Mbps. The same rule reduced an estimate from 20 to 2.6 Mbps when the delay of a link rose during light traffic, because the packets on their way looked like an overload.
 **Decision:** With a queue or heavy loss, lower the estimate to 95% of the delivery rate if one of these holds:
 - The path delivered less than 80% of what it was given.
@@ -987,7 +987,7 @@ a valid Authenticode signature.
 
 ## ADR-0051 — Linux server without an asynchronous runtime
 
-**Status:** Proposed (2026-12-30)
+**Status:** Accepted (2026-12-30) by both owners.
 **Context:** `TECH_STACK.md` planned `tokio`, `tun`, `tracing`, `axum` and `prometheus` for the server. The engine needs one loop over one UDP socket, one tunnel device, one timer and the stop signals.
 **Decision:**
 - `multilink-server` is a single loop with one `ppoll`. New dependencies are `nix` (MIT; Linux only) and `toml` (MIT OR Apache-2.0).
@@ -1119,9 +1119,9 @@ a valid Authenticode signature.
 | 2026-12-30 | One session per client key | Proposed | ADR-0046; replayed or repeated logins cannot use up sessions |
 | 2026-12-30 | Fixed inner addresses and one MTU for all paths | Accepted | ADR-0047; decided by both owners; no wire change; client and server configuration must agree |
 | 2026-12-30 | Maximum hold time and a larger replay window | Proposed | ADR-0048; amends ADR-0035; simulated evidence only |
-| 2026-12-30 | The receiver learns how long to wait for a slower path | Proposed | ADR-0049; amends ADR-0035 and ADR-0048; no wire change |
-| 2026-12-30 | A lasting queue lowers the speed estimate | Proposed | ADR-0050; amends ADR-0044 |
-| 2026-12-30 | Linux server without an asynchronous runtime | Proposed | ADR-0051; `nix` and `toml`; device rules decided, with two Linux exceptions |
+| 2026-12-30 | The receiver learns how long to wait for a slower path | Accepted | ADR-0049; amends ADR-0035 and ADR-0048; no wire change; decided by both owners |
+| 2026-12-30 | A lasting queue lowers the speed estimate | Accepted | ADR-0050; amends ADR-0044; decided by both owners |
+| 2026-12-30 | Linux server without an asynchronous runtime | Accepted | ADR-0051; `nix` and `toml`; device rules decided, with two Linux exceptions; decided by both owners |
 | 2026-12-30 | Wintun trust policy: missing revocation data gives a warning, a revoked certificate blocks | Accepted | ADR-0002 amendment; decided by both owners |
 | 2026-12-30 | The client configuration names the only DNS server, reached through the tunnel; no fallback | Accepted | ADR-0052; decided by both owners |
 | 2026-12-30 | Windows client: one loop, sockets bound to adapters, DPAPI key files | Proposed | ADR-0052; tested with a fake device and loopback only |

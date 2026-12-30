@@ -5,8 +5,9 @@ use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, bail};
 use multilink_engine::{InnerAddressing, ServerConfig, ServerEngine};
+use multilink_proto::key_text::file_mistake;
 use multilink_proto::{
     DEFAULT_INNER_MTU, MIN_INNER_MTU, PrivateKey, Psk, PublicKey, ResponderConfig,
 };
@@ -18,7 +19,7 @@ pub const CONFIG_VERSION: u32 = 1;
 /// Longest Linux interface name.
 const MAX_INTERFACE_LEN: usize = 15;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfigFile {
     version: u32,
@@ -120,7 +121,10 @@ impl Settings {
     }
 
     fn parse(text: &str, folder: &Path) -> Result<Self> {
-        let file: ConfigFile = toml::from_str(text)?;
+        let file: ConfigFile = toml::from_str(text).map_err(|error| {
+            let start = error.span().map(|span| span.start);
+            Error::msg(file_mistake(text, start, error.message()))
+        })?;
         if file.version != CONFIG_VERSION {
             bail!(
                 "version {} is not supported, expected {CONFIG_VERSION}",
@@ -131,27 +135,28 @@ impl Settings {
         let mut client_names = BTreeMap::new();
         let mut addresses = Vec::new();
         let mut keys = HashSet::new();
-        for client in file.clients {
+        // A name could be a key by mistake, so errors only show the number.
+        for (client, number) in file.clients.into_iter().zip(1..) {
             let name = client.name;
             if name.is_empty() || name.chars().any(char::is_control) {
-                bail!("a client needs a readable name");
+                bail!("client {number} needs a readable name");
             }
             let key = decode_key(&client.public_key)
-                .with_context(|| format!("public key of client '{name}'"))?;
+                .with_context(|| format!("public key of client {number}"))?;
             let key = PublicKey::from_bytes(*key);
             if !keys.insert(key) {
-                bail!("client '{name}' has the same public key as another client");
+                bail!("client {number} has the same public key as another client");
             }
             if !tunnel.is_host(client.address) || client.address == tunnel.address {
                 bail!(
-                    "address {} of client '{name}' is not a free address in {}/{}",
+                    "address {} of client {number} is not a free address in {}/{}",
                     client.address,
                     tunnel.address,
                     tunnel.prefix_len
                 );
             }
-            if client_names.insert(client.address, name.clone()).is_some() {
-                bail!("client '{name}' has the same address as another client");
+            if client_names.insert(client.address, name).is_some() {
+                bail!("client {number} has the same address as another client");
             }
             addresses.push((key, client.address));
         }
@@ -159,8 +164,9 @@ impl Settings {
             bail!("no [[client]] is configured, so nobody could connect");
         }
 
-        let private_key = read_secret(&folder.join(file.private_key_file))?;
-        let psk = read_secret(&folder.join(file.psk_file))?;
+        let private_key = folder.join(file.private_key_file);
+        let private_key = read_secret(&private_key).context("private_key_file")?;
+        let psk = read_secret(&folder.join(file.psk_file)).context("psk_file")?;
         let responder = ResponderConfig {
             local_private_key: PrivateKey::from_bytes(*private_key),
             allowed_clients: addresses.iter().map(|(key, _)| *key).collect(),
@@ -208,14 +214,16 @@ fn parse_tunnel(section: TunnelSection) -> Result<Tunnel> {
     if name.is_empty() || name.len() > MAX_INTERFACE_LEN || !name.chars().all(allowed) {
         bail!("tunnel interface needs 1 to {MAX_INTERFACE_LEN} letters, digits, '-' or '_'");
     }
-    let text = &section.address;
-    let parsed = text.split_once('/').and_then(|(address, prefix)| {
-        let address: Ipv4Addr = address.parse().ok()?;
-        let prefix: u8 = prefix.parse().ok()?;
-        (8..=30).contains(&prefix).then_some((address, prefix))
-    });
+    let parsed = section
+        .address
+        .split_once('/')
+        .and_then(|(address, prefix)| {
+            let address: Ipv4Addr = address.parse().ok()?;
+            let prefix: u8 = prefix.parse().ok()?;
+            (8..=30).contains(&prefix).then_some((address, prefix))
+        });
     let Some((address, prefix_len)) = parsed else {
-        bail!("tunnel address '{text}' must look like 10.77.0.1/24");
+        bail!("the tunnel address must look like 10.77.0.1/24");
     };
     if !(MIN_INNER_MTU..=DEFAULT_INNER_MTU).contains(&section.mtu) {
         bail!("tunnel mtu must be {MIN_INNER_MTU} to {DEFAULT_INNER_MTU}");
@@ -227,7 +235,7 @@ fn parse_tunnel(section: TunnelSection) -> Result<Tunnel> {
         mtu: section.mtu,
     };
     if !tunnel.is_host(address) {
-        bail!("tunnel address '{text}' is not a host address");
+        bail!("tunnel address {address}/{prefix_len} is not a host address");
     }
     Ok(tunnel)
 }
@@ -332,11 +340,11 @@ address = "10.77.0.3"
             ("\"10.77.0.3\"", "\"10.78.0.3\"", "not a free"),
             ("\"10.77.0.3\"", "\"10.77.0.255\"", "not a free"),
             (&"22".repeat(32), &"11".repeat(32), "same public key"),
-            (&"22".repeat(32), "22", "public key of client 'spare'"),
+            (&"22".repeat(32), "22", "public key of client 2"),
             ("max_sessions = 2", "max_sessions = 0", "max_sessions"),
             ("[tunnel]", "[tunnel]\ninterface = \"a/b\"", "interface"),
             ("[tunnel]", "[tunnel]\nmtu = 1500", "mtu"),
-            ("psk.key", "missing.key", "missing.key"),
+            ("psk.key", "missing.key", "psk_file"),
         ];
         for (from, to, reason) in cases {
             let text = valid().replacen(from, to, 1);
@@ -347,6 +355,59 @@ address = "10.77.0.3"
         let nobody = valid();
         let nobody = &nobody[..nobody.find("[[client]]").unwrap()];
         assert!(folder.parse(nobody).is_err());
+    }
+
+    /// The file with the key in every place where it can be pasted.
+    fn with_misplaced_key(file: &str, key: &str) -> Vec<String> {
+        let mut files = Vec::new();
+        for line in file.lines().filter(|line| !line.starts_with('#')) {
+            let places = match line.split_once(" = ") {
+                Some((name, value)) => vec![
+                    format!("{name} = \"{key}\""),
+                    format!("{name} = \"{key}/24\""),
+                    format!("{name} = {key}"),
+                    format!("{name} = [\"{key}\"]"),
+                    format!("{key} = {value}"),
+                    format!("\"{key}, expected a\" = {value}"),
+                    format!("{line}\n{line}\n{key} = 1"),
+                ],
+                None if line.starts_with('[') => {
+                    vec![format!("[{key}]"), format!("[[{key}]]"), key.to_owned()]
+                }
+                None => continue,
+            };
+            // All places at once, so that two sections get the same name.
+            files.extend(places.iter().map(|place| file.replace(line, place)));
+            files.extend(places.iter().map(|place| file.replacen(line, place, 1)));
+        }
+        files
+    }
+
+    #[test]
+    fn a_key_in_the_wrong_place_is_never_shown() {
+        let folder = Folder::new("misplaced");
+        let mut shown = Vec::new();
+        for key in ["5e".repeat(32), "a1b2c3d4".repeat(8), "12345678".repeat(8)] {
+            for file in with_misplaced_key(&valid(), &key) {
+                // A name or label can be any text, so that is no mistake.
+                let Err(error) = folder.parse(&file) else {
+                    continue;
+                };
+                let error = format!("{error:?}");
+                if error.contains(&key[..8]) {
+                    shown.push(error);
+                }
+            }
+        }
+        assert!(shown.is_empty(), "{}: {shown:#?}", shown.len());
+    }
+
+    #[test]
+    fn a_mistake_is_found_by_its_line() {
+        let folder = Folder::new("line");
+        let text = valid().replace("max_sessions = 2", "max_sessions = \"two\"");
+        let error = format!("{:#}", folder.parse(&text).unwrap_err());
+        assert_eq!(error, "line 12: wrong value, expected usize");
     }
 
     #[test]

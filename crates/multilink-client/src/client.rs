@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use multilink_engine::clock::Clock;
 use multilink_engine::{
-    ClientEvent, ClientUdpPoll, ConnectionState, EngineError, UdpClient, WakeReason,
+    ClientEvent, ClientUdpPoll, ConnectionState, CoreEvent, EngineError, UdpClient, WakeReason,
 };
+use multilink_proto::PathAckStatus;
 use serde_json::json;
 
 use crate::config::Settings;
@@ -48,6 +49,8 @@ struct PathState {
     socket_failed: bool,
     /// The last socket error, to log a lasting one only once.
     socket_error: Option<ErrorKind>,
+    /// The server has answered since the socket was opened.
+    answered: bool,
 }
 
 /// A new socket and what it is bound to.
@@ -246,6 +249,10 @@ impl<D: TunnelDevice, N: Networks, W: Write> Client<D, N, W> {
             let link = found.get(index).copied().flatten();
             let path = &self.paths[index];
             if link.is_some() && link == path.link && !path.socket_failed {
+                // An error that returns before this check is the same one.
+                if path.answered {
+                    self.paths[index].socket_error = None;
+                }
                 continue;
             }
             let shared = link.is_some_and(|link| {
@@ -327,6 +334,7 @@ impl<D: TunnelDevice, N: Networks, W: Write> Client<D, N, W> {
             Ok(()) => {
                 let path = &mut self.paths[index];
                 path.socket_failed = false;
+                path.answered = false;
                 if path.link.replace(link) != Some(link) {
                     let details = json!({ "path": index, "interface": link.if_index });
                     self.journal
@@ -375,6 +383,15 @@ impl<D: TunnelDevice, N: Networks, W: Write> Client<D, N, W> {
                 }
                 ClientEvent::SessionLost => {
                     self.last_problem = Some("the connection to the server was lost".to_owned());
+                }
+                ClientEvent::Core(CoreEvent::PathAck {
+                    path_id,
+                    status: PathAckStatus::Accepted,
+                    ..
+                }) => {
+                    if let Some(path) = self.paths.get_mut(usize::from(*path_id)) {
+                        path.answered = true;
+                    }
                 }
                 _ => {}
             }
@@ -576,7 +593,9 @@ pub fn run<D: TunnelDevice, N: Networks, W: Write>(mut client: Client<D, N, W>) 
 mod tests {
     use super::*;
     use crate::config::Config;
-    use multilink_proto::{PrivateKey, Psk};
+    use multilink_engine::{InnerAddressing, ServerConfig, ServerEngine, UdpServer};
+    use multilink_proto::handshake::StaticKeypair;
+    use multilink_proto::{PrivateKey, Psk, ResponderConfig, key_text::encode_key};
     use multilink_windows::FakeDevice;
     use std::net::Ipv4Addr;
 
@@ -590,9 +609,17 @@ mod tests {
 
     fn client(links: [u8; 2]) -> Client<FakeDevice, Fixed, Vec<u8>> {
         // The discard port: nothing answers, which these tests don't need.
+        client_of("127.0.0.1:9", &"11".repeat(32), links)
+    }
+
+    fn client_of(
+        server: &str,
+        public_key: &str,
+        links: [u8; 2],
+    ) -> Client<FakeDevice, Fixed, Vec<u8>> {
         let text = include_str!("../client.example.toml")
-            .replace("REPLACE_WITH_SERVER_PUBLIC_KEY", &"11".repeat(32))
-            .replace("203.0.113.10:51820", "127.0.0.1:9");
+            .replace("REPLACE_WITH_SERVER_PUBLIC_KEY", public_key)
+            .replace("203.0.113.10:51820", server);
         let config = Config::parse(&text).unwrap();
         let settings = config
             .with_keys(PrivateKey::from_bytes([3; 32]), Psk::from_bytes([4; 32]))
@@ -633,6 +660,105 @@ mod tests {
         // The first error shortens the wait, a lasting one does not.
         assert_eq!(now, NETWORK_RECHECK_US + 2 * NETWORK_INTERVAL_US);
         assert_eq!(logged(&client, "path_socket_error"), 1);
+    }
+
+    /// A client and a real server over loopback, with simulated time.
+    struct Connected {
+        client: Client<FakeDevice, Fixed, Vec<u8>>,
+        server: UdpServer,
+        now: u64,
+    }
+
+    impl Connected {
+        fn new() -> Self {
+            let pair = |byte| StaticKeypair::from_private(PrivateKey::from_bytes([byte; 32]));
+            let (own, server) = (pair(3).unwrap(), pair(5).unwrap());
+            let responder =
+                ResponderConfig::new(&server, vec![own.public], Psk::from_bytes([4; 32]));
+            let address = Ipv4Addr::new(10, 77, 0, 2);
+            let addressing =
+                InnerAddressing::assigned(Ipv4Addr::new(10, 77, 0, 1), [(own.public, address)]);
+            let engine = ServerEngine::new(ServerConfig::new(responder, addressing, "server"));
+            let key = encode_key(server.public.as_bytes());
+            let server = UdpServer::bind_loopback(engine.unwrap()).unwrap();
+            let address = server.local_addr().unwrap().to_string();
+            let mut connected = Self {
+                client: client_of(&address, &key, [1, 2]),
+                server,
+                now: 0,
+            };
+            connected.run_until_ready();
+            connected
+        }
+
+        fn run_until(&mut self, end: u64) {
+            while self.now < end {
+                self.now += 5_000;
+                self.server.poll(self.now).unwrap();
+                self.client.turn(self.now).unwrap();
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+
+        /// Until the server has answered on both paths.
+        fn run_until_ready(&mut self) {
+            for _ in 0..2_000 {
+                self.run_until(self.now + 5_000);
+                let status = self.client.status(self.now);
+                if status.paths.iter().all(|path| path.health == Some("ready")) {
+                    return;
+                }
+            }
+            panic!("not ready: {:?}", self.client.status(self.now));
+        }
+
+        /// Path 1 reports an error. Returns whether it was logged, which has
+        /// to be the same as whether the networks are checked soon.
+        fn fail(&mut self) -> bool {
+            let before = logged(&self.client, "path_socket_error");
+            let next = self.now + NETWORK_INTERVAL_US;
+            self.client.next_networks_us = next;
+            let poll = ClientUdpPoll {
+                path_errors: vec![(1, ErrorKind::NetworkDown)],
+                ..ClientUdpPoll::default()
+            };
+            self.client.handle(Ok(poll), self.now);
+            let is_logged = logged(&self.client, "path_socket_error") > before;
+            let soon = self.client.next_networks_us == self.now + NETWORK_RECHECK_US;
+            assert!(soon == is_logged && (soon || self.client.next_networks_us == next));
+            is_logged
+        }
+    }
+
+    #[test]
+    fn the_same_error_after_a_recovery_is_a_new_one() {
+        let mut connected = Connected::new();
+        for _ in 0..2 {
+            assert!(connected.fail());
+            connected.run_until(connected.now + NETWORK_RECHECK_US);
+            connected.run_until_ready();
+            connected.run_until(connected.now + 2 * NETWORK_INTERVAL_US);
+        }
+    }
+
+    #[test]
+    fn an_error_that_returns_at_once_is_still_the_same() {
+        let mut connected = Connected::new();
+        assert!(connected.fail());
+        for _ in 0..3 {
+            // The new socket works for a moment, until the next check.
+            connected.run_until(connected.client.next_networks_us);
+            connected.run_until_ready();
+            assert!(!connected.fail());
+        }
+        // Without an answer of the server, the path does not work either.
+        connected.run_until(connected.client.next_networks_us);
+        let end = connected.now + 2 * NETWORK_INTERVAL_US;
+        while connected.now < end {
+            connected.now += 5_000;
+            connected.client.turn(connected.now).unwrap();
+        }
+        assert!(!connected.fail());
     }
 
     #[test]
