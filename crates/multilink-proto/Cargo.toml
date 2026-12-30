@@ -9,7 +9,7 @@ authors.workspace = true
 getrandom.workspace = true
 sha2.workspace = true
 snow.workspace = true
-zeroize.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 criterion.workspace = true

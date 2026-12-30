@@ -1,0 +1,34 @@
+# MultiLink client configuration for Windows.
+#
+# The two secret files are encrypted for this computer. Never put a secret
+# into this file. The server configuration has to list this client's public
+# key with the same tunnel address.
+
+version = 1
+
+# Address of the server, not a name: the client needs it before any DNS works.
+server = "203.0.113.10:51820"
+server_public_key = "REPLACE_WITH_SERVER_PUBLIC_KEY"
+
+# Relative paths start at the folder of this file.
+private_key_file = "client.key.dpapi"
+psk_file = "psk.dpapi"
+
+[tunnel]
+address = "10.77.0.2/24"
+mtu = 1400
+# The only DNS server while connected. It is reached through the tunnel.
+dns = "9.9.9.9"
+
+# One section per network, up to 8. The adapter is its Windows name or LUID.
+[[path]]
+name = "Phone 1"
+adapter = "Ethernet 3"
+
+[[path]]
+name = "Home Wi-Fi"
+adapter = "Wi-Fi"
+# Used only when the other paths fail.
+backup = true
+# Highest upload speed. Leave it out if you don't know it.
+max_upload_mbps = 40

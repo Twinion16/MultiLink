@@ -7,41 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use zeroize::{Zeroize, Zeroizing};
 
-pub const KEY_BYTES: usize = 32;
-
-/// Encode key bytes as lower-case hexadecimal.
-pub fn encode_key(bytes: &[u8; KEY_BYTES]) -> Zeroizing<String> {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = Zeroizing::new(String::with_capacity(KEY_BYTES * 2));
-    for byte in bytes {
-        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    text
-}
-
-/// Decode a key. Errors never repeat the input: it may be a secret.
-pub fn decode_key(text: &str) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
-    let digits = text.trim().as_bytes();
-    if digits.len() != KEY_BYTES * 2 {
-        bail!("a key has {} hexadecimal characters", KEY_BYTES * 2);
-    }
-    let mut key = Zeroizing::new([0; KEY_BYTES]);
-    for (byte, pair) in key.iter_mut().zip(digits.as_chunks::<2>().0) {
-        *byte = hex_digit(pair[0])? << 4 | hex_digit(pair[1])?;
-    }
-    if key.iter().all(|&byte| byte == 0) {
-        bail!("the key is all zeros");
-    }
-    Ok(key)
-}
-
-fn hex_digit(digit: u8) -> Result<u8> {
-    match char::from(digit).to_digit(16) {
-        Some(value) => Ok(value as u8),
-        None => bail!("a key contains only the characters 0-9 and a-f"),
-    }
-}
+pub use multilink_proto::key_text::{KEY_BYTES, decode_key, encode_key};
 
 /// Read a secret key file that only its owner can access.
 pub fn read_secret(path: &Path) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
@@ -85,39 +51,4 @@ fn check_private(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn check_private(_path: &Path) -> Result<()> {
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_survive_a_round_trip() {
-        let mut key = [0; KEY_BYTES];
-        for (index, byte) in key.iter_mut().enumerate() {
-            *byte = index as u8 * 7;
-        }
-        let text = encode_key(&key);
-        assert_eq!(*decode_key(&text).unwrap(), key);
-        assert_eq!(
-            *decode_key(&format!("  {}\r\n", text.to_uppercase())).unwrap(),
-            key
-        );
-    }
-
-    #[test]
-    fn bad_keys_are_refused_without_repeating_them() {
-        let secret = "12345678901234567890123456789012345678901234567890123456789012zz";
-        for bad in [
-            "",
-            "abc",
-            &secret[..63],
-            secret,
-            &"é".repeat(32),
-            &"0".repeat(64),
-        ] {
-            let error = format!("{:#}", decode_key(bad).unwrap_err());
-            assert!(bad.len() < 4 || !error.contains(bad), "{error}");
-        }
-    }
 }

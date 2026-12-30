@@ -27,6 +27,7 @@ Do not replace this with a Plexo-style download manager, a proxy, or a simulator
 | `crates/multilink-cli` | `multilink` binary: `discover`, `doctor`, `probe` | Read-only; no privileged commands |
 | `crates/multilink-proto` | Wire codec, `snow` `IKpsk2` wrapper, replay, transport, reorder, WDRR scheduler | Pure library; no OS I/O; shared by client/server/simulator |
 | `crates/multilink-sim` | Seeded virtual-clock simulator and 12 scenarios | Simulator-only feedback/metrics; label all results **simulated** |
+| `crates/multilink-client` | Windows client loop: config, DPAPI key files, sockets bound to adapters, reconnect, status | Takes a ready `TunnelDevice`; never creates an adapter or changes Windows settings; loop also compiles and is tested on Linux |
 | Planned M3+ | Portable client/server session/engine core, Linux server (`multilink-server`), UDP transport adapters, TUN/Wintun adapters, Windows service, desktop UI | Do not create Windows/priviliged integration before gates |
 
 ## Boundaries and separation rules

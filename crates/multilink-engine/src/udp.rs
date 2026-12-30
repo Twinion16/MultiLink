@@ -14,6 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use crate::client::{ClientEngine, ClientEvent, ClientMetrics, ClientOutput, ConnectionState};
 use crate::error::EngineError;
 use crate::server::{ServerEngine, ServerEvent, ServerMetrics, ServerOutput};
+use crate::session::ip_to_mapped_bytes;
 
 const MAX_DATAGRAMS_PER_POLL: usize = 1024;
 const RECV_BUF_LEN: usize = 65_536;
@@ -91,6 +92,34 @@ impl UdpClient {
             engine,
             server_addr,
             sockets: socket_map,
+        })
+    }
+
+    /// Build a UDP client while some networks are missing. A path without a
+    /// socket stays closed until [`Self::replace_socket`].
+    pub fn from_open_paths(
+        mut engine: ClientEngine,
+        server_addr: SocketAddr,
+        sockets: Vec<(u8, UdpSocket)>,
+    ) -> io::Result<Self> {
+        let mut map = BTreeMap::new();
+        for (path_id, socket) in sockets {
+            socket.set_nonblocking(true)?;
+            map.insert(path_id, socket);
+        }
+        let configured = engine.configured_path_ids();
+        if let Some(&path_id) = map.keys().find(|path_id| !configured.contains(path_id)) {
+            return Err(engine_io(EngineError::UnknownPath(path_id)));
+        }
+        for path_id in configured {
+            if !map.contains_key(&path_id) {
+                engine.close_path(path_id, 0).map_err(engine_io)?;
+            }
+        }
+        Ok(Self {
+            engine,
+            server_addr,
+            sockets: map,
         })
     }
 
@@ -199,6 +228,33 @@ impl UdpClient {
     /// Use a closed path again from the next `poll`.
     pub fn open_path(&mut self, path_id: u8, now_us: u64) -> io::Result<()> {
         self.engine.open_path(path_id, now_us).map_err(engine_io)
+    }
+
+    /// Use a new socket for a path, because its network came back or changed
+    /// its address. The session continues.
+    pub fn replace_socket(
+        &mut self,
+        path_id: u8,
+        socket: UdpSocket,
+        if_index: u32,
+        mtu: u16,
+        now_us: u64,
+    ) -> io::Result<()> {
+        socket.set_nonblocking(true)?;
+        let local_ip = ip_to_mapped_bytes(socket.local_addr()?.ip());
+        self.engine
+            .move_path(path_id, if_index, local_ip, mtu, now_us)
+            .map_err(engine_io)?;
+        self.sockets.insert(path_id, socket);
+        Ok(())
+    }
+
+    /// Close a path whose network is gone, together with its socket. The last
+    /// open path cannot be removed.
+    pub fn remove_path(&mut self, path_id: u8, now_us: u64) -> io::Result<ClientUdpPoll> {
+        let poll = self.close_path(path_id, now_us)?;
+        self.sockets.remove(&path_id);
+        Ok(poll)
     }
 
     /// Send SESSION_CLOSE if connected and stop the engine.

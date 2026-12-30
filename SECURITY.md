@@ -153,6 +153,7 @@ Rules:
 - Client private key and PSK are encrypted with DPAPI **machine scope**, because the service runs as LocalSystem and must start without a user logged in.
 - The encrypted blob lives in `%ProgramData%\MultiLink\secrets\` with an ACL granting only SYSTEM and Administrators.
 - The service never sends private keys or the PSK over IPC. It can return the public key and fingerprint.
+- `multilink-client` writes these files so that only SYSTEM, Administrators and the creating account can open them. It does not check the ACL when it reads a file, and the installer still has to protect the folder.
 - A local administrator can decrypt machine-scope DPAPI. This is documented; it is not a bug.
 
 **Linux:**
@@ -357,16 +358,17 @@ Options:
 
 | Mode | Behavior | Leak risk |
 |---|---|---|
-| `tunnel` (default) | Wintun DNS points to the server proxy `10.77.0.1`; strict mode adds NRPT/firewall/WFP rules | Low if strict mode works; medium otherwise |
+| `tunnel` (default) | Wintun DNS points to the DNS server of the client configuration, reached through the tunnel (ADR-0052); strict mode adds NRPT/firewall/WFP rules | Low if strict mode works; medium otherwise |
 | `system` | Leave DNS unchanged; document the leak | High |
-| `block` | Block DNS on physical interfaces while connected; fail closed | Low, but breaks resolution if the proxy is down |
+| `block` | Block DNS on physical interfaces while connected; fail closed | Low, but breaks resolution if the DNS server is down |
 
 Planned v1 behavior:
 
 - Default to `tunnel`.
 - Show a clear warning if the user selects `system`.
 - Implement a strict mode that forces DNS through the tunnel using the least invasive working mechanism (NRPT, Windows Firewall, or WFP), tested on build 26200.
-- The server DNS proxy forwards to a configurable upstream and does not log query contents by default.
+- Never fall back to another DNS server while connected. The configured address is checked when the configuration is loaded (implemented in `multilink-client`).
+- The server has no DNS proxy. The configured DNS server sees the queries.
 - Test with a local authoritative resolver and packet capture; do not rely on a third-party "DNS leak test" website alone.
 
 ### 11.2 IPv6

@@ -48,8 +48,10 @@ pub struct ClientPathConfig {
     pub mtu: u16,
     /// Human-readable diagnostic label (no secrets).
     pub label: String,
-    /// Initial scheduler capacity assumption in bits per second.
+    /// Highest upload speed assumed for this path in bits per second.
     pub capacity_bps: u64,
+    /// Speed assumed until the path has been measured.
+    pub initial_bps: u64,
     /// Initial scheduler base RTT assumption in microseconds.
     pub base_rtt_us: u64,
     /// Whether the scheduler treats this path as a backup.
@@ -66,6 +68,7 @@ impl ClientPathConfig {
             mtu: DEFAULT_INNER_MTU,
             label: format!("path-{path_id}"),
             capacity_bps,
+            initial_bps: capacity_bps,
             base_rtt_us,
             backup: false,
         }
@@ -86,13 +89,19 @@ impl ClientPathConfig {
         self
     }
 
+    /// Start below the highest speed and grow with use.
+    pub fn starting_at(mut self, initial_bps: u64) -> Self {
+        self.initial_bps = initial_bps;
+        self
+    }
+
     /// Mark this path as a backup path.
     pub fn as_backup(mut self, backup: bool) -> Self {
         self.backup = backup;
         self
     }
 
-    fn validate(&self) -> Result<(), EngineError> {
+    pub(crate) fn validate(&self) -> Result<(), EngineError> {
         if usize::from(self.path_id) >= MAX_PATHS {
             return Err(EngineError::InvalidConfig(format!(
                 "path_id {} is outside 0..{}",
@@ -111,7 +120,7 @@ impl ClientPathConfig {
                 self.path_id
             )));
         }
-        if self.capacity_bps == 0 {
+        if self.capacity_bps == 0 || self.initial_bps == 0 {
             return Err(EngineError::InvalidConfig(format!(
                 "path {} capacity must be non-zero",
                 self.path_id

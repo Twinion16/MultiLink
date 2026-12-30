@@ -12,6 +12,7 @@
 
 mod addressing;
 pub mod client;
+pub mod clock;
 pub mod config;
 mod device;
 pub mod error;

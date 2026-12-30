@@ -1,0 +1,23 @@
+[package]
+name = "multilink-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+multilink-engine = { path = "../multilink-engine", version = "0.1.0" }
+multilink-proto.workspace = true
+multilink-windows = { path = "../multilink-windows", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
+
+[target.'cfg(windows)'.dependencies]
+multilink-core.workspace = true
+windows-sys = { workspace = true, features = [
+  "Win32_Security", "Win32_Security_Authorization",
+  "Win32_Security_Cryptography", "Win32_Storage_FileSystem",
+] }

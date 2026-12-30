@@ -294,6 +294,7 @@ impl SessionCore {
 
     /// Configure a client path. It carries data once the server accepts it.
     pub(crate) fn configure_path(&mut self, config: ClientPathConfig, now_us: u64) {
+        self.unregister_path(config.path_id);
         let runtime = self.paths.entry(config.path_id).or_default();
         runtime.reset();
         runtime.setup = Some(PathSetup {
@@ -553,6 +554,7 @@ impl SessionCore {
             let path = &setup.config;
             runtime.mtu = Some(path.mtu.min(server_mtu));
             let config = PathConfig::new(path_id, path.capacity_bps, path.base_rtt_us)
+                .with_initial_rate(path.initial_bps)
                 .with_backup(path.backup);
             if !runtime.registered {
                 self.add_path(config, now_us)?;
@@ -1240,7 +1242,7 @@ fn append_reorder_steps(steps: Vec<ReorderStep>, output: &mut CoreOutput) {
     }
 }
 
-fn ip_to_mapped_bytes(ip: IpAddr) -> [u8; 16] {
+pub(crate) fn ip_to_mapped_bytes(ip: IpAddr) -> [u8; 16] {
     match ip {
         IpAddr::V4(v4) => {
             let mut out = [0u8; 16];

@@ -250,6 +250,32 @@ impl ClientEngine {
         Ok(())
     }
 
+    /// The socket of a path was replaced: tell the server about the new
+    /// address. The path carries no data until the server has answered. A
+    /// closed path is opened. The session continues on the other paths.
+    pub fn move_path(
+        &mut self,
+        path_id: u8,
+        if_index: u32,
+        local_ip: [u8; 16],
+        mtu: u16,
+        now_us: u64,
+    ) -> Result<(), EngineError> {
+        let mut path = self.configured_path(path_id)?.clone();
+        path.if_index = if_index;
+        path.local_ip = local_ip;
+        path.mtu = mtu;
+        path.validate()?;
+        if let Some(old) = self.config.paths.iter_mut().find(|p| p.path_id == path_id) {
+            *old = path.clone();
+        }
+        self.closed_paths.remove(&path_id);
+        if let ClientState::Connected(core) = &mut self.state {
+            core.configure_path(path, now_us);
+        }
+        Ok(())
+    }
+
     /// Feed one datagram received on the local socket for `ingress_path`.
     pub fn handle_datagram(
         &mut self,

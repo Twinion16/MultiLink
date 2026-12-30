@@ -9,6 +9,7 @@
 pub mod codec;
 pub mod error;
 pub mod handshake;
+pub mod key_text;
 pub mod reorder;
 pub mod replay;
 pub mod scheduler;
