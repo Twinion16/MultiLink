@@ -2,6 +2,8 @@ name: Diagnose failover pause
 
 # Temporary diagnostic workflow. Remove before merging the failover fix.
 on:
+  push:
+    branches: [fix/failover-pause]
   workflow_dispatch:
     inputs:
       alone_runs:
@@ -33,6 +35,9 @@ jobs:
         run: cargo test --release --no-run -p multilink-server --test netns
       - name: Run the failover test
         shell: bash
+        env:
+          ALONE_RUNS: ${{ inputs.alone_runs || '25' }}
+          SUITE_RUNS: ${{ inputs.suite_runs || '25' }}
         run: |
           mkdir -p diag
           sudo modprobe -a tun sch_netem nf_tables
@@ -50,10 +55,10 @@ jobs:
             set -e
             echo "=== RUN mode=${mode} index=${index} exit=${status} end_ms=$(date +%s%3N) ==="
           }
-          for i in $(seq 1 "${{ inputs.alone_runs }}"); do
+          for i in $(seq 1 "$ALONE_RUNS"); do
             run_case alone "$i"
           done
-          for i in $(seq 1 "${{ inputs.suite_runs }}"); do
+          for i in $(seq 1 "$SUITE_RUNS"); do
             run_case suite "$i"
           done
       - name: Keep the raw logs
