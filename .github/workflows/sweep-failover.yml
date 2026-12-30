@@ -3,7 +3,7 @@ name: Sweep failover cut offsets
 # Temporary diagnostic workflow. Remove before PR #32 is ready.
 on:
   push:
-    branches: [fix/failover-pause]
+    branches: [exp/m5-fast-probes]
 
 permissions:
   contents: read
