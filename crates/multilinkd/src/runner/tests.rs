@@ -123,6 +123,8 @@ struct Controls {
     networks: Mutex<Vec<Option<Network>>>,
     /// How often the service looked for them.
     looks: AtomicUsize,
+    /// How often the journal was opened.
+    opens: AtomicUsize,
     created: AtomicUsize,
     create_fails: AtomicBool,
     panics: AtomicBool,
@@ -153,6 +155,9 @@ impl Machine for TestMachine {
         Ok(self.0.world.values())
     }
     fn open(&self) -> Result<Session<World>, Failure> {
+        self.0.opens.fetch_add(1, Ordering::SeqCst);
+        // Other threads get a chance to come too early.
+        std::thread::sleep(Duration::from_millis(5));
         Session::open(self.0.world.clone(), &self.0.folder)
     }
     fn create(&self, warn: &mut dyn FnMut(&str)) -> io::Result<TestAdapter> {
@@ -274,6 +279,7 @@ impl Test {
             text: Mutex::new(text),
             networks: Mutex::new(vec![phone(0), phone(1)]),
             looks: AtomicUsize::new(0),
+            opens: AtomicUsize::new(0),
             created: AtomicUsize::new(0),
             create_fails: AtomicBool::new(false),
             panics: AtomicBool::new(false),
@@ -661,4 +667,75 @@ fn a_stop_request_while_connecting_creates_no_connection() {
     assert_eq!(test.status().last_error, None);
     assert_eq!(test.controls.created.load(Ordering::SeqCst), 0);
     test.assert_clean();
+}
+
+/// They all find out that something may be left. One of them has to deal with
+/// it, because a slower one could be late and meet a connection.
+#[test]
+fn overlapping_plans_recover_only_once() {
+    let test = Test::new();
+    let opens = || test.controls.opens.load(Ordering::SeqCst);
+    for _ in 0..20 {
+        let runner = Runner::new(
+            TestMachine(Arc::clone(&test.controls)),
+            Log::new(io::sink()),
+        );
+        let before = opens();
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    runner.draft().unwrap();
+                });
+            }
+        });
+        assert_eq!(opens() - before, 1);
+    }
+}
+
+#[test]
+fn a_late_recovery_does_not_touch_a_live_connection() {
+    let test = Test::new();
+    let runner = Runner::new(
+        TestMachine(Arc::clone(&test.controls)),
+        Log::new(io::sink()),
+    );
+    let draft = runner.draft().unwrap();
+    let opens = || test.controls.opens.load(Ordering::SeqCst);
+    let control = Control::default();
+    std::thread::scope(|scope| {
+        let connection = scope.spawn(|| runner.run(&draft, &control));
+        let is_connected = || {
+            test.controls
+                .world
+                .values()
+                .contains_key(&Key::BlockIpv6(ADAPTER))
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !is_connected() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The last change comes a little later.
+        std::thread::sleep(Duration::from_millis(100));
+        let (values, before) = (test.controls.world.values(), opens());
+        let results = [runner.recover(), runner.draft().map(drop)];
+        let after = (test.controls.world.values(), opens());
+        // Before any check, or a failure would wait here forever.
+        control.stop().unwrap();
+        connection.join().unwrap().unwrap();
+
+        assert!(values.contains_key(&Key::BlockIpv6(ADAPTER)));
+        assert_eq!(after, (values, before));
+        for result in results {
+            assert!(result.unwrap_err().message.contains("connected already"));
+        }
+    });
+    // The simulated device leaves its adapter behind, with its first values.
+    test.controls.world.unplug(ADAPTER);
+    test.assert_clean();
+    // Afterwards everything works again, without another recovery.
+    let before = opens();
+    runner.draft().unwrap();
+    assert_eq!(opens(), before);
 }

@@ -6,7 +6,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;
 use multilink_client::Client;
@@ -75,6 +75,8 @@ enum Left<S: System> {
     /// Some changes could not be undone. This process can remember more about
     /// them than the journal.
     Changes(Shared<S>),
+    /// A connection uses the journal, so nobody else may open it.
+    InUse,
 }
 
 struct Prepared {
@@ -92,16 +94,25 @@ impl<M: Machine> Runner<M> {
         }
     }
 
-    /// The session for the network changes, without anything left in it.
-    fn session(&self) -> Result<Shared<M::System>, Refusal> {
-        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Left::Changes(session) = &*left {
-            lock(session).cleanup().map_err(not_undone)?;
+    fn left(&self) -> MutexGuard<'_, Left<M::System>> {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Undo what is left and open the journal. The caller holds the lock from
+    /// its own checks until it has stored what comes next.
+    fn open(&self, left: &mut Left<M::System>) -> Result<Session<M::System>, Refusal> {
+        match left {
+            Left::InUse => {
+                let why = "MultiLink is connected already. Disconnect first";
+                return Err(Refusal::new(ErrorCode::ValidationError, why));
+            }
+            Left::Changes(session) => lock(session).cleanup().map_err(not_undone)?,
+            Left::Unknown | Left::Nothing => {}
         }
         *left = Left::Unknown;
         let session = self.machine.open().map_err(not_undone)?;
         *left = Left::Nothing;
-        Ok(Arc::new(Mutex::new(session)))
+        Ok(session)
     }
 
     /// Everything about a connection that can be known without changing
@@ -217,22 +228,31 @@ impl<M: Machine> Platform for Runner<M> {
     }
 
     fn recover(&self) -> Result<(), Refusal> {
-        self.session().map(drop)
+        self.open(&mut self.left()).map(drop)
     }
 
     fn draft(&self) -> Result<Draft, Refusal> {
         // Our own old routes would look like those of another VPN.
-        let left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_clean = matches!(*left, Left::Nothing);
-        drop(left);
-        if !is_clean {
-            self.recover()?;
+        let mut left = self.left();
+        if !matches!(*left, Left::Nothing) {
+            self.open(&mut left)?;
         }
+        drop(left);
         self.prepare().map(|prepared| prepared.draft)
     }
 
     fn run(&self, draft: &Draft, control: &Control) -> Result<(), Refusal> {
-        let session = self.session()?;
+        let session = {
+            let mut left = self.left();
+            let session = Arc::new(Mutex::new(self.open(&mut left)?));
+            *left = Left::InUse;
+            session
+        };
+        // At the end, also after a panic. What is left must not be forgotten.
+        let _in_use = InUse {
+            session: Arc::clone(&session),
+            left: &self.left,
+        };
         let prepared = self.prepare()?;
         if prepared.draft != *draft {
             return Err(outdated());
@@ -240,27 +260,25 @@ impl<M: Machine> Platform for Runner<M> {
         if control.is_stopped() {
             return Ok(());
         }
-        // Also after a panic, what is left must not be forgotten.
-        let _keep = Keep {
-            session: Arc::clone(&session),
-            left: &self.left,
-        };
         self.connect(prepared, &session, control)
     }
 }
 
-/// Keeps the session at the end if something could not be undone.
-struct Keep<'a, S: System> {
+/// Gives the journal back at the end, and keeps the session if something could
+/// not be undone.
+struct InUse<'a, S: System> {
     session: Shared<S>,
     left: &'a Mutex<Left<S>>,
 }
 
-impl<S: System> Drop for Keep<'_, S> {
+impl<S: System> Drop for InUse<'_, S> {
     fn drop(&mut self) {
-        if lock(&self.session).pending() > 0 {
-            let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
-            *left = Left::Changes(Arc::clone(&self.session));
-        }
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_clean = lock(&self.session).pending() == 0;
+        *left = match is_clean {
+            true => Left::Nothing,
+            false => Left::Changes(Arc::clone(&self.session)),
+        };
     }
 }
 
