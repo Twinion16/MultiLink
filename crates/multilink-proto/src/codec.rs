@@ -18,6 +18,10 @@ pub const PING_PAYLOAD_LEN: usize = 56;
 pub const PONG_PAYLOAD_LEN: usize = 72;
 /// Fixed payload length of `PATH_ACK` in bytes.
 pub const PATH_ACK_PAYLOAD_LEN: usize = 30;
+/// Fixed payload length of `PATH_CHALLENGE` in bytes.
+pub const PATH_CHALLENGE_PAYLOAD_LEN: usize = 8;
+/// Fixed payload length of `PATH_RESPONSE` in bytes.
+pub const PATH_RESPONSE_PAYLOAD_LEN: usize = 8;
 /// Minimum payload length of `SESSION_CLOSE` and `ERROR` (fixed fields + text length).
 pub const CONTROL_TEXT_HEADER_LEN: usize = 6;
 /// Minimum encrypted ciphertext length: AEAD tag + inner header.
@@ -233,8 +237,10 @@ impl Capabilities {
     pub const FEC: u32 = 1 << 2;
     /// Redundant scheduling mode supported.
     pub const REDUNDANT: u32 = 1 << 3;
+    /// Path validation (`PATH_CHALLENGE`/`PATH_RESPONSE`) supported.
+    pub const PATH_VALIDATION: u32 = 1 << 4;
     /// Capability bits required from a v1 client.
-    pub const V1_CLIENT: Self = Self(Self::IPV4);
+    pub const V1_CLIENT: Self = Self(Self::IPV4 | Self::PATH_VALIDATION);
 
     /// Raw bitmask.
     pub const fn bits(self) -> u32 {
@@ -295,6 +301,10 @@ pub enum Body {
     PathHello(PathHello),
     /// Path registration response.
     PathAck(PathAck),
+    /// Challenge sent to an unvalidated path address.
+    PathChallenge(PathChallenge),
+    /// Response proving reachability of an unvalidated path address.
+    PathResponse(PathResponse),
     /// Intentionally remove a path.
     PathClose,
     /// Close the session.
@@ -315,6 +325,8 @@ pub enum InnerType {
     PathClose = 5,
     SessionClose = 6,
     Error = 7,
+    PathChallenge = 9,
+    PathResponse = 10,
 }
 
 impl InnerType {
@@ -330,6 +342,8 @@ impl InnerType {
             6 => Ok(Self::SessionClose),
             7 => Ok(Self::Error),
             8 => Err(CodecError::ReservedInnerType(8)),
+            9 => Ok(Self::PathChallenge),
+            10 => Ok(Self::PathResponse),
             other => Err(CodecError::InvalidInnerType(other)),
         }
     }
@@ -350,6 +364,8 @@ impl InnerType {
             Self::PathClose => "PATH_CLOSE",
             Self::SessionClose => "SESSION_CLOSE",
             Self::Error => "ERROR",
+            Self::PathChallenge => "PATH_CHALLENGE",
+            Self::PathResponse => "PATH_RESPONSE",
         }
     }
 }
@@ -363,6 +379,8 @@ impl Body {
             Self::Pong(_) => InnerType::Pong,
             Self::PathHello(_) => InnerType::PathHello,
             Self::PathAck(_) => InnerType::PathAck,
+            Self::PathChallenge(_) => InnerType::PathChallenge,
+            Self::PathResponse(_) => InnerType::PathResponse,
             Self::PathClose => InnerType::PathClose,
             Self::SessionClose(_) => InnerType::SessionClose,
             Self::Error(_) => InnerType::Error,
@@ -391,6 +409,8 @@ impl Body {
             Self::Pong(pong) => Ok(pong.encode_payload()),
             Self::PathHello(hello) => hello.encode_payload(),
             Self::PathAck(ack) => Ok(ack.encode_payload()),
+            Self::PathChallenge(challenge) => Ok(challenge.encode_payload()),
+            Self::PathResponse(response) => Ok(response.encode_payload()),
             Self::PathClose => Ok(Vec::new()),
             Self::SessionClose(close) => close.encode_payload(),
             Self::Error(error) => error.encode_payload(),
@@ -410,6 +430,12 @@ impl Body {
             InnerType::Pong => Ok(Self::Pong(Pong::decode_payload(payload)?)),
             InnerType::PathHello => Ok(Self::PathHello(PathHello::decode_payload(payload)?)),
             InnerType::PathAck => Ok(Self::PathAck(PathAck::decode_payload(payload)?)),
+            InnerType::PathChallenge => {
+                Ok(Self::PathChallenge(PathChallenge::decode_payload(payload)?))
+            }
+            InnerType::PathResponse => {
+                Ok(Self::PathResponse(PathResponse::decode_payload(payload)?))
+            }
             InnerType::PathClose => {
                 if !payload.is_empty() {
                     return Err(CodecError::NonEmptyPayload {
@@ -695,6 +721,56 @@ impl PathHello {
             mtu,
             label,
         })
+    }
+}
+
+/// `PATH_CHALLENGE` body (8-byte token).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PathChallenge {
+    pub token: [u8; PATH_CHALLENGE_PAYLOAD_LEN],
+}
+
+impl std::fmt::Debug for PathChallenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PathChallenge([redacted])")
+    }
+}
+
+impl PathChallenge {
+    fn encode_payload(self) -> Vec<u8> {
+        self.token.to_vec()
+    }
+
+    fn decode_payload(payload: &[u8]) -> Result<Self, CodecError> {
+        require_len(payload, PATH_CHALLENGE_PAYLOAD_LEN)?;
+        let mut token = [0u8; PATH_CHALLENGE_PAYLOAD_LEN];
+        token.copy_from_slice(payload);
+        Ok(Self { token })
+    }
+}
+
+/// `PATH_RESPONSE` body (8-byte token).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PathResponse {
+    pub token: [u8; PATH_RESPONSE_PAYLOAD_LEN],
+}
+
+impl std::fmt::Debug for PathResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PathResponse([redacted])")
+    }
+}
+
+impl PathResponse {
+    fn encode_payload(self) -> Vec<u8> {
+        self.token.to_vec()
+    }
+
+    fn decode_payload(payload: &[u8]) -> Result<Self, CodecError> {
+        require_len(payload, PATH_RESPONSE_PAYLOAD_LEN)?;
+        let mut token = [0u8; PATH_RESPONSE_PAYLOAD_LEN];
+        token.copy_from_slice(payload);
+        Ok(Self { token })
     }
 }
 
@@ -1178,6 +1254,8 @@ mod tests {
                 code: ErrorCode::RateLimited,
                 text: "slow down".to_owned(),
             }),
+            Body::PathChallenge(PathChallenge { token: [1; 8] }),
+            Body::PathResponse(PathResponse { token: [2; 8] }),
         ]
     }
 
@@ -1231,6 +1309,12 @@ mod tests {
             InnerPacket::new(2, 0, hello).encode().unwrap().len(),
             INNER_HEADER_LEN + 24 + 5
         );
+        for body in &sample_bodies()[8..] {
+            assert_eq!(
+                InnerPacket::new(2, 0, body.clone()).encode().unwrap().len(),
+                INNER_HEADER_LEN + 8
+            );
+        }
     }
 
     #[test]
@@ -1467,10 +1551,10 @@ mod tests {
         );
         // Unknown inner types.
         let mut bad_type = valid.clone();
-        bad_type[0] = 9;
+        bad_type[0] = 11;
         assert_eq!(
             InnerPacket::decode(&bad_type),
-            Err(CodecError::InvalidInnerType(9))
+            Err(CodecError::InvalidInnerType(11))
         );
         let mut rekey = valid;
         rekey[0] = 8;
@@ -1519,6 +1603,11 @@ mod tests {
             .encode()
             .unwrap();
         assert!(InnerPacket::decode(&ack[..INNER_HEADER_LEN + PATH_ACK_PAYLOAD_LEN - 1]).is_err());
+        for body in [sample_bodies()[8].clone(), sample_bodies()[9].clone()] {
+            let encoded = InnerPacket::new(2, 0, body).encode().unwrap();
+            assert_eq!(encoded.len(), INNER_HEADER_LEN + 8);
+            assert!(InnerPacket::decode(&encoded[..INNER_HEADER_LEN + 7]).is_err());
+        }
     }
 
     #[test]

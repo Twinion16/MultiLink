@@ -26,6 +26,16 @@ fn base_config() -> SimConfig {
         .with_heartbeats(false)
 }
 
+#[test]
+fn validation_uses_four_encrypted_controls_before_the_first_ack() {
+    let mut config = base_config();
+    config.source = None;
+    let report = simulate(&config, DEFAULT_SEED).unwrap();
+    assert_eq!(report.paths[0].path_hellos_sent, 1);
+    assert_eq!(report.paths[0].path_acks_received, 1);
+    assert_eq!(report.controls_processed, 4);
+}
+
 fn expect_config_error(config: &SimConfig) -> String {
     simulate(config, 1)
         .expect_err("invalid configuration must be rejected")
