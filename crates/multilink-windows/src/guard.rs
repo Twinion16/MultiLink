@@ -123,7 +123,8 @@ pub(super) trait Creation {
 /// before loading, because the DLL then already removes old-style adapters,
 /// and right before creating.
 ///
-/// The intent is stored before loading. If the program stops at any later
+/// Loading can clean up old devices but cannot install a driver. Save the
+/// creation intent only after loading. If the program stops at any later
 /// point, the next start recognises what this one left behind. All checks use
 /// the earlier record: the new one would also excuse a driver that another
 /// program installs in this moment.
@@ -144,6 +145,8 @@ pub(super) fn create_adapter<C: Creation>(
     if let Some(warning) = warning {
         steps.warn(warning);
     }
+    steps.look()?.check(guid, earlier.as_ref())?;
+    let library = steps.load(image)?;
     let driver = steps.look()?.check(guid, earlier.as_ref())?;
     let intent = Record {
         adapter: guid,
@@ -151,18 +154,14 @@ pub(super) fn create_adapter<C: Creation>(
         creating_since: Some(steps.now()?),
     };
     intent.save(folder)?;
-    let ready = steps.load(image).and_then(|library| {
-        steps.look()?.check(guid, earlier.as_ref())?;
-        Ok(library)
-    });
-    let library = match ready {
-        Ok(library) => library,
-        Err(error) => {
-            // Nothing was created, so the intent must not excuse anything.
-            Record::restore(folder, earlier.as_ref())?;
-            return Err(error);
-        }
-    };
+    // The durable write can take time. Never use the new intent as proof here.
+    if let Err(error) = steps
+        .look()
+        .and_then(|seen| seen.check(guid, earlier.as_ref()))
+    {
+        Record::restore(folder, earlier.as_ref())?;
+        return Err(error);
+    }
     let adapter = steps.create(library)?;
     match &steps.look()?.driver_packages[..] {
         [package] => Record {
