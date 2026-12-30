@@ -43,6 +43,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #19 | M3 Linux server | Merged |
 | #20 | M4 one shared device interface | Merged |
 | #21 | M4 fixes from the Wintun review | Merged |
+| #26 | Cleanup: keys in error messages, returning socket errors | Draft |
 | #22 | M4 repeated check before loading Wintun | Merged |
 | #24 | M4 journal and reading Windows settings | Draft, needs an independent check |
 
@@ -69,6 +70,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | B16 | Medium | The next timer ignores packets that wait for link capacity | BE-7 (PR #15) | Merged (simulated) |
 | B17 | Critical | One TCP connection over links with different delays gets about 0.5 Mbps | M3 (PR #19) | Merged (local test) |
 | B18 | High | A link's speed estimate stays too high under TCP, and collapses when the delay rises during light traffic | M3 (PR #19) | Merged (local test) |
+| B19 | Medium | A key pasted into the wrong place of a configuration file is shown in the error message of the client or server | PR #26 | Fixed, not merged (local test) |
+| B20 | Low | After a path has recovered, the same socket error is not logged and the networks are not checked soon | PR #26 | Fixed, not merged (local test) |
 
 Known limits, not fixed:
 
@@ -103,7 +106,7 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ## Next
 
-1. Decide ADR-0044 to ADR-0051. ADR-0045 must be decided before any public server.
+1. Decide ADR-0044, ADR-0045, ADR-0046 and ADR-0048. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
 3. M4: connect the Windows client to the engine. Before G3, close W1 and W2 and let someone other than the author check those changes.
 4. Two-phone test, when the phones are available.
@@ -118,7 +121,8 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 - M4: all 8 findings of the Wintun review are addressed in PR #21, but only compiled and tested without Wintun. The owners decided what happens without revocation data: load and log a warning (ADR-0002).
 - M4: the server and the Windows code now share one device interface and one set of rule tests (PR #20). The server also counts damaged packets from the device and goes on.
 - M4: the Windows client is written in PR #23 (local, with a fake device and loopback UDP). It keeps its session when a network disappears or changes its address, returns after a server restart, pauses packets while the packet size changes and says goodbye when it stops. ADR-0047 and the DNS decision are accepted (ADR-0052). It still cannot connect a real computer.
-- Found while writing PR #23, not fixed: if somebody writes a key into the server's configuration file by mistake, the error message of the server repeats that line. The client does not.
+- Found while writing PR #23 and fixed in PR #26: a key written into a configuration file by mistake was repeated in error messages, for example as the name of a key file (B19).
+- ADR-0049, ADR-0050 and ADR-0051 are accepted by both owners.
 - The Wintun code of PR #18 was reviewed by someone who did not write it, as ADR-0002 requires. The declarations match the official ones. There are 8 findings, and one of them blocks G3: [review](https://github.com/Twinion16/MultiLink/pull/18#issuecomment-8202952885).
 - M3 finished in PR #19 (local): the Linux server carries one TCP connection over two emulated links of 50 and 20 Mbps at 48 to 60 Mbps, more than the faster link alone can. It survives a cut link and a restart. The tests found B17 and B18. Details: [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md).
 - Linux tests now also run on GitHub, including the tunnel tests.

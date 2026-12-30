@@ -5,13 +5,13 @@ use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Error, Result, bail};
 use multilink_engine::{
     ClientConfig, ClientEngine, ClientPathConfig, DEFAULT_SERVER_PATH_CAPACITY_BPS,
     DEFAULT_SERVER_PATH_MAX_CAPACITY_BPS, DEFAULT_SERVER_PATH_RTT_US,
 };
 use multilink_proto::handshake::StaticKeypair;
-use multilink_proto::key_text::decode_key;
+use multilink_proto::key_text::{decode_key, file_mistake};
 use multilink_proto::{
     DEFAULT_INNER_MTU, InitiatorConfig, MAX_PATHS, MIN_INNER_MTU, PrivateKey, Psk, PublicKey,
 };
@@ -22,7 +22,7 @@ use crate::keys::{Secret, read_secret};
 pub const CONFIG_VERSION: u32 = 1;
 const BPS_PER_MBPS: u64 = 1_000_000;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfigFile {
     version: u32,
@@ -87,8 +87,9 @@ pub struct PathSettings {
     pub max_upload_bps: u64,
 }
 
-/// A valid configuration without the secrets.
-#[derive(Debug, Clone)]
+/// A valid configuration without the secrets. It has no debug output: a file
+/// name could be a key that somebody pasted there.
+#[derive(Clone)]
 pub struct Config {
     pub server: SocketAddrV4,
     server_key: PublicKey,
@@ -112,7 +113,10 @@ pub struct Settings {
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self> {
-        let file: ConfigFile = toml::from_str(text).map_err(|error| without_text(&error, text))?;
+        let file: ConfigFile = toml::from_str(text).map_err(|error| {
+            let start = error.span().map(|span| span.start);
+            Error::msg(file_mistake(text, start, error.message()))
+        })?;
         if file.version != CONFIG_VERSION {
             bail!(
                 "version {} is not supported, expected {CONFIG_VERSION}",
@@ -167,8 +171,10 @@ impl Settings {
         let folder = path.parent().unwrap_or(Path::new("."));
         let load = || {
             let config = Config::parse(&text)?;
-            let key = read_secret(&folder.join(&config.private_key_file), Secret::PrivateKey)?;
-            let psk = read_secret(&folder.join(&config.psk_file), Secret::Psk)?;
+            let key = folder.join(&config.private_key_file);
+            let key = read_secret(&key, Secret::PrivateKey).context("private_key_file")?;
+            let psk = folder.join(&config.psk_file);
+            let psk = read_secret(&psk, Secret::Psk).context("psk_file")?;
             config.with_keys(PrivateKey::from_bytes(*key), Psk::from_bytes(*psk))
         };
         load().with_context(|| format!("invalid configuration '{shown}'"))
@@ -197,30 +203,24 @@ impl Settings {
     }
 }
 
-/// The full message shows the line of the file. Somebody may have written a
-/// secret there by mistake.
-fn without_text(error: &toml::de::Error, text: &str) -> anyhow::Error {
-    let line = error.span().and_then(|span| text.get(..span.start));
-    let line = line.map_or(1, |before| before.matches('\n').count() + 1);
-    anyhow!("line {line}: {}", error.message())
-}
-
 fn parse_tunnel(section: &TunnelSection, server: Ipv4Addr) -> Result<Tunnel> {
-    let text = &section.address;
-    let parsed = text.split_once('/').and_then(|(address, prefix)| {
-        let address: Ipv4Addr = address.parse().ok()?;
-        let prefix: u8 = prefix.parse().ok()?;
-        (8..=30).contains(&prefix).then_some((address, prefix))
-    });
+    let parsed = section
+        .address
+        .split_once('/')
+        .and_then(|(address, prefix)| {
+            let address: Ipv4Addr = address.parse().ok()?;
+            let prefix: u8 = prefix.parse().ok()?;
+            (8..=30).contains(&prefix).then_some((address, prefix))
+        });
     let Some((address, prefix_len)) = parsed else {
-        bail!("tunnel address '{text}' must look like 10.77.0.2/24");
+        bail!("the tunnel address must look like 10.77.0.2/24");
     };
     let host_mask = u32::MAX >> prefix_len;
     let host = |ip: Ipv4Addr| ip.to_bits() & host_mask;
     let inside = |ip: Ipv4Addr| ip.to_bits() & !host_mask == address.to_bits() & !host_mask;
     let is_edge = |ip: Ipv4Addr| host(ip) == 0 || host(ip) == host_mask;
     if !is_unicast(address) || is_edge(address) {
-        bail!("tunnel address '{text}' is not a host address");
+        bail!("tunnel address {address}/{prefix_len} is not a host address");
     }
     if inside(server) {
         bail!("the server address {server} is inside the tunnel network, use its outer address");
@@ -261,26 +261,27 @@ fn parse_paths(sections: Vec<PathSection>) -> Result<Vec<PathSettings>> {
     let mut names = HashSet::new();
     let mut adapters = HashSet::new();
     let mut paths = Vec::new();
-    for section in sections {
+    // A name could be a key by mistake, so errors only show the number.
+    for (section, number) in sections.into_iter().zip(1..) {
         let readable = |text: &str| {
             !text.is_empty() && text.trim() == text && !text.chars().any(char::is_control)
         };
         let name = section.name;
         if !readable(&name) {
-            bail!("a path needs a readable name");
+            bail!("path {number} needs a readable name");
         }
         if !names.insert(name.clone()) {
-            bail!("two paths are named '{name}'");
+            bail!("path {number} has the same name as another path");
         }
         if !readable(&section.adapter) {
-            bail!("path '{name}' needs the name or LUID of an adapter");
+            bail!("path {number} needs the name or LUID of an adapter");
         }
         if !adapters.insert(section.adapter.to_lowercase()) {
-            bail!("path '{name}' uses the same adapter as another path");
+            bail!("path {number} uses the same adapter as another path");
         }
         let max_upload_bps = match section.max_upload_mbps {
             None => DEFAULT_SERVER_PATH_MAX_CAPACITY_BPS,
-            Some(0) => bail!("max_upload_mbps of path '{name}' must not be 0"),
+            Some(0) => bail!("max_upload_mbps of path {number} must not be 0"),
             Some(mbps) => u64::from(mbps) * BPS_PER_MBPS,
         };
         paths.push(PathSettings {
@@ -353,7 +354,7 @@ mod tests {
             ("9.9.9.9", "10.77.0.255", "DNS server"),
             ("9.9.9.9", "10.77.0.2", "address of this client"),
             ("9.9.9.9", "203.0.113.10", "through the tunnel"),
-            ("\"Home Wi-Fi\"", "\"Phone 1\"", "two paths"),
+            ("\"Home Wi-Fi\"", "\"Phone 1\"", "same name"),
             ("\"Home Wi-Fi\"", "\"\"", "readable name"),
             ("\"Wi-Fi\"", "\"ethernet 3\"", "same adapter"),
             ("\"Wi-Fi\"", "\" \"", "name or LUID"),
@@ -386,6 +387,52 @@ mod tests {
         }
     }
 
+    /// The file with the key in every place where it can be pasted.
+    fn with_misplaced_key(file: &str, key: &str) -> Vec<String> {
+        let mut files = Vec::new();
+        for line in file.lines().filter(|line| !line.starts_with('#')) {
+            let places = match line.split_once(" = ") {
+                Some((name, value)) => vec![
+                    format!("{name} = \"{key}\""),
+                    format!("{name} = \"{key}/24\""),
+                    format!("{name} = {key}"),
+                    format!("{name} = [\"{key}\"]"),
+                    format!("{key} = {value}"),
+                    format!("\"{key}, expected a\" = {value}"),
+                    format!("{line}\n{line}\n{key} = 1"),
+                ],
+                None if line.starts_with('[') => {
+                    vec![format!("[{key}]"), format!("[[{key}]]"), key.to_owned()]
+                }
+                None => continue,
+            };
+            // All places at once, so that two sections get the same name.
+            files.extend(places.iter().map(|place| file.replace(line, place)));
+            files.extend(places.iter().map(|place| file.replacen(line, place, 1)));
+        }
+        files
+    }
+
+    #[test]
+    fn a_key_in_the_wrong_place_is_never_shown() {
+        let folder =
+            std::env::temp_dir().join(format!("multilink-client-misplaced-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("client.toml");
+        let mut shown = Vec::new();
+        for key in ["5e".repeat(32), "a1b2c3d4".repeat(8), "12345678".repeat(8)] {
+            for file in with_misplaced_key(&valid(), &key) {
+                fs::write(&path, &file).unwrap();
+                let error = format!("{:?}", Settings::load(&path).unwrap_err());
+                if error.contains(&key[..8]) {
+                    shown.push(error);
+                }
+            }
+        }
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(shown.is_empty(), "{}: {shown:#?}", shown.len());
+    }
+
     #[test]
     fn debug_output_contains_no_secret() {
         let shown = format!("{:?}", settings(&valid()).unwrap());
@@ -409,7 +456,7 @@ mod tests {
         let loaded = Settings::load(&file).map(|settings| settings.public_key());
         fs::remove_dir_all(&folder).unwrap();
 
-        assert!(missing.contains("client.key.dpapi"), "{missing}");
+        assert!(missing.contains("private_key_file"), "{missing}");
         let expected = StaticKeypair::from_private(PrivateKey::from_bytes([3; 32])).unwrap();
         assert_eq!(loaded.unwrap(), expected.public);
     }
