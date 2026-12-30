@@ -1073,6 +1073,7 @@ a valid Authenticode signature.
 - All filters are added in one transaction, in a group of their own. Each rule works without relying on how Windows combines several conditions of the same kind, because Microsoft describes this differently for different versions.
 - Routes and the address are not permanent. The feature `network-writer` is off by default. The code behind it is compiled on GitHub, never run.
 - The process remembers what it changed itself. The journal alone cannot say this: undoing the removal of a route creates a new route, which is younger than its intent (ADR-0053).
+- The filters belong to the process, not to the adapter, and stay when the adapter disappears. For the filters that this process made, its memory alone proves ownership, so it can remove them without the adapter. Everything else on a missing adapter is still not decided or changed.
 **Consequences:**
 - The filters do not cover encrypted DNS (port 443 or 853) that an application sends by itself. Over IPv4 it goes through the tunnel like other traffic, but not to the configured DNS server.
 - Connections that other computers open to this one over IPv6 are not blocked.

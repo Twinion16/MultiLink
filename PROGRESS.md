@@ -44,8 +44,8 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 | #20 | M4 one shared device interface | Merged |
 | #21 | M4 fixes from the Wintun review | Merged |
 | #22 | M4 repeated check before loading Wintun | Merged |
-| #24 | M4 journal and reading Windows settings | Draft, needs an independent check |
-| #25 | M4 changing Windows settings | Draft, needs an independent check and #24 first |
+| #24 | M4 journal and reading Windows settings | Merged |
+| #25 | M4 changing Windows settings | Draft. The review found one bug (W3), fixed there. The fix needs a check |
 
 ## Backend bugs
 
@@ -82,8 +82,15 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 | ID | Severity | Problem | Fixed in | Status |
 |---|---|---|---|---|
-| W1 | Medium (Sol: High) | A matching adapter GUID or driver folder name is accepted as ours without proof | PR #24: only our record in a protected journal proves ownership. It is an intent before creation, so a crash in between is recognised too | Open until PR #24 is checked by someone else and merged |
+| W1 | Medium (Sol: High) | A matching adapter GUID or driver folder name is accepted as ours without proof | PR #24: only our record in a protected journal proves ownership. It is an intent before creation, so a crash in between is recognised too | Merged (simulated). The review of PR #24 found no blocker |
 | W2 | Medium | Another program can add an adapter or driver between the check and the creation | PR #22: the check runs again right before loading and right before creating | Merged (simulated). Nobody recorded an independent check of PR #22 yet, so it is still open for G3 |
+
+## Findings about the code that changes Windows settings
+
+| ID | Severity | Problem | Fixed in | Status |
+|---|---|---|---|---|
+| W3 | High | If our adapter disappears while connected, cleanup can never remove the filters. IPv6 and DNS stay blocked until the process ends. Found by the review of PR #25 | PR #25: the process remembers its own filters and removes them without the adapter | Fixed (simulated), open until someone else checks it |
+| W4 | Medium | After a server change, an adapter of the user disappears, for example a phone is unplugged. Cleanup cannot put back the old server route on it and fails every time. A new connection is refused until the adapter is back or the process restarts. The filters are removed, so the normal connections work | Not fixed: it changes the ownership rules for routes | Open, needs a decision |
 
 ## Desktop bugs
 
@@ -106,13 +113,14 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 1. Decide ADR-0044 to ADR-0051. ADR-0045 must be decided before any public server.
 2. Connect the desktop app to the engine.
-3. M4: connect the Windows client to the engine. Before G3, close W1 and W2 and let someone other than the author check those changes.
+3. M4: connect the Windows client to the engine. Before G3, close W2, W3 and W4 and let someone other than the author check those changes.
 4. Two-phone test, when the phones are available.
 
 ## Log
 
 ### 2026-12-30
 
+- M4: the review of PR #25 found W3, which is fixed there (simulated). The simulated Windows now forgets the identity of an adapter that is gone, like the real one, also in the crash tests. A rule without conditions passes a null pointer to Windows. W4 was found on the way and is open.
 - M4: PR #25 adds the code that changes Windows network settings (simulated; the Windows calls are compiled, never run). It is off by default. A short list says what it may change, and everything else is refused (ADR-0054). Temporary filters block IPv6 and DNS outside the tunnel. They end with our process, so traffic is unprotected after a crash. The owners accepted this (ADR-0009, ADR-0027).
 - Found while writing PR #25 and fixed in PR #24: after a crash, the DNS setting of an adapter that is gone would have blocked every later start.
 - M4: PR #24 adds the protected journal, one interface for the simulated and the real network settings, and a reader for the real ones (simulated, plus read-only tests on Windows). After a crash only what the journal proves to be ours is used or removed (ADR-0053). The client says so clearly if another program's Wintun driver is in the way. It cannot change Windows settings: that is PR #25.

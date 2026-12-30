@@ -8,7 +8,7 @@ use crate::{
     plan::Interface,
     system::wide,
 };
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, ptr::null_mut};
 use windows_sys::{
     Win32::{
         NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH, WindowsFilteringPlatform::*},
@@ -135,7 +135,7 @@ pub fn conditions(
     rule.when.iter().map(one).collect()
 }
 
-/// Points to the conditions.
+/// Points to the conditions, if there are any.
 pub fn filter(rule: &Rule, conditions: &mut [FWPM_FILTER_CONDITION0]) -> FWPM_FILTER0 {
     let (action, weight) = match rule.allow {
         true => (FWP_ACTION_PERMIT, 15),
@@ -153,7 +153,10 @@ pub fn filter(rule: &Rule, conditions: &mut [FWPM_FILTER_CONDITION0]) -> FWPM_FI
             Anonymous: FWP_VALUE0_0 { uint8: weight },
         },
         numFilterConditions: conditions.len() as u32,
-        filterCondition: conditions.as_mut_ptr(),
+        filterCondition: match conditions {
+            [] => null_mut(),
+            _ => conditions.as_mut_ptr(),
+        },
         action: FWPM_ACTION0 {
             r#type: action,
             ..Default::default()

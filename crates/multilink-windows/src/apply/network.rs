@@ -138,6 +138,14 @@ impl<O: Os> Network<O> {
     pub fn os(&self) -> &O {
         &self.os
     }
+
+    /// The filters that this process made and has not removed. They belong to
+    /// the process and stay when the adapter disappears, unlike anything on
+    /// the adapter. Then only this memory can tell that they are ours.
+    fn own_filters(&self, key: Key) -> Option<&Written> {
+        let written = self.written.get(&key)?;
+        (matches!(key, Key::BlockIpv6(_)) && written.present).then_some(written)
+    }
 }
 
 impl<O: Os> System for Network<O> {
@@ -146,7 +154,10 @@ impl<O: Os> System for Network<O> {
     }
 
     fn write(&mut self, change: &Change, owner: Option<u64>) -> io::Result<()> {
-        let at = self.os.origin(change.key)?;
+        let at = match self.own_filters(change.key) {
+            Some(made) if change.after.is_none() => made.at,
+            _ => self.os.origin(change.key)?,
+        };
         let action = Action::new(change, at.interface == self.adapter)?;
         let done = self.os.act(&action);
         // Even a failed call can have had its effect.
@@ -188,6 +199,9 @@ impl<O: Os> System for Network<O> {
             let removed = written.filter(|written| !written.present);
             return Ok(removed.map(|written| written.owner));
         };
+        if let (Some(written), Some(_)) = (written, self.own_filters(key)) {
+            return Ok(Some(written.owner));
+        }
         let newest = || entries.iter().rfind(|entry| entry.change.key == key);
         let (owner, made) = match (written, newest()) {
             (Some(written), _) if written.present => (written.owner, written.at),

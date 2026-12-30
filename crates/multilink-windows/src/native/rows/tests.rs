@@ -133,7 +133,11 @@ fn windows_is_told_every_rule() {
             assert_eq!(filter.flags, 0);
             assert_ne!(filter.displayData.name.cast_const(), null());
             assert_eq!(filter.numFilterConditions as usize, rule.when.len());
-            assert_eq!(filter.filterCondition, conditions.as_mut_ptr());
+            let expected = match rule.when.is_empty() {
+                true => null(),
+                false => conditions.as_ptr(),
+            };
+            assert_eq!(filter.filterCondition.cast_const(), expected);
             let told: Vec<_> = conditions.iter().map(condition_text).collect();
             let expected: Vec<_> = rule.when.iter().map(|one| format!("{one:?}")).collect();
             assert_eq!(told, expected);

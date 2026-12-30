@@ -216,6 +216,7 @@ checkpoint. They cover what compiling and simulated tests cannot show.
 | Capture: neighbour discovery and DHCPv6 | Still work, and IPv6 works again after disconnecting |
 | DNS server of the configuration, through our adapter | Answers |
 | End the process with Task Manager, and stop the Base Filtering Engine service in a separate run if Windows allows it | The filters are gone. Traffic is unprotected (ADR-0027). The next start recovers |
+| Remove our adapter while connected, then disconnect | The filters are gone, IPv6 and DNS work again, and the journal is empty |
 | Fail each write and end the process between each pair of steps | The next start removes only our leftovers |
 | Same `/32` route or a DNS value set by hand after a crash | Preserved |
 | Restart Windows while connected | No address, route or filter of ours is left |

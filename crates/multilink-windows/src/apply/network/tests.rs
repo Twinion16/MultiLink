@@ -5,7 +5,7 @@ use crate::{
     folder::tests::Temp,
     plan::{Plan, Snapshot, tests::config},
 };
-use std::io::ErrorKind;
+use std::{collections::BTreeSet, io::ErrorKind};
 
 const ADAPTER: u128 = 1 << 100;
 
@@ -20,6 +20,8 @@ struct Simulated {
     fails_at: Option<usize>,
     /// Then it has no effect either.
     without_effect: bool,
+    /// Adapters that are gone. Windows does not know their identity any more.
+    gone: BTreeSet<Interface>,
 }
 
 impl Simulated {
@@ -31,6 +33,7 @@ impl Simulated {
             actions: 0,
             fails_at: None,
             without_effect: false,
+            gone: BTreeSet::new(),
         }
     }
 
@@ -47,8 +50,16 @@ impl Simulated {
 
     /// The adapter and the filters end with the process.
     fn process_ends(mut self) -> Self {
+        self.adapter_disappears(101);
         self.state.retain(|key, _| key.interface() != 101);
         self
+    }
+
+    /// Its settings go with it. Filters belong to the process and stay.
+    fn adapter_disappears(&mut self, gone: Interface) {
+        self.gone.insert(gone);
+        self.state
+            .retain(|key, _| key.interface() != gone || matches!(key, Key::BlockIpv6(_)));
     }
 
     fn set(&mut self, key: Key, value: Value) {
@@ -70,6 +81,9 @@ impl Os for Simulated {
     }
 
     fn origin(&self, key: Key) -> io::Result<Origin> {
+        if self.gone.contains(&key.interface()) {
+            return Err(ErrorKind::NotFound.into());
+        }
         Ok(Origin {
             interface: match key.interface() {
                 101 => ADAPTER,
@@ -343,14 +357,122 @@ fn after_a_restart_an_equal_route_belongs_to_the_user() {
     assert_eq!(s.pending(), 0);
 }
 
-/// An address has no age, so only the memory of this process can tell.
+#[test]
+fn the_filters_go_even_if_the_adapter_disappeared() {
+    let (initial, plan) = fixture();
+    let block = plan
+        .steps()
+        .iter()
+        .position(|step| matches!(step.key, Key::BlockIpv6(_)))
+        .unwrap();
+    // While connected, and at every moment of connecting with filters.
+    for steps in block + 1..=plan.steps().len() {
+        let dir = Temp::new();
+        let mut s = open(Simulated::new(&initial), &dir).unwrap();
+        for (i, change) in plan.steps()[..steps].iter().enumerate() {
+            s.apply_step(i, change).unwrap();
+        }
+        os_mut(&mut s).adapter_disappears(101);
+        assert!(os(&s).values().contains_key(&plan.steps()[block].key));
+        assert_eq!(s.cleanup(), Ok(()), "after step {steps}");
+        assert_eq!(os(&s).values(), without_adapter(initial.clone()));
+        assert_eq!(s.pending(), 0);
+    }
+}
+
+#[test]
+fn a_failed_removal_of_the_filters_is_tried_again_without_the_adapter() {
+    let (initial, plan) = fixture();
+    for without_effect in [false, true] {
+        // The filters, and the routes to the server on other adapters.
+        let left = plan
+            .steps()
+            .iter()
+            .filter(|step| step.key.interface() != 101 || matches!(step.key, Key::BlockIpv6(_)))
+            .count();
+        for step in 1..=left {
+            let dir = Temp::new();
+            let mut s = open(Simulated::new(&initial), &dir).unwrap();
+            s.apply(&plan).unwrap();
+            let system = os_mut(&mut s);
+            system.adapter_disappears(101);
+            system.fails_at = Some(system.actions + step);
+            system.without_effect = without_effect;
+            assert_eq!(s.cleanup(), Err(Failure::Rollback), "action {step}");
+            assert_eq!(s.cleanup(), Ok(()), "action {step}");
+            assert_eq!(os(&s).values(), without_adapter(initial.clone()));
+            assert_eq!(s.pending(), 0);
+        }
+    }
+}
+
+/// Only the memory of this process replaces the adapter, and only to remove.
+#[test]
+fn without_the_adapter_nothing_else_is_decided_or_changed() {
+    let block = Change {
+        key: Key::BlockIpv6(101),
+        before: None,
+        after: Some(Value::BlockOutboundIpv6),
+    };
+    let address = Change {
+        key: Key::Address(101, [192, 0, 2, 13].into()),
+        before: None,
+        after: Some(Value::Prefix(24)),
+    };
+    for change in [&block, &address] {
+        let mut network = Network::new(Simulated::new(&Snapshot::new()), ADAPTER);
+        let intent = Entry {
+            change: change.clone(),
+            prior_owner: None,
+            owner: 1,
+            origin: network.origin(change.key).unwrap(),
+        };
+        let intents = std::slice::from_ref(&intent);
+        // Someone else made the same, and this process remembers nothing.
+        network.os.adapter_disappears(101);
+        network
+            .os
+            .user_adds(change.key, change.after.clone().unwrap());
+        assert_eq!(
+            network.owner(change.key, intents),
+            Err(Failure::RecoveryRequired)
+        );
+        network.write(&change.undo(), None).unwrap_err();
+        network.os.state.clear();
+        network.write(change, Some(1)).unwrap_err();
+        assert_eq!(network.os.actions, 0);
+
+        // The adapter is here again, and this process made it.
+        network.os.gone.clear();
+        network.write(change, Some(1)).unwrap();
+        network.os.gone.insert(101);
+        let ours = matches!(change.key, Key::BlockIpv6(_));
+        let owner = network.owner(change.key, intents);
+        assert_eq!(owner == Ok(Some(1)), ours);
+        // Not even our own filters can be added again.
+        let actions = network.os.actions;
+        network.write(change, Some(1)).unwrap_err();
+        assert_eq!(network.os.actions, actions);
+        // Without the intent it is not ours in any case.
+        assert_eq!(network.owner(change.key, &[]), Ok(None));
+        assert_eq!(network.write(&change.undo(), None).is_ok(), ours);
+        assert_eq!(network.os.state.is_empty(), ours);
+    }
+}
+
+/// These have no age, so only the memory of this process can tell.
 #[test]
 fn the_memory_of_this_process_ends_with_the_intent() {
-    let key = Key::Address(101, [192, 0, 2, 13].into());
+    let address = Key::Address(101, [192, 0, 2, 13].into());
+    memory_ends_with_the_intent(address, Value::Prefix(24));
+    memory_ends_with_the_intent(Key::BlockIpv6(101), Value::BlockOutboundIpv6);
+}
+
+fn memory_ends_with_the_intent(key: Key, value: Value) {
     let add = Change {
         key,
         before: None,
-        after: Some(Value::Prefix(24)),
+        after: Some(value.clone()),
     };
     let remove = Change {
         key,
@@ -372,7 +494,7 @@ fn the_memory_of_this_process_ends_with_the_intent() {
 
     // We undid it, the user made the same, and the number is used again.
     network.write(&remove, None).unwrap();
-    network.os.user_adds(key, Value::Prefix(24));
+    network.os.user_adds(key, value.clone());
     let other = Change {
         key: Key::Mtu(101),
         before: None,
@@ -388,7 +510,7 @@ fn the_memory_of_this_process_ends_with_the_intent() {
         network.owner(key, std::slice::from_ref(&removed)),
         Ok(Some(2))
     );
-    network.os.user_adds(key, Value::Prefix(24));
+    network.os.user_adds(key, value.clone());
     assert_eq!(network.owner(key, &[removed]), Ok(None));
 }
 
