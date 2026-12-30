@@ -171,10 +171,6 @@ impl Lab {
         format!("{}-{role}", self.prefix)
     }
 
-    pub fn server_space(&self) -> String {
-        self.space("server")
-    }
-
     /// Run code in a namespace, on a thread of its own.
     pub fn spawn_in<T: Send + 'static>(
         &self,
