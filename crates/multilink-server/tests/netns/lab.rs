@@ -167,12 +167,12 @@ impl Lab {
         fs::write(self.folder.join("server.toml"), config).unwrap();
     }
 
-    pub fn file(&self, name: &str) -> PathBuf {
-        self.folder.join(name)
+    fn space(&self, role: &str) -> String {
+        format!("{}-{role}", self.prefix)
     }
 
-    pub fn space(&self, role: &str) -> String {
-        format!("{}-{role}", self.prefix)
+    pub fn server_space(&self) -> String {
+        self.space("server")
     }
 
     /// Run code in a namespace, on a thread of its own.
@@ -464,6 +464,6 @@ pub fn run(line: &str) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-pub fn succeeds(line: &str) -> bool {
+fn succeeds(line: &str) -> bool {
     command(line).output().unwrap().status.success()
 }
