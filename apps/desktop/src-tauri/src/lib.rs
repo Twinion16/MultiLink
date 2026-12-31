@@ -379,6 +379,19 @@ async fn ml_export_diagnostics_preview(
     }
 }
 
+fn is_allowed_app_url(url: &tauri::Url) -> bool {
+    if url.scheme() == "tauri" {
+        return true;
+    }
+    if matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost") {
+        return true;
+    }
+    tauri::is_dev()
+        && url.scheme() == "http"
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+        && url.port() == Some(1420)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mode = PipeMode::from_args(std::env::args());
@@ -390,6 +403,11 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .manage(shared_state)
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("nav-guard")
+                .on_navigation(|_webview, url| is_allowed_app_url(url))
+                .build(),
+        )
         .setup(move |app| {
             #[cfg(debug_assertions)]
             let prefs_dir = std::env::var_os("MULTILINK_DESKTOP_CONFIG_DIR")
@@ -432,4 +450,32 @@ pub fn run() {
             stop_poller.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_app_url;
+
+    #[test]
+    fn navigation_guard_allows_app_origin_and_blocks_external_urls() {
+        for allowed in [
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/index.html",
+            "https://tauri.localhost/index.html",
+        ] {
+            let url = tauri::Url::parse(allowed).unwrap();
+            assert!(is_allowed_app_url(&url), "should allow {allowed}");
+        }
+
+        for blocked in [
+            "https://example.com/",
+            "http://192.0.2.10/login",
+            "http://tauri.localhost.attacker.example/",
+            "file:///C:/Windows/System32/drivers/etc/hosts",
+            "javascript:alert(1)",
+        ] {
+            let url = tauri::Url::parse(blocked).unwrap();
+            assert!(!is_allowed_app_url(&url), "should block {blocked}");
+        }
+    }
 }

@@ -1,8 +1,8 @@
 # MultiLink UI ↔ Backend Contract Mismatch Tracker
 
 - **Owner:** Antigravity (`apps/desktop/**`, `docs/UI_BACKEND_CONTRACT.md`)
-- **Latest Desktop Integration:** M6 PR 1–3 (`feat/m6-read-only-data`, `feat/m6-service-connection`, `feat/m6-settings-diagnostics`)
-- **Upstream Backend Reference Observed:** `origin/main` (`0f59c6c`) — `multilink-core`, `multilink-control`, `multilinkd`, `multilink-windows`
+- **Latest Desktop Integration:** M6 PR #37 (`ace1af2`) & PR #38 (`7392ed1`) merged into `main` (`e2f9cb4`); PR #39 (`feat/m6-settings-diagnostics`) targets `main`
+- **Upstream Backend Reference Observed:** `origin/main` (`e2f9cb4`) — `multilink-core`, `multilink-control`, `multilinkd`, `multilink-windows`
 - **Status:** M6 desktop wired to `multilink-core` + `multilink-control` + local preferences/redaction; open rows below require OpenCode backend decisions or G3/G4 hardware tests
 - **Last updated:** 2026-12-31
 
@@ -69,9 +69,43 @@ Every item below MUST be verified against OpenCode's delivered IPC v1 DTOs befor
 
 ---
 
-## Resolution Workflow (When OpenCode Publishes IPC v1)
+## Resolution Workflow & Proposed Backend Extensions (When OpenCode Extends IPC)
 
 1. Capture OpenCode's exact Rust command signatures, serialized JSON DTO schemas, and event payloads.
 2. Resolve `CM-003`, `CM-008`–`CM-010`, and `CM-013`–`CM-015` in [`docs/UI_BACKEND_CONTRACT.md`](../../../docs/UI_BACKEND_CONTRACT.md) and [`apps/desktop/src/contracts/backend.ts`](../src/contracts/backend.ts).
 3. Update [`apps/desktop/src/adapters/tauri-ipc.ts`](../src/adapters/tauri-ipc.ts), [`apps/desktop/src/context/AppStateContext.tsx`](../src/context/AppStateContext.tsx), and affected screen components without changing layout scope.
 4. Mark each resolved `CM-*` row verified with commit/test evidence per [`INTEGRATION_TEST_PLAN.md`](./INTEGRATION_TEST_PLAN.md).
+
+### Suggested Backend DTO & Protocol Proposal for `CM-013` / `CM-014` (OpenCode Review Required)
+
+Because `crates/multilink-control/src/messages.rs` currently defines only `Status`, `Plan`, `Connect`, and `Disconnect` (and `Path` omits RX counters), the frontend refuses `ml_update_settings` (non-preference fields) and `ml_set_path_preference` with `NOT_IMPLEMENTED`. Recommended protocol extension in `multilink-control`:
+
+```rust
+// Suggested additions to multilink_control::messages (keeping raw keys/PSKs out of IPC):
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RequestV2 {
+    Status {},
+    Plan {},
+    Connect { plan_id: String, confirmed: bool },
+    Disconnect {},
+    GetConfigSummary {}, // returns non-secret config + path_preferences + psk_configured bool
+    SetPathPreference {
+        selector: String,          // adapter LUID or alias
+        enabled: Option<bool>,
+        priority: Option<u8>,      // 1..=255
+        backup: Option<bool>,
+        data_limit_gb: Option<Option<u32>>,
+    },
+    UpdateTunnelSettings {       // server endpoint/MTU/policy/IPv6/DNS only; PSK/private key stay CLI/DPAPI-only
+        bonding_mode: Option<String>,
+        policy: Option<String>,
+        configured_inner_mtu: Option<u16>,
+        ipv6_policy: Option<String>,
+        dns_mode: Option<String>,
+    },
+}
+```
+
+- **Security rule for any backend settings extension:** `GetConfigSummary` and `UpdateTunnelSettings` MUST NEVER transport raw private keys, raw 32-byte PSKs, or tokens across the UI pipe (only `psk_configured: bool` and `server_key_fingerprint: Option<String>`), and mutations while a session is active should either require disconnect or invalidate stale `plan_id` values in `multilinkd::Service`.
+- **Directionality & observability addition (`CM-014`):** Adding `received_bytes: u64` (client ingress confirmed per path, if tracked) and non-secret hex `session_id: Option<String>` to `ControlPath` / `ControlTunnel` lets `control.rs` calculate true per-path `download_bps` instead of `null`.

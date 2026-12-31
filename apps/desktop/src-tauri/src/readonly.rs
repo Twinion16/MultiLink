@@ -1794,5 +1794,166 @@ mod tests {
                     .any(|f| f == "secrets_and_keys")
             );
         }
+
+        #[test]
+        fn empty_adapters_rejected_plan_reconnecting_and_service_disappearance_handled() {
+            use std::collections::VecDeque;
+
+            use crate::control::{
+                ControlErrorCode, ControlRefusal, ControlStatus, ControlTunnel, map_pipe_io_error,
+            };
+
+            struct EdgePipe {
+                replies: Mutex<VecDeque<Result<ControlResponse, ContractError>>>,
+            }
+
+            impl PipeTransport for EdgePipe {
+                fn send(
+                    &self,
+                    _mode: PipeMode,
+                    _request: &ControlRequest,
+                ) -> Result<ControlResponse, ContractError> {
+                    self.replies.lock().unwrap().pop_front().unwrap()
+                }
+            }
+
+            let empty_provider = FakeProvider {
+                adapter_count: 0,
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+            let state = Mutex::new(BackendState::new(PipeMode::Service));
+            let t0 = Instant::now();
+
+            // Missing/empty adapter discovery returns 0 adapters and 0 paths cleanly.
+            let empty_snap = snapshot_with_provider(
+                &state,
+                &empty_provider,
+                ipc::SnapshotRequest {
+                    window_seconds: Some(60),
+                },
+            )
+            .unwrap();
+            assert_eq!(empty_snap.aggregate.total_adapters, 0);
+            assert!(empty_snap.paths.is_empty());
+
+            // Rejected plan, malformed/unexpected response, WaitingForNetwork -> Disconnect, Reconnecting, Disconnecting, and disappearance.
+            let pipe = EdgePipe {
+                replies: Mutex::new(VecDeque::from([
+                    Ok(ControlResponse::Refused(ControlRefusal::new(
+                        ControlErrorCode::ConfigError,
+                        "no networks active",
+                    ))),
+                    // Unexpected response variant (`Status` when `Plan` was requested).
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Disconnected,
+                        simulated: false,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    // Transition to WaitingForNetwork (`discovering`) then Disconnect while waiting.
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::WaitingForNetwork,
+                        simulated: false,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Disconnecting,
+                        simulated: false,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    // Active Connected -> Reconnecting -> sudden pipe loss (stale=true).
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Connected,
+                        simulated: false,
+                        tunnel: Some(ControlTunnel {
+                            server: "198.51.100.10:51820".parse().unwrap(),
+                            address: "10.77.0.2".parse().unwrap(),
+                            dns: "9.9.9.9".parse().unwrap(),
+                            mtu: 1400,
+                            sent_bytes: 500,
+                            received_bytes: 900,
+                            paths: Vec::new(),
+                            last_problem: None,
+                        }),
+                        last_error: None,
+                    })),
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Reconnecting,
+                        simulated: false,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    Err(map_pipe_io_error(
+                        PipeMode::Service,
+                        &std::io::Error::from(std::io::ErrorKind::InvalidData),
+                    )),
+                ])),
+            };
+
+            let plan_refused = plan_connect_with(&state, &empty_provider, &pipe, t0).unwrap_err();
+            assert_eq!(plan_refused.code, "CONFIG_ERROR");
+
+            let unexpected = plan_connect_with(&state, &empty_provider, &pipe, t0).unwrap_err();
+            assert_eq!(unexpected.code, "INTERNAL_ERROR");
+
+            let t_wait = t0 + Duration::from_secs(1);
+            let wait_tick = poll_tick_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t_wait,
+                "2026-12-31T15:00:01Z",
+            );
+            assert_eq!(wait_tick.lifecycle.unwrap().lifecycle, "discovering");
+
+            let (disc_snap, disc_lc, _) = disconnect_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t0 + Duration::from_secs(2),
+                "2026-12-31T15:00:02Z",
+            )
+            .unwrap();
+            assert_eq!(disc_snap.connection.lifecycle, "disconnecting");
+            assert_eq!(disc_lc.unwrap().lifecycle, "disconnecting");
+
+            let conn_tick = poll_tick_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t0 + Duration::from_secs(3),
+                "2026-12-31T15:00:03Z",
+            );
+            assert_eq!(conn_tick.lifecycle.unwrap().lifecycle, "connected");
+            assert_eq!(conn_tick.snapshot.unwrap().evidence_source, "field");
+
+            let reconn_tick = poll_tick_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t0 + Duration::from_secs(4),
+                "2026-12-31T15:00:04Z",
+            );
+            assert_eq!(reconn_tick.lifecycle.unwrap().lifecycle, "reconnecting");
+
+            // Malformed / vanished pipe while Reconnecting stays stale rather than pretending Disconnected.
+            let lost_tick = poll_tick_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t0 + Duration::from_secs(6),
+                "2026-12-31T15:00:06Z",
+            );
+            let stale_snap = lost_tick.snapshot.unwrap();
+            assert!(stale_snap.freshness.stale);
+            assert_eq!(stale_snap.connection.lifecycle, "reconnecting");
+            assert_eq!(
+                stale_snap.connection.last_error.unwrap().code,
+                "INTERNAL_ERROR"
+            );
+        }
     }
 }

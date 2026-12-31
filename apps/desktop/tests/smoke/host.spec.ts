@@ -215,5 +215,14 @@ test("built Tauri app serves real read-only discovery while reporting service un
   ] as const) {
     expect((await invoke(command, args)).err, command).toContain("not allowed");
   }
+
+  // External URL navigation inside the desktop webview is cancelled by nav-guard.
+  const originUrl = page.url();
+  await page.evaluate(() => {
+    window.location.href = "https://example.com/";
+  });
+  await page.waitForTimeout(400);
+  expect(page.url()).toBe(originUrl);
+
   await browser.close();
 });

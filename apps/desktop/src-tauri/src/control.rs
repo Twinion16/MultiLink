@@ -1651,6 +1651,8 @@ mod tests {
             assert_eq!(snap3.aggregate.upload_bps, None);
             assert_eq!(snap3.aggregate.download_bps, None);
             assert_eq!(snap3.paths[0].upload_bps, None);
+            assert_eq!(snap3.analytics.samples[2].aggregate_upload_bps, None);
+            assert_eq!(snap3.analytics.samples[2].aggregate_download_bps, None);
 
             // Service outage while active marks last data stale and hides live rates.
             let t3 = t2 + Duration::from_millis(2500);
@@ -1694,6 +1696,68 @@ mod tests {
                 2,
             );
             assert_eq!(narrow.analytics.samples.len(), 1);
+
+            // Simulated disconnect inserts a null-rate gap boundary, and restart begins empty.
+            let t4 = t3 + Duration::from_secs(1);
+            tracker.record_status(
+                ControlStatus {
+                    state: ControlState::Disconnected,
+                    simulated: true,
+                    tunnel: Some(ControlTunnel {
+                        server: "127.0.0.1:51820".parse().unwrap(),
+                        address: "10.77.0.2".parse().unwrap(),
+                        dns: "9.9.9.9".parse().unwrap(),
+                        mtu: 1400,
+                        sent_bytes: 50,
+                        received_bytes: 100,
+                        paths: Vec::new(),
+                        last_problem: None,
+                    }),
+                    last_error: None,
+                },
+                t4,
+                "2026-12-31T12:00:05.500Z",
+            );
+            let t5 = t4 + Duration::from_secs(1);
+            tracker.record_status(
+                ControlStatus {
+                    state: ControlState::Disconnected,
+                    simulated: true,
+                    tunnel: None,
+                    last_error: None,
+                },
+                t5,
+                "2026-12-31T12:00:06.500Z",
+            );
+            let after_disc = tracker.build_snapshot(
+                t5,
+                fake_discovery(),
+                None,
+                None,
+                Vec::new(),
+                "inst-1".into(),
+                6,
+                60,
+            );
+            assert_eq!(after_disc.connection.lifecycle, "disconnected");
+            assert_eq!(after_disc.evidence_source, "simulated");
+            let restarted = ServiceTracker::new(PipeMode::Simulation);
+            assert!(
+                restarted
+                    .build_snapshot(
+                        t5,
+                        fake_discovery(),
+                        None,
+                        None,
+                        Vec::new(),
+                        "inst-2".into(),
+                        1,
+                        60
+                    )
+                    .analytics
+                    .samples
+                    .is_empty()
+            );
         }
 
         #[test]

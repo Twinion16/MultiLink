@@ -95,13 +95,26 @@ fn is_secret_key(key: &str) -> bool {
             | "access_token"
             | "refresh_token"
             | "auth_token"
+            | "session_token"
+            | "client_secret"
             | "password"
             | "passphrase"
             | "credential"
+            | "credentials"
+            | "authorization"
+            | "authorization_header"
+            | "auth_header"
+            | "auth"
+            | "api_key"
+            | "x-api-key"
+            | "x_api_key"
+            | "ssh_key"
             | "server_public_key"
     ) || k.ends_with("_secret")
         || k.ends_with("_token")
         || k.ends_with("_psk")
+        || k.ends_with("_password")
+        || k.ends_with("_credential")
         || k.ends_with("private_key")
 }
 
@@ -123,7 +136,13 @@ fn is_pnp_or_identity_key(key: &str) -> bool {
             | "ssid"
             | "bssid"
             | "hostname"
+            | "computer_name"
+            | "device_name"
+            | "machine_name"
             | "username"
+            | "user"
+            | "account"
+            | "owner"
     )
 }
 
@@ -235,8 +254,32 @@ fn redact_ip_field(val: &mut Value, categories: &mut BTreeSet<&'static str>) {
 
 pub(crate) fn scrub_text(input: &str, categories: &mut BTreeSet<&'static str>) -> String {
     let pass1 = scrub_user_paths(input, categories);
-    let pass2 = scrub_key_assignments(&pass1, categories);
-    scrub_network_and_key_tokens(&pass2, categories)
+    let pass2 = scrub_url_credentials(&pass1, categories);
+    let pass3 = scrub_key_assignments(&pass2, categories);
+    scrub_network_and_key_tokens(&pass3, categories)
+}
+
+fn scrub_url_credentials(input: &str, categories: &mut BTreeSet<&'static str>) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while let Some(rel) = input[i..].find("://") {
+        let scheme_end = i + rel + 3;
+        out.push_str(&input[i..scheme_end]);
+        let after = &input[scheme_end..];
+        let auth_end = after
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
+            .unwrap_or(after.len());
+        if let Some(at_pos) = after[..auth_end].rfind('@') {
+            out.push_str(REDACTED_SECRET);
+            out.push('@');
+            categories.insert("secrets_and_keys");
+            i = scheme_end + at_pos + 1;
+        } else {
+            i = scheme_end;
+        }
+    }
+    out.push_str(&input[i..]);
+    out
 }
 
 fn scrub_user_paths(input: &str, categories: &mut BTreeSet<&'static str>) -> String {
@@ -282,30 +325,88 @@ fn scrub_key_assignments(input: &str, categories: &mut BTreeSet<&'static str>) -
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     let lower = input.to_ascii_lowercase();
-    let needles = [
+    let secret_prefixes = [
         "private_key=",
+        "private_key:",
         "psk=",
+        "psk:",
         "secret=",
+        "secret:",
         "token=",
+        "token:",
         "password=",
+        "password:",
         "authorization=",
+        "authorization:",
+        "x-api-key=",
+        "x-api-key:",
+        "api_key=",
+        "api_key:",
         "bearer ",
+        "basic ",
+    ];
+    let identity_prefixes = [
+        "username=",
+        "username:",
+        "user=",
+        "user:",
+        "hostname=",
+        "hostname:",
+        "computer_name=",
+        "computer_name:",
     ];
 
     while i < input.len() {
-        let matched = needles.iter().find(|n| lower[i..].starts_with(*n)).copied();
-        if let Some(needle) = matched {
+        let rest_lower = &lower[i..];
+        let matched_secret = secret_prefixes
+            .iter()
+            .find(|n| rest_lower.starts_with(*n))
+            .copied();
+        let matched_identity = if matched_secret.is_none() {
+            identity_prefixes
+                .iter()
+                .find(|n| rest_lower.starts_with(*n))
+                .copied()
+        } else {
+            None
+        };
+
+        if let Some(needle) = matched_secret.or(matched_identity) {
             let boundary_ok = i == 0 || !input.as_bytes()[i - 1].is_ascii_alphanumeric();
             if boundary_ok {
                 out.push_str(&input[i..i + needle.len()]);
-                out.push_str(REDACTED_SECRET);
-                categories.insert("secrets_and_keys");
-                let mut end = i + needle.len();
                 let bytes = input.as_bytes();
+                let mut end = i + needle.len();
+                while end < bytes.len() && bytes[end] == b' ' {
+                    out.push(' ');
+                    end += 1;
+                }
+                if matched_secret.is_some() {
+                    out.push_str(REDACTED_SECRET);
+                    categories.insert("secrets_and_keys");
+                } else {
+                    out.push_str(REDACTED_ID);
+                    categories.insert("device_and_host_identifiers");
+                }
+                // Consume optional HTTP auth scheme (`Authorization: Bearer <tok>` / `Basic <b64>`).
+                let rem_lower = &lower[end..];
+                if matched_secret.is_some()
+                    && (rem_lower.starts_with("bearer ") || rem_lower.starts_with("basic "))
+                {
+                    let scheme_len = if rem_lower.starts_with("bearer ") {
+                        7
+                    } else {
+                        6
+                    };
+                    end += scheme_len;
+                    while end < bytes.len() && bytes[end] == b' ' {
+                        end += 1;
+                    }
+                }
                 while end < bytes.len()
                     && !matches!(
                         bytes[end],
-                        b' ' | b'\t' | b'\r' | b'\n' | b',' | b';' | b'"' | b'\''
+                        b' ' | b'\t' | b'\r' | b'\n' | b',' | b';' | b'"' | b'\'' | b'}'
                     )
                 {
                     end += 1;
@@ -577,5 +678,62 @@ mod tests {
                 .iter()
                 .any(|f| f == "secrets_and_keys")
         );
+    }
+
+    #[test]
+    fn redacts_auth_headers_url_creds_hostnames_usernames_and_malformed_errors() {
+        let input = DiagnosticExportInput {
+            exported_at_utc: "2026-12-31T15:00:00Z",
+            capabilities: &json!({ "adapter_id": "multilinkd-pipe" }),
+            snapshot_summary: &json!({
+                "last_error": {
+                    "code": "HANDSHAKE_FAILED",
+                    "message": "POST https://alice:super_url_pw@vpn.example.invalid failed with Authorization: Basic dXNlcjpzZWNyZXQ= and X-Api-Key: secret_api_val_42 on hostname=WORKSTATION-ALICE.local user=AlicePersonal"
+                }
+            }),
+            discovery: Some(&json!({
+                "hostname": "CORP-LAPTOP-99",
+                "computer_name": "LAPTOP-99",
+                "malformed_nested": {
+                    "raw_blob": "{\"Authorization\":\"Bearer nested_jwt_tok_77\", \"unclosed",
+                    "embedded_v6": "::ffff:192.0.2.88",
+                    "username": "BobPersonal"
+                }
+            })),
+            doctor: None::<&serde_json::Value>,
+            probes: None::<&serde_json::Value>,
+            events: &[json!({
+                "message": "private_key: 1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef from /home/carol/config"
+            })],
+            preferences: &json!({
+                "authorization": "Bearer obj_auth_header_99",
+                "user": "DanaOwner"
+            }),
+        };
+
+        let preview = build_diagnostic_preview("2026-12-31T15:00:00Z", &input);
+        for sensitive in [
+            "super_url_pw",
+            "dXNlcjpzZWNyZXQ=",
+            "secret_api_val_42",
+            "WORKSTATION-ALICE.local",
+            "AlicePersonal",
+            "CORP-LAPTOP-99",
+            "LAPTOP-99",
+            "nested_jwt_tok_77",
+            "192.0.2.88",
+            "BobPersonal",
+            "1234567890abcdef",
+            "carol",
+            "obj_auth_header_99",
+            "DanaOwner",
+        ] {
+            assert!(
+                !preview.json_preview.contains(sensitive),
+                "leaked `{sensitive}` in:\n{}",
+                preview.json_preview
+            );
+        }
+        assert!(preview.json_preview.contains("HANDSHAKE_FAILED"));
     }
 }
