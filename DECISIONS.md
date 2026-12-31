@@ -1182,6 +1182,28 @@ ownership.
 
 ---
 
+## ADR-0058 — A longer route is not a queue
+
+**Status:** Proposed (2026-12-31). Both owners decide. Changes ADR-0044 and ADR-0050. This does not approve G3 or G4.
+**Context:** Queue delay is the RTT above the lowest RTT of the last 30 to 60 s. When a mobile network moves a phone to another cell, the RTT can jump and stay high. This looks like a queue that we caused, so the speed estimate was cut to 95% of the delivered rate every second. The queue could not get shorter, because it was not ours. After 2 s the path became `Degraded`, which halves the pacing rate, so less was delivered and the next cut was deeper. About 0.1 of 1 Mbps was left. After the RTT went back, the estimate grew by only 1/8 per second.
+**Decision:**
+- A real queue gets shorter while the link delivers less than it can. The scheduler adds up how much shorter the queue should have become. If that is more than 100 ms and more than a quarter of the queue, and the queue lost less than half of it, the delay is a longer route.
+- A longer route no longer counts as queue delay. The cuts are undone, but only up to the highest rate that really arrived while the delay was there. After a jump of more than 100 ms the estimate may grow at normal speed again.
+- The limit for bytes in flight counts the longer round trip.
+- The check starts again when the queue grows, and when an answer comes too late to give a sample. It ignores the first sample, which still covers time before the queue.
+- All this applies only while no other path without delay could take the traffic. With a second good path the estimate falls as before, and the traffic moves there. This is wanted: packets that lag more than 200 ms are lost (ADR-0048).
+- The first cut still happens at once. No wire change.
+**Evidence (simulated):** see "Delay jumps" in `TEST_STRATEGY.md`. For jumps of 0.2 to 0.8 s one link now delivers 0.99 to 1.00 of 1 Mbps (median), before 0.09 to 0.11. If both of two links jump, 0.99 to 1.00, before 0.11 to 0.13.
+**Evidence (local, GitHub, one emulated machine):** 100 cuts, run [52885654074](https://github.com/Twinion16/MultiLink/actions/runs/52885654074) with this engine on the temporary branch `exp/m5-rtt-jump-sweep`: pause median 0.84 s, p90 1.15 s, maximum 2.09 s, none over 4 s. Before, run [52853979689](https://github.com/Twinion16/MultiLink/actions/runs/52853979689): 0.92 s, 1.56 s, 2.08 s, none over 4 s. So failover did not get worse. The smaller numbers can be chance.
+**Consequences:**
+- For some seconds after a jump less can arrive. The worst seed delivered 0.85 of 1 Mbps over the 20 s of the jump.
+- Jumps of 1 s and more are not better than before. Their answers come after the next heartbeat and give no queue sample (ADR-0057).
+- If a link with a 1 s buffer becomes four times slower in the same moment as its RTT jumps, some runs send too much: median 0.8 to 0.9 Mbps into 1 Mbps, but 1.4 to 1.9 in the worst tenth. Before, the collapse hid this. With buffers of up to 300 ms the worst tenth stays at about 1.0.
+**Alternatives:** Wait for two samples before the first cut (a 2 s buffer then filled up before the second sample, and the path was declared `Dead` again and again). Use late answers on a single path (repeated jumps of 1 s fell from 0.86 to 0.04 Mbps). Use the rule with two good links too (0.97 fell to 0.52 Mbps for a jump of 0.6 s). All three were measured and dropped.
+**Revisit:** After the two-phone test, with real RTT jumps.
+
+---
+
 ## Decision log
 
 | Date | Decision | Status | Notes |
@@ -1233,6 +1255,7 @@ ownership.
 | 2026-12-30 | Service with four commands, protected settings files and a separate simulation | Accepted | ADR-0055; simulated, the part for the Windows service manager is compiled only; decided by both owners |
 | 2026-12-30 | G3 test program that refuses to run without a virtual machine and an approval of both owners | Accepted | ADR-0056; simulated, never run for real; decided by both owners |
 | 2026-12-31 | Quick probes: a silent path that can be replaced becomes `Suspect` after about 1.3 s | Accepted | ADR-0057; no wire change; local and simulated evidence only; decided by both owners |
+| 2026-12-31 | A longer route is not a queue: a link keeps its speed when its delay jumps | Proposed | ADR-0058; changes ADR-0044 and ADR-0050; simulated evidence only; both owners decide |
 | 2026-11-24 | Windows 11 only v1 | Proposed | Revisit after v1 |
 
 ---

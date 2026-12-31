@@ -21,7 +21,7 @@ Not part of this plan: other users, a permanent server, the desktop app.
 
 | | Why | Needed for |
 |---|---|---|
-| [ ] **Fix the speed collapse.** If the RTT of a single link jumps by 0.4 to 0.8 s, its speed estimate collapses. 0.07 of 1 Mbps arrive (simulated, `TEST_STRATEGY.md`, "Quick probes") | Mobile links do this often. Without the fix the test would measure this known bug and not MultiLink. The fix is a task of its own | Two-phone test, both stages |
+| [ ] **Decide ADR-0058 and merge its fix.** When the RTT of a link jumped by 0.2 to 0.8 s, its speed estimate collapsed. The fix is written (simulated, `TEST_STRATEGY.md`, "Delay jumps"). Jumps of 1 s and more are not better than before | Mobile links do this often. Without the fix the test would measure this known bug and not MultiLink | Two-phone test, both stages |
 | [ ] Decide ADR-0044, ADR-0046 and ADR-0048 | See "Decisions" | A |
 | [ ] Someone who did not write the code has checked address validation (ADR-0045) and the deployment files | First time on the public internet | A |
 | [ ] Both phones work by USB at the same time, `docs/M1_PHONE_TEST_PLAN.md` | Never tested. Two phones can use the same private network | A |
@@ -35,7 +35,7 @@ Each needs a yes or no from both. The recommendations come from the author of th
 
 | # | Decision | Recommendation | Reason |
 |---|---|---|---|
-| 1 | **ADR-0044**: a speed estimate for each path, separate from the measured delivery rate | **Accept, together with its change in ADR-0050, after the speed collapse is fixed** | It is in use and carried all local results. Going back would bring back B1. The collapse shows that its rules are not finished, so look at it again with the data of this test |
+| 1 | **ADR-0044**: a speed estimate for each path, separate from the measured delivery rate | **Accept, together with its changes in ADR-0050 and ADR-0058** | It is in use and carried all local results. Going back would bring back B1. Look at it again with the data of this test |
 | 2 | **ADR-0046**: one session for each client key | **Accept** | It closes real gaps: a copied login could fill the server. The cost is that every device needs its own key, which is good practice anyway |
 | 3 | **ADR-0048**: packets wait at most 200 ms, and the replay window covers 4,096 packets | **Accept, together with its change in ADR-0049** | Two phones can easily be 100 ms apart. The test shows whether 200 ms is enough: see B2 and "Data to record" |
 | 4 | A copied `PATH_HELLO` can block a new path for 5 s (B4b, ADR-0045) | **Accept for this test only** | It can disturb, but not read or redirect anything. Decide again before others use a server |
