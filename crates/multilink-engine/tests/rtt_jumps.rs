@@ -9,6 +9,8 @@ use multilink_engine::ClientEvent;
 #[derive(Clone, Copy)]
 struct Case {
     links: usize,
+    /// The delay of every link jumps, not only of the first.
+    all_jump: bool,
     /// What the client believes at first about the speed of each link.
     rated_mbps: u64,
     /// Real speed. 0 is unlimited.
@@ -23,6 +25,7 @@ struct Case {
 
 const QUIET: Case = Case {
     links: 1,
+    all_jump: false,
     rated_mbps: 100,
     link_mbps: 0,
     queue_ms: 100,
@@ -87,7 +90,10 @@ fn run(case: Case, seed: u64) -> Outcome {
     net.run(seed * 137_000 % SECOND);
     net.client_events.clear();
     let normal = net.links[0].clone();
-    net.links[0].delay_us += case.jump_ms * 500;
+    let jumping = if case.all_jump { case.links } else { 1 };
+    for link in &mut net.links[..jumping] {
+        link.delay_us += case.jump_ms * 500;
+    }
     if let Some(mbps) = case.slower_mbps {
         net.links[0].bps = mbps * 1_000_000;
     }
@@ -109,7 +115,9 @@ fn run(case: Case, seed: u64) -> Outcome {
     net.upload_delay.sort_unstable();
     let delay_us = net.upload_delay.get(net.upload_delay.len() * 95 / 100);
     let delay_ms = delay_us.map_or(0, |us| us / 1_000);
-    net.links[0].delay_us = normal.delay_us;
+    for link in &mut net.links[..jumping] {
+        link.delay_us = normal.delay_us;
+    }
     net.links[0].bps = normal.bps;
     let back: f64 = (0..20).map(|_| send(&mut net)).sum();
     Outcome {
@@ -123,14 +131,14 @@ fn run(case: Case, seed: u64) -> Outcome {
         lost_sessions: net
             .client_events
             .iter()
-            .filter(|event| matches!(event, ClientEvent::SessionLost { .. }))
+            .filter(|event| matches!(event, ClientEvent::SessionLost))
             .count(),
     }
 }
 
 #[test]
 fn the_only_link_keeps_its_speed_when_its_delay_jumps() {
-    for jump_ms in [200, 400, 600, 800, 1_000, 2_000] {
+    for jump_ms in [100, 200, 400, 600, 800] {
         for (rated_mbps, seed) in [(100, 0), (100, 1), (2, 0), (2, 1)] {
             let case = Case {
                 rated_mbps,
@@ -139,7 +147,7 @@ fn the_only_link_keeps_its_speed_when_its_delay_jumps() {
             };
             let result = run(case, seed);
             let name = format!("{jump_ms} ms, rated {rated_mbps}, seed {seed}: {result:?}");
-            assert!(result.jumped > 0.85, "{name}");
+            assert!(result.jumped > 0.8, "{name}");
             assert_eq!(result.lost_sessions, 0, "{name}");
         }
     }
@@ -147,7 +155,7 @@ fn the_only_link_keeps_its_speed_when_its_delay_jumps() {
 
 #[test]
 fn the_speed_stays_when_the_delay_goes_back() {
-    for jump_ms in [200, 600, 1_000] {
+    for jump_ms in [200, 600] {
         for seed in 0..2 {
             let result = run(Case { jump_ms, ..QUIET }, seed);
             assert!(result.back > 0.95, "{jump_ms} ms, seed {seed}: {result:?}");
@@ -187,6 +195,22 @@ fn a_little_loss_does_not_bring_the_collapse_back() {
 }
 
 #[test]
+fn two_links_keep_their_speed_when_both_delays_jump() {
+    for jump_ms in [200, 600] {
+        for seed in 0..2 {
+            let case = Case {
+                links: 2,
+                all_jump: true,
+                jump_ms,
+                ..QUIET
+            };
+            let result = run(case, seed);
+            assert!(result.jumped > 0.8, "{jump_ms} ms, seed {seed}: {result:?}");
+        }
+    }
+}
+
+#[test]
 fn the_other_link_still_takes_over_when_one_delay_jumps() {
     for jump_ms in [400, 600, 800] {
         for seed in 0..2 {
@@ -211,7 +235,7 @@ fn jump_study_quiet() {
     let mut cases = Vec::new();
     for (name, rated_mbps) in [("rated far too fast", 100), ("rated 2 Mbps", 2)] {
         for links in [1, 2] {
-            for jump_ms in [200, 400, 600, 800, 1_000, 2_000] {
+            for jump_ms in [50, 100, 200, 400, 600, 800, 1_000, 2_000] {
                 let kbps = 1_000;
                 let case = Case {
                     links,

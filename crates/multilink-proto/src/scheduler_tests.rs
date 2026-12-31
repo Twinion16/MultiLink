@@ -1383,6 +1383,13 @@ fn a_backup_does_not_take_the_traffic_of_a_working_primary() {
     assert!(!sched.is_only_path(1));
     add_path(&mut sched, 2, 4_000_000, 50_000);
     assert!(!sched.is_only_path(0));
+    // A path that is delayed itself is no way out.
+    let delayed = PathMetricsUpdate {
+        queue_delay_us: Some(300_000),
+        ..PathMetricsUpdate::new(2)
+    };
+    sched.apply_metrics(delayed, 1_000_000).unwrap();
+    assert!(sched.is_only_path(0));
     sched.remove_path(2).unwrap();
     assert!(sched.is_only_path(0));
 }
