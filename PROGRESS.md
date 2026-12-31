@@ -4,7 +4,16 @@ One place to see what works, what is broken and what comes next. Update it after
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
-## M5 Parts C and D — server deployment and G4 test plan (draft PR #35)
+## M5 — a link keeps its speed when its delay jumps (draft PR #36)
+
+When the RTT of a link jumped by 0.2 to 0.8 s, only about 0.1 of 1 Mbps arrived. The longer route looked like a queue, and the speed estimate was cut again and again. The scheduler now tells the two apart. The rule is **ADR-0058, proposed: both owners decide.**
+
+- **Simulated, 8 seeds:** one link delivers 0.99 to 1.00 Mbps (median), the worst seed 0.85. The same if both of two links jump. If only one of two links jumps, nothing changes: 0.97 to 1.00 before and after.
+- **Not better:** jumps of 1 s and more. **Weak spot:** a link with a 1 s buffer that becomes slow in the same moment can get too much for a while. Numbers: `TEST_STRATEGY.md`, "Delay jumps".
+- **Local:** 100 cuts, run [52885654074](https://github.com/Twinion16/MultiLink/actions/runs/52885654074) with this engine on the temporary branch `exp/m5-rtt-jump-sweep`: pause median 0.84 s, p90 1.15 s, maximum 2.09 s, none over 4 s. Before, run [52853979689](https://github.com/Twinion16/MultiLink/actions/runs/52853979689): 0.92 s, 1.56 s, 2.08 s, none over 4 s. So failover did not get worse. The smaller numbers can be chance.
+- Checked only by its author. No field test. G3 and G4 are not approved.
+
+## M5 Parts C and D — server deployment and G4 test plan (PR #35, merged)
 
 - systemd units, an install script with update and rollback (`deploy/linux`), and a guide for beginners: [docs/LINUX_SERVER_GUIDE.md](docs/LINUX_SERVER_GUIDE.md). The server runs without root, with `CAP_NET_ADMIN` only, and never without its firewall rules.
 - **Local:** a GitHub machine installs the files with its real systemd and runs the server inside a network namespace: start, transfer, crash, update, rollback, stop, uninstall. Not tested on a real server.
@@ -16,7 +25,7 @@ After the first missed heartbeat the engine sends two quick probes. A silent pat
 
 - **Local:** 100 cuts, GitHub run [52853979689](https://github.com/Twinion16/MultiLink/actions/runs/52853979689) of `24580d8` on `exp/m5-fast-probes` (same engine): pause median 0.92 s, maximum 2.08 s, none over 4 s. Before, run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865): 0.99 s, 6.85 s, 2 over 4 s. `Dead` timing is unchanged.
 - **Simulated:** the review found that the first version raised false alarms for short radio stalls and ignored a late PONG. Both are fixed. The numbers, also the cases that got worse, are in `TEST_STRATEGY.md`.
-- **Open:** when the RTT of a single link jumps by 0.4 to 0.8 s, its speed estimate collapses (simulated). It must be fixed before the two-phone test, in a task of its own.
+- The speed collapse after an RTT jump, found here, is fixed in PR #36.
 - No field test. G3 and G4 are not approved.
 
 ## M5 Part B — ADR-0045 (PR #33, merged)
@@ -106,7 +115,8 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 | #32 | M5 failover pause measurements | Merged |
 | #33 | M5 check of a new path address (ADR-0045) | Merged |
 | #34 | M5 quick probes for a silent path (ADR-0057) | Merged |
-| #35 | M5 server deployment files, server guide and G4 test plan | Draft |
+| #35 | M5 server deployment files, server guide and G4 test plan | Merged |
+| #36 | M5 a link keeps its speed when its delay jumps (ADR-0058) | Draft |
 
 ## Backend bugs
 
@@ -183,6 +193,7 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2026-12-31
 
+- M5: PR #36 fixes the speed collapse after an RTT jump (simulated). ADR-0058 is proposed. PR #35 is merged.
 - M5: PR #35 adds the deployment files, the server guide and the G4 test plan. The plan starts with a stage that needs no Windows driver. The second stage waits for G3.
 - PR #32, PR #33 and PR #34 are merged. Both owners accepted ADR-0057. This does not approve G3 or G4.
 - M5 Part A: corrected the sweep attribution. The quoted 0.29/1.11/1.93/3.92 s numbers are from run [52757754943](https://github.com/Twinion16/MultiLink/actions/runs/52757754943) on `57dd9df`; the `e9937d8` re-run [52818275865](https://github.com/Twinion16/MultiLink/actions/runs/52818275865) measured 0.264/0.961/1.890/6.848 s (min/median/p90/max) with cut-to-Suspect median 2.451 s, and the long tail (6.85 s, 4.97 s) did recur. The captures show that it is TCP retry backoff. The original 6.53 s run has no capture, so the same cause there is very likely, not proven. PR #32 is cleaned for review: the sweep workflow, test, helpers and `SWEEP_*` output are removed, the netns test files match `main`, and the original 4 s test is unchanged.

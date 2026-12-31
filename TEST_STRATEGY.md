@@ -738,7 +738,47 @@ Before is `main` at `bef1749`. Counts are client/server over 20 rounds of 10 s. 
 
 In the full download with 1 s queues the first version delivered more (3.79 Mbps), but with more false alarms.
 
-**Known, not caused by this change:** when the RTT of a single link jumps by 0.4 to 0.8 s, its speed estimate collapses: 0.07 of 1 Mbps arrive, before and after.
+**Known, not caused by this change:** when the RTT of a single link jumps by 0.4 to 0.8 s, its speed estimate collapses: 0.07 of 1 Mbps arrive, before and after. ADR-0058 fixes it, see the next section.
+
+## Delay jumps (ADR-0058)
+
+`crates/multilink-engine/tests/rtt_jumps.rs` lets the RTT jump for 20 s and then go back. All results are **simulated**. The two studies are ignored by default and run by hand:
+
+```powershell
+cargo test --release -p multilink-engine --test rtt_jumps jump_study -- --ignored --nocapture
+```
+
+Before is `main` at `be8c655`. 1 Mbps is sent. 8 seeds: half of them upload, half download, and the jump comes at another moment each time. Mbps, median / worst seed:
+
+| RTT jump | 1 link before | 1 link now | 2 links, one jumps, before | now | 2 links, both jump, before | now |
+|---|---|---|---|---|---|---|
+| 0.2 s | 0.09 / 0.05 | 1.00 / 0.90 | 1.00 / 1.00 | 1.00 / 1.00 | 0.13 / 0.05 | 1.00 / 0.90 |
+| 0.4 s | 0.11 / 0.04 | 1.00 / 0.93 | 1.00 / 0.99 | 1.00 / 0.99 | 0.11 / 0.04 | 1.00 / 0.93 |
+| 0.6 s | 0.10 / 0.04 | 0.99 / 0.91 | 0.98 / 0.96 | 0.98 / 0.96 | 0.11 / 0.05 | 0.99 / 0.91 |
+| 0.8 s | 0.10 / 0.05 | 0.99 / 0.85 | 0.97 / 0.95 | 0.97 / 0.95 | 0.11 / 0.05 | 0.99 / 0.85 |
+| 1 s | 0.64 / 0.06 | 0.64 / 0.06 | 0.53 / 0.50 | 0.53 / 0.50 | 0.94 / 0.07 | 0.94 / 0.07 |
+| 2 s | 0.96 / 0.34 | 0.96 / 0.34 | 0.71 / 0.50 | 0.71 / 0.50 | 0.96 / 0.58 | 0.96 / 0.58 |
+
+- **RTT back to normal, 1 link, jumps of 0.2 to 0.8 s:** before 0.25 to 0.42 / 0.01, now 1.01 / 0.91. If the configured speed is 2 instead of 100 Mbps: now 0.91 to 1.01 / 0.85.
+- **Good link cut 5 s after the other one jumped by 0.2 to 0.8 s:** before 0.22 to 0.26, now 0.71 to 0.76 over the 20 s, which include the cut.
+- **Random loss, 1 link, with a jump of 0.6 s:** 2% loss 0.10 before, 0.97 now. 10% loss 0.10, now 0.60. 20% loss 0.01, now 0.05. Without a jump nothing changes: 0.99, 0.90 and 0.03. That 20% loss alone stops a single link is a separate known limit: loss above 10% counts as overload.
+
+**A link that really becomes slow**, from 4 to 1 Mbps while 3 Mbps are offered, 1 link, 60 seeds. "Sent" is what goes into the link in the last 10 s, so more than 1.0 fills its buffer. "Lost" is runs with a lost session. Median / p90 / max:
+
+| Buffer | RTT jump | Mbps before | Mbps now | Sent before | Sent now | Lost before | Lost now |
+|---|---|---|---|---|---|---|---|
+| 0.1 s | 0 | 0.75 / 0.87 / 0.91 | 0.75 / 0.87 / 0.91 | 0.73 / 0.93 / 2.17 | 0.73 / 0.93 / 2.88 | 2 | 2 |
+| 0.1 s | 0.2 s | 0.25 / 0.57 / 0.67 | 0.80 / 0.89 / 0.90 | 0.10 / 0.44 / 1.27 | 0.86 / 0.96 / 1.27 | 3 | 3 |
+| 0.3 s | 0 | 0.73 / 0.89 / 0.90 | 0.74 / 0.89 / 0.90 | 0.75 / 0.95 / 2.14 | 0.76 / 0.95 / 1.88 | 4 | 4 |
+| 0.3 s | 0.2 s | 0.25 / 0.38 / 0.54 | 0.84 / 0.87 / 0.88 | 0.10 / 0.22 / 0.42 | 0.93 / 0.96 / 1.89 | 0 | 1 |
+| 0.3 s | 0.6 s | 0.20 / 0.35 / 0.59 | 0.71 / 0.80 / 0.84 | 0.03 / 0.18 / 0.60 | 0.89 / 1.06 / 1.64 | 2 | 3 |
+| 1 s | 0 | 0.64 / 0.83 / 0.90 | 0.64 / 0.84 / 0.90 | 0.68 / 1.08 / 1.85 | 0.69 / 0.98 / 2.09 | 12 | 12 |
+| 1 s | 0.2 s | 0.23 / 0.65 / 0.74 | 0.70 / 0.81 / 0.85 | 0.09 / 0.63 / 1.85 | 0.82 / 1.38 / 2.38 | 11 | 11 |
+| 1 s | 0.6 s | 0.41 / 0.52 / 0.62 | 0.67 / 0.78 / 0.81 | 0.11 / 0.50 / 2.14 | 0.91 / 1.93 / 2.74 | 11 | 14 |
+
+The last two rows are the weak spot: some runs send too much for a while. Their answers take longer than 1 s and give no queue sample.
+
+**Busy links** (`busy_study`, before / now): all 24 cases with 2 links are identical, and there are no new `Dead` changes. Longest gap over all 48 cases, median / p90 / max: 279 / 1583 / 1983 ms before, 266 / 1583 / 1983 ms now. The slowest tenth of the cases delivered 0.75 Mbps or less, now 0.85 or less, and the slowest one 0.07, now 0.75. A full single link delivers 2.42 to 3.71 Mbps, before 2.49 to 3.71. The largest losses are 3% (download, 2 s buffer: 2.49 to 2.42) and 1% (upload, 1 s and 2 s buffer). The repeated jumps of 0.2 and 0.4 s with 1 link, 0.07 before, now deliver 0.90 to 1.00.
 
 ## Deployment files
 
