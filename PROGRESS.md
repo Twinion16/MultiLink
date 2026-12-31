@@ -74,7 +74,7 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 | M3 Real networking | Linux server merged; tested locally only |
 | M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service and its commands written and simulated, never installed; G3 test program and plan written, never run; needs approval gate G3 |
 | M5 Server and phone field tests | Failover pause shortened, address validation added, deployment files and test plan written; no real server or phone yet; needs approval gate G4 |
-| M6 Desktop app | In progress: UI merged; not connected to the engine |
+| M6 Desktop app | In progress: read-only Windows discovery, doctor, and probes wired (`multilink-core`); service pipe IPC next |
 | M7 Installer and release | Not started; needs approval gate G5 |
 
 ## Pull requests
@@ -193,6 +193,7 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2026-12-31
 
+- M6 PR 1 (`feat/m6-read-only-data`): wired `multilink-core` read-only discovery (`ml_discover_adapters`), environment/network checks (`ml_run_doctor`), user-initiated interface-bound TCP probes (`ml_run_probes`), honest capabilities (`ml_get_capabilities`), and read-only adapter snapshots (`ml_get_snapshot`) off the UI thread in `apps/desktop/src-tauri`, while keeping tunnel controls, settings, and diagnostic export unavailable (`SERVICE_UNAVAILABLE` / `BACKEND_NOT_CONNECTED`). No Windows settings or drivers changed; service pipe connection waits for PR 2.
 - M5: PR #36 fixes the speed collapse after an RTT jump (simulated). ADR-0058 is proposed. PR #35 is merged.
 - M5: PR #35 adds the deployment files, the server guide and the G4 test plan. The plan starts with a stage that needs no Windows driver. The second stage waits for G3.
 - PR #32, PR #33 and PR #34 are merged. Both owners accepted ADR-0057. This does not approve G3 or G4.

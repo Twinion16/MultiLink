@@ -142,6 +142,11 @@ function DesktopShell() {
     stale: snapshot?.freshness.stale,
     staleNote: snapshot?.freshness.note,
     unavailableReason: capabilities?.unavailable_reason,
+    tunnelUnavailable:
+      lifecycle === "unavailable" &&
+      evidenceSource === "local" &&
+      Boolean(capabilities?.features.discovery) &&
+      !capabilities?.features.tunnel_control,
   });
 
   const isTransitioning =

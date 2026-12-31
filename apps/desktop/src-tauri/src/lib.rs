@@ -1,49 +1,32 @@
 pub mod ipc;
+pub mod model;
+pub mod readonly;
 
-use serde::Serialize;
+use std::sync::{Arc, Mutex};
 
-/// Error returned when the Rust networking backend / named-pipe service is not yet wired.
-/// Mirrors `ContractError` in `docs/UI_BACKEND_CONTRACT.md`.
-#[derive(Debug, Clone, Serialize)]
-pub struct ContractError {
-    pub code: &'static str,
-    pub message: String,
-    pub action_hint: Option<String>,
-    pub retryable: bool,
-}
+use model::{
+    BackendCapabilities, ContractError, DashboardSnapshot, DiscoverySnapshot, DoctorReport,
+    ProbeReport,
+};
+use readonly::{BackendState, validate_args};
+use tauri::{AppHandle, Emitter, State};
 
-#[derive(Debug, Clone, Serialize)]
-pub struct BackendFeatureFlags {
-    pub discovery: bool,
-    pub doctor: bool,
-    pub probes: bool,
-    pub tunnel_control: bool,
-    pub wintun_routing: bool,
-    pub secret_storage: bool,
-    pub live_analytics: bool,
-    pub diagnostic_export: bool,
-}
+#[cfg(windows)]
+use readonly::{
+    NativeWindowsProvider, discover_with_provider, doctor_with_provider, probes_with_provider,
+    snapshot_with_provider,
+};
 
-#[derive(Debug, Clone, Serialize)]
-pub struct BackendCapabilities {
-    pub adapter_id: &'static str,
-    pub backend_version: Option<&'static str>,
-    pub protocol_version: u8,
-    pub evidence_source: &'static str,
-    pub max_paths_supported: Option<u8>,
-    pub features: BackendFeatureFlags,
-    pub unavailable_reason: Option<String>,
-}
+type SharedState = Arc<Mutex<BackendState>>;
 
 fn not_connected_error(command: &str) -> ContractError {
     ContractError {
         code: "BACKEND_NOT_CONNECTED",
         message: format!(
-            "Command '{command}' cannot run yet because the Rust networking service is not connected."
+            "Command '{command}' cannot run yet because the MultiLink background service is not wired yet."
         ),
         action_hint: Some(
-            "Wire multilink-core and multilinkd named-pipe IPC in apps/desktop/src-tauri/src/lib.rs."
-                .into(),
+            "Wire multilink-control named-pipe IPC in the service connection step (PR 2).".into(),
         ),
         retryable: false,
     }
@@ -54,60 +37,124 @@ fn not_connected(
     command: &str,
     args: &impl ipc::Validate,
 ) -> Result<serde_json::Value, ContractError> {
-    args.validate().map_err(|message| ContractError {
-        code: "VALIDATION_ERROR",
-        message,
-        action_hint: None,
-        retryable: false,
-    })?;
+    validate_args(args)?;
     Err(not_connected_error(command))
 }
 
-#[tauri::command]
-fn ml_get_capabilities() -> BackendCapabilities {
-    BackendCapabilities {
-        adapter_id: "tauri-ipc-stub",
-        backend_version: None,
-        protocol_version: 1,
-        evidence_source: "unavailable",
-        max_paths_supported: None,
-        features: BackendFeatureFlags {
-            discovery: false,
-            doctor: false,
-            probes: false,
-            tunnel_control: false,
-            wintun_routing: false,
-            secret_storage: false,
-            live_analytics: false,
-            diagnostic_export: false,
-        },
-        unavailable_reason: Some(
-            "Tauri IPC host shell is ready, awaiting OpenCode M3/M4 backend and service IPC wiring."
-                .into(),
-        ),
+#[cfg(windows)]
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ContractError> + Send + 'static,
+) -> Result<T, ContractError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|err| ContractError {
+            code: "INTERNAL_ERROR",
+            message: format!("Background backend task failed: {err}"),
+            action_hint: None,
+            retryable: true,
+        })?
+}
+
+#[cfg(not(windows))]
+fn unsupported_platform_error(command: &str) -> ContractError {
+    ContractError {
+        code: "SERVICE_UNAVAILABLE",
+        message: format!("Command '{command}' requires a Windows host."),
+        action_hint: None,
+        retryable: false,
     }
 }
 
 #[tauri::command]
-fn ml_get_snapshot(request: ipc::SnapshotRequest) -> Result<serde_json::Value, ContractError> {
-    not_connected("ml_get_snapshot", &request)
+fn ml_get_capabilities() -> BackendCapabilities {
+    readonly::capabilities()
 }
 
 #[tauri::command]
-fn ml_discover_adapters(
+async fn ml_get_snapshot(
+    state: State<'_, SharedState>,
+    request: ipc::SnapshotRequest,
+) -> Result<DashboardSnapshot, ContractError> {
+    #[cfg(windows)]
+    {
+        let shared = Arc::clone(&state);
+        run_blocking(move || snapshot_with_provider(&shared, &NativeWindowsProvider, request)).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        validate_args(&request)?;
+        Err(unsupported_platform_error("ml_get_snapshot"))
+    }
+}
+
+#[tauri::command]
+async fn ml_discover_adapters(
+    app: AppHandle,
+    state: State<'_, SharedState>,
     request: ipc::DiscoveryRequest,
-) -> Result<serde_json::Value, ContractError> {
-    not_connected("ml_discover_adapters", &request)
+) -> Result<DiscoverySnapshot, ContractError> {
+    #[cfg(windows)]
+    {
+        let shared = Arc::clone(&state);
+        let (snapshot, event) =
+            run_blocking(move || discover_with_provider(&shared, &NativeWindowsProvider, request))
+                .await?;
+        let _ = app.emit("multilink://log", &event);
+        Ok(snapshot)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state);
+        validate_args(&request)?;
+        Err(unsupported_platform_error("ml_discover_adapters"))
+    }
 }
 
 #[tauri::command]
-fn ml_run_doctor(request: ipc::DiscoveryRequest) -> Result<serde_json::Value, ContractError> {
-    not_connected("ml_run_doctor", &request)
+async fn ml_run_doctor(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    request: ipc::DiscoveryRequest,
+) -> Result<DoctorReport, ContractError> {
+    #[cfg(windows)]
+    {
+        let shared = Arc::clone(&state);
+        let (report, event) =
+            run_blocking(move || doctor_with_provider(&shared, &NativeWindowsProvider, request))
+                .await?;
+        let _ = app.emit("multilink://log", &event);
+        Ok(report)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state);
+        validate_args(&request)?;
+        Err(unsupported_platform_error("ml_run_doctor"))
+    }
 }
 
 #[tauri::command]
-fn ml_run_probes(request: ipc::ProbeRequest) -> Result<serde_json::Value, ContractError> {
-    not_connected("ml_run_probes", &request)
+async fn ml_run_probes(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    request: ipc::ProbeRequest,
+) -> Result<ProbeReport, ContractError> {
+    #[cfg(windows)]
+    {
+        let shared = Arc::clone(&state);
+        let (report, event) =
+            run_blocking(move || probes_with_provider(&shared, &NativeWindowsProvider, request))
+                .await?;
+        let _ = app.emit("multilink://log", &event);
+        Ok(report)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state);
+        validate_args(&request)?;
+        Err(unsupported_platform_error("ml_run_probes"))
+    }
 }
 
 #[tauri::command]
@@ -149,7 +196,9 @@ fn ml_export_diagnostics_preview() -> Result<serde_json::Value, ContractError> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let shared_state: SharedState = Arc::new(Mutex::new(BackendState::default()));
     tauri::Builder::default()
+        .manage(shared_state)
         .invoke_handler(tauri::generate_handler![
             ml_get_capabilities,
             ml_get_snapshot,

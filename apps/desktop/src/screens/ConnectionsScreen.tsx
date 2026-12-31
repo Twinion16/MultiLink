@@ -55,12 +55,15 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
 
   const paths = snapshot?.paths ?? [];
   const wanPaths = paths.filter((p) => p.bonding_state !== "excluded");
-  const isUnavailable =
-    snapshot?.connection.lifecycle === "unavailable" ||
-    snapshot?.evidence_source === "unavailable";
+  const discoveryUnavailable =
+    snapshot?.evidence_source === "unavailable" || !capabilities?.features.discovery;
+  const tunnelUnavailable = snapshot?.connection.lifecycle === "unavailable";
   const isDisconnected = snapshot?.connection.lifecycle === "disconnected";
-  const canDiscovery = Boolean(capabilities?.features.discovery) && !isUnavailable;
-  const canModifyPaths = Boolean(capabilities?.features.tunnel_control) && !isUnavailable;
+  const canDiscovery = Boolean(capabilities?.features.discovery) && !discoveryUnavailable;
+  const canModifyPaths =
+    Boolean(capabilities?.features.tunnel_control) &&
+    !discoveryUnavailable &&
+    !tunnelUnavailable;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -83,7 +86,16 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
 
   const applyManualOverride = async (name: string, nextClass: AdapterClass) => {
     if (!canDiscovery) return;
-    await refreshDiscovery({ ...(settings?.adapter_overrides ?? {}), [name]: nextClass });
+    const existingManual = Object.fromEntries(
+      (snapshot?.discovery?.adapters ?? [])
+        .filter((a) => a.classification.confidence === "manual")
+        .map((a) => [a.name, a.classification.class] as const),
+    );
+    await refreshDiscovery({
+      ...existingManual,
+      ...(settings?.adapter_overrides ?? {}),
+      [name]: nextClass,
+    });
     setOverrideTarget(null);
   };
 
@@ -170,7 +182,7 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
       ) : null}
 
       {/* Empty / Disconnected / Unavailable states */}
-      {isUnavailable ? (
+      {discoveryUnavailable ? (
         <UnavailableStatePanel
           title="Interface discovery unavailable"
           detail="Connect the Rust backend (`multilink-core`) via Tauri IPC to inspect interface cards."
@@ -204,7 +216,7 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
         </Panel>
       ) : (
         <div className="space-y-3">
-          {!isUnavailable ? (
+          {!discoveryUnavailable ? (
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--text-secondary)] tabular-nums">
               <span role="status">
                 Showing <strong className="text-[var(--text-primary)]">{filtered.length}</strong> of{" "}

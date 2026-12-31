@@ -213,7 +213,9 @@ export function DiagnosticsScreen() {
           <PanelBody className="divide-y divide-[var(--border-subtle)] p-0">
             {!snapshot.doctor ? (
               <div className="p-6 text-center text-xs text-[var(--text-muted)]">
-                Doctor checks are unavailable until the backend is connected.
+                {canDoctor
+                  ? "Doctor has not run yet — click Run Doctor to inspect Windows toolchain and adapter checks."
+                  : "Doctor checks are unavailable until the backend is connected."}
               </div>
             ) : (
               <>

@@ -283,20 +283,20 @@ A command with input takes exactly one argument, named `request` or `patch`. Fie
 
 The frontend also checks what it receives. A snapshot with a missing field, a wrong type or an unknown enum value is shown as `unavailable` with the name of that field. An invalid event is dropped.
 
-| Tauri Command | Input | Output | Milestone |
+| Tauri Command | Input | Output | Status / Milestone |
 |---|---|---|---|
-| `ml_get_capabilities` | `void` | `BackendCapabilities` | M3+ / Stub now |
-| `ml_get_snapshot` | `{ request: { window_seconds?: number } }` (`1..=3600`) | `DashboardSnapshot` | M3+ / Stub now |
-| `ml_discover_adapters` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DiscoverySnapshot` | M1/M3+ (`multilink-core`) |
-| `ml_run_doctor` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DoctorReport` | M1/M3+ (`multilink-core`) |
-| `ml_run_probes` | `{ request: { interface?: string; timeout_ms?: number; ipv4_target?: string; ipv6_target?: string } }` (targets are `address:port`; timeout `1..=60000`) | `ProbeReport` | M1/M3+ (`multilink-core`) |
-| `ml_plan_connect` | `void` | `ConnectDryRunPlan` | M4/G3 |
-| `ml_connect` | `{ request: { plan_id: string; confirmed: true } }` | `DashboardSnapshot` | M3/M4 |
-| `ml_disconnect` | `void` | `DashboardSnapshot` | M3/M4 |
-| `ml_get_settings` | `void` | `AppSettings` | M3/M4 |
-| `ml_update_settings` | `{ patch: AppSettingsPatch }` (§4.4) | `AppSettings` | M3/M4 |
-| `ml_set_path_preference` | `{ patch: { selector: string; enabled?: boolean; priority?: number; backup?: boolean; data_limit_gb?: number \| null } }` (omitted keeps the cap, `null` removes it, `1..=8388607`) | `DashboardSnapshot` | M3/M4 |
-| `ml_export_diagnostics_preview` | `void` | `{ filename: string; redacted_fields: string[]; json_preview: string }` | M4/M6 |
+| `ml_get_capabilities` | `void` | `BackendCapabilities` | Wired (PR 1: reports `discovery`/`doctor`/`probes` true, tunnel false) |
+| `ml_get_snapshot` | `{ request: { window_seconds?: number } }` (`1..=3600`) | `DashboardSnapshot` | Partial (PR 1: real `multilink-core` adapters + cached doctor/probes, tunnel `unavailable`) |
+| `ml_discover_adapters` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DiscoverySnapshot` | Wired (PR 1: `multilink-core` off-UI thread) |
+| `ml_run_doctor` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DoctorReport` | Wired (PR 1: `multilink-core` off-UI thread) |
+| `ml_run_probes` | `{ request: { interface?: string; timeout_ms?: number; ipv4_target?: string; ipv6_target?: string } }` (targets are `address:port`; timeout `1..=60000`) | `ProbeReport` | Wired (PR 1: user-triggered only, `multilink-core` off-UI thread) |
+| `ml_plan_connect` | `void` | `ConnectDryRunPlan` | Pending PR 2 (`multilink-control` pipe) |
+| `ml_connect` | `{ request: { plan_id: string; confirmed: true } }` | `DashboardSnapshot` | Pending PR 2 (`multilink-control` pipe) |
+| `ml_disconnect` | `void` | `DashboardSnapshot` | Pending PR 2 (`multilink-control` pipe) |
+| `ml_get_settings` | `void` | `AppSettings` | Pending PR 3 |
+| `ml_update_settings` | `{ patch: AppSettingsPatch }` (§4.4) | `AppSettings` | Pending PR 3 (UI preferences only) |
+| `ml_set_path_preference` | `{ patch: { selector: string; enabled?: boolean; priority?: number; backup?: boolean; data_limit_gb?: number \| null } }` (omitted keeps the cap, `null` removes it, `1..=8388607`) | `DashboardSnapshot` | Blocked on backend (not in pipe protocol) |
+| `ml_export_diagnostics_preview` | `void` | `{ filename: string; redacted_fields: string[]; json_preview: string }` | Pending PR 3 |
 
 ### 5.2 Events (Backend → UI)
 
