@@ -58,6 +58,18 @@ describe("Truth banner state (CM-004)", () => {
 
     expect(
       getTruthBannerState({
+        evidenceSource: "local",
+        loading: false,
+        hasSnapshot: true,
+        tunnelUnavailable: true,
+      }),
+    ).toMatchObject({
+      badge: "LOCAL (READ-ONLY)",
+      tone: "warn",
+    });
+
+    expect(
+      getTruthBannerState({
         evidenceSource: "field",
         loading: false,
         hasSnapshot: true,

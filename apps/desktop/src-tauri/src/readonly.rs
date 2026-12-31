@@ -1,0 +1,880 @@
+//! Read-only Windows adapter discovery, doctor checks, and interface probes via
+//! `multilink-core`, plus injectable unit-test hooks.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::ipc::{self, Validate};
+use crate::model::{
+    AggregateMetrics, AnalyticsSeries, BackendCapabilities, BackendFeatureFlags, BondedPathView,
+    ConnectionState, ContractError, DashboardSnapshot, DiagnosticEvent, DiscoverySnapshot,
+    DoctorReport, FreshnessMeta, PathLabel, ProbeReport, ServerStatus,
+};
+
+#[cfg(windows)]
+use multilink_core::{
+    AdapterClass as CoreAdapterClass, AddressFamily, Config as CoreConfig, DiscoveryOptions,
+    InterfaceStatus as CoreInterfaceStatus, ProbeTarget, default_targets, discover_with_options,
+    doctor_with_options, probe_adapters_with_options,
+};
+
+const MAX_EVENTS: usize = 120;
+const HANDSHAKE_PROTOCOL: &str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
+
+#[cfg(windows)]
+pub(crate) fn to_core_class(value: ipc::AdapterClass) -> CoreAdapterClass {
+    match value {
+        ipc::AdapterClass::Wifi => CoreAdapterClass::Wifi,
+        ipc::AdapterClass::Ethernet => CoreAdapterClass::Ethernet,
+        ipc::AdapterClass::UsbTether => CoreAdapterClass::UsbTether,
+        ipc::AdapterClass::Bluetooth => CoreAdapterClass::Bluetooth,
+        ipc::AdapterClass::Virtual => CoreAdapterClass::Virtual,
+        ipc::AdapterClass::Loopback => CoreAdapterClass::Loopback,
+        ipc::AdapterClass::Tunnel => CoreAdapterClass::Tunnel,
+        ipc::AdapterClass::Other => CoreAdapterClass::Other,
+    }
+}
+
+pub(crate) trait ReadOnlyProvider: Send + Sync {
+    #[cfg(windows)]
+    fn discover(&self, options: &DiscoveryOptions) -> Result<DiscoverySnapshot, String>;
+    #[cfg(windows)]
+    fn doctor(&self, options: &DiscoveryOptions) -> Result<DoctorReport, String>;
+    #[cfg(windows)]
+    fn probes(
+        &self,
+        selector: Option<&str>,
+        targets: &[ProbeTarget],
+        timeout_ms: u64,
+        options: &DiscoveryOptions,
+    ) -> Result<ProbeReport, String>;
+}
+
+#[cfg(windows)]
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct NativeWindowsProvider;
+
+#[cfg(windows)]
+impl ReadOnlyProvider for NativeWindowsProvider {
+    fn discover(&self, options: &DiscoveryOptions) -> Result<DiscoverySnapshot, String> {
+        discover_with_options(options).map_err(|err| format!("{err:#}"))
+    }
+
+    fn doctor(&self, options: &DiscoveryOptions) -> Result<DoctorReport, String> {
+        doctor_with_options(options).map_err(|err| format!("{err:#}"))
+    }
+
+    fn probes(
+        &self,
+        selector: Option<&str>,
+        targets: &[ProbeTarget],
+        timeout_ms: u64,
+        options: &DiscoveryOptions,
+    ) -> Result<ProbeReport, String> {
+        probe_adapters_with_options(selector, targets, timeout_ms, options)
+            .map_err(|err| format!("{err:#}"))
+    }
+}
+
+pub(crate) struct BackendState {
+    instance_id: String,
+    sequence: u64,
+    #[cfg(windows)]
+    overrides: BTreeMap<String, CoreAdapterClass>,
+    last_doctor: Option<DoctorReport>,
+    last_probes: Option<ProbeReport>,
+    events: VecDeque<DiagnosticEvent>,
+    next_event_id: u64,
+}
+
+impl Default for BackendState {
+    fn default() -> Self {
+        let now_millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let mut events = VecDeque::with_capacity(MAX_EVENTS);
+        events.push_front(DiagnosticEvent {
+            id: "evt-1".to_owned(),
+            timestamp_utc: utc_now_rfc3339(),
+            severity: "info",
+            component: "discovery",
+            message: "Read-only desktop backend ready; tunnel service is not connected.".to_owned(),
+            redacted: true,
+        });
+        Self {
+            instance_id: format!("desktop-{}-{now_millis}", std::process::id()),
+            sequence: 0,
+            #[cfg(windows)]
+            overrides: BTreeMap::new(),
+            last_doctor: None,
+            last_probes: None,
+            events,
+            next_event_id: 2,
+        }
+    }
+}
+
+impl BackendState {
+    fn next_sequence(&mut self) -> u64 {
+        self.sequence = self.sequence.saturating_add(1);
+        self.sequence
+    }
+
+    fn push_event(
+        &mut self,
+        severity: &'static str,
+        component: &'static str,
+        message: String,
+    ) -> DiagnosticEvent {
+        let event = DiagnosticEvent {
+            id: format!("evt-{}", self.next_event_id),
+            timestamp_utc: utc_now_rfc3339(),
+            severity,
+            component,
+            message,
+            redacted: true,
+        };
+        self.next_event_id = self.next_event_id.saturating_add(1);
+        self.events.push_front(event.clone());
+        while self.events.len() > MAX_EVENTS {
+            self.events.pop_back();
+        }
+        event
+    }
+}
+
+pub fn capabilities() -> BackendCapabilities {
+    #[cfg(windows)]
+    {
+        BackendCapabilities {
+            adapter_id: "multilink-core-readonly",
+            backend_version: Some(env!("CARGO_PKG_VERSION")),
+            protocol_version: 1,
+            evidence_source: "local",
+            max_paths_supported: None,
+            features: BackendFeatureFlags {
+                discovery: true,
+                doctor: true,
+                probes: true,
+                tunnel_control: false,
+                wintun_routing: false,
+                secret_storage: false,
+                live_analytics: false,
+                diagnostic_export: false,
+            },
+            unavailable_reason: Some(
+                "Read-only Windows discovery is active via multilink-core; background service IPC is not connected yet."
+                    .into(),
+            ),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        BackendCapabilities {
+            adapter_id: "multilink-core-unsupported",
+            backend_version: Some(env!("CARGO_PKG_VERSION")),
+            protocol_version: 1,
+            evidence_source: "unavailable",
+            max_paths_supported: None,
+            features: BackendFeatureFlags {
+                discovery: false,
+                doctor: false,
+                probes: false,
+                tunnel_control: false,
+                wintun_routing: false,
+                secret_storage: false,
+                live_analytics: false,
+                diagnostic_export: false,
+            },
+            unavailable_reason: Some(
+                "Windows native adapter discovery requires a Windows host.".into(),
+            ),
+        }
+    }
+}
+
+pub(crate) fn validate_args(args: &impl Validate) -> Result<(), ContractError> {
+    args.validate().map_err(|message| ContractError {
+        code: "VALIDATION_ERROR",
+        message,
+        action_hint: None,
+        retryable: false,
+    })
+}
+
+#[cfg(windows)]
+fn resolve_options(
+    state: &Mutex<BackendState>,
+    overrides: Option<BTreeMap<String, ipc::AdapterClass>>,
+) -> Result<DiscoveryOptions, ContractError> {
+    if let Some(raw) = overrides {
+        let converted: BTreeMap<String, CoreAdapterClass> = raw
+            .into_iter()
+            .map(|(k, v)| (k, to_core_class(v)))
+            .collect();
+        let config = CoreConfig {
+            adapter_overrides: converted.clone(),
+        };
+        config.validate().map_err(|err| ContractError {
+            code: "VALIDATION_ERROR",
+            message: format!("{err:#}"),
+            action_hint: Some("Use an adapter alias, decimal ifIndex, or LUID selector.".into()),
+            retryable: false,
+        })?;
+        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.overrides = converted;
+        return Ok(DiscoveryOptions {
+            class_overrides: config.into_overrides(),
+        });
+    }
+
+    let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let config = CoreConfig {
+        adapter_overrides: guard.overrides.clone(),
+    };
+    Ok(DiscoveryOptions {
+        class_overrides: config.into_overrides(),
+    })
+}
+
+#[cfg(windows)]
+fn current_options(state: &Mutex<BackendState>) -> DiscoveryOptions {
+    let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    DiscoveryOptions {
+        class_overrides: CoreConfig {
+            adapter_overrides: guard.overrides.clone(),
+        }
+        .into_overrides(),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn discover_with_provider(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    request: ipc::DiscoveryRequest,
+) -> Result<(DiscoverySnapshot, DiagnosticEvent), ContractError> {
+    validate_args(&request)?;
+    let options = resolve_options(state, request.overrides)?;
+    let snapshot = provider.discover(&options).map_err(|err| ContractError {
+        code: "DISCOVERY_FAILED",
+        message: format!("Windows adapter discovery failed: {err}"),
+        action_hint: Some("Verify host networking subsystem health and retry.".into()),
+        retryable: true,
+    })?;
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let event = guard.push_event(
+        if snapshot.warnings.is_empty() {
+            "info"
+        } else {
+            "warn"
+        },
+        "discovery",
+        format!(
+            "Refreshed Windows adapter discovery ({} interfaces, {} warnings).",
+            snapshot.adapters.len(),
+            snapshot.warnings.len()
+        ),
+    );
+    Ok((snapshot, event))
+}
+
+#[cfg(windows)]
+pub(crate) fn doctor_with_provider(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    request: ipc::DiscoveryRequest,
+) -> Result<(DoctorReport, DiagnosticEvent), ContractError> {
+    validate_args(&request)?;
+    let options = resolve_options(state, request.overrides)?;
+    let report = provider.doctor(&options).map_err(|err| ContractError {
+        code: "DISCOVERY_FAILED",
+        message: format!("Doctor diagnostics failed: {err}"),
+        action_hint: Some("Retry doctor checks or inspect Windows environment.".into()),
+        retryable: true,
+    })?;
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.last_doctor = Some(report.clone());
+    let event = guard.push_event(
+        if report.ok { "info" } else { "warn" },
+        "system",
+        format!(
+            "Completed doctor diagnostics ({} checks, status={}).",
+            report.checks.len(),
+            if report.ok { "ok" } else { "attention_needed" }
+        ),
+    );
+    Ok((report, event))
+}
+
+#[cfg(windows)]
+pub(crate) fn build_probe_targets(request: &ipc::ProbeRequest) -> Vec<ProbeTarget> {
+    let mut targets = default_targets();
+    if let Some(addr) = request.ipv4_target
+        && let Some(slot) = targets
+            .iter_mut()
+            .find(|target| target.family == AddressFamily::Ipv4)
+    {
+        *slot = ProbeTarget {
+            family: AddressFamily::Ipv4,
+            address: addr.ip().to_string(),
+            port: addr.port(),
+        };
+    }
+    if let Some(addr) = request.ipv6_target
+        && let Some(slot) = targets
+            .iter_mut()
+            .find(|target| target.family == AddressFamily::Ipv6)
+    {
+        *slot = ProbeTarget {
+            family: AddressFamily::Ipv6,
+            address: addr.ip().to_string(),
+            port: addr.port(),
+        };
+    }
+    targets
+}
+
+#[cfg(windows)]
+pub(crate) fn probes_with_provider(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    request: ipc::ProbeRequest,
+) -> Result<(ProbeReport, DiagnosticEvent), ContractError> {
+    validate_args(&request)?;
+    let options = current_options(state);
+    let targets = build_probe_targets(&request);
+    let timeout_ms = request.timeout_ms.unwrap_or(1_000);
+    let report = provider
+        .probes(request.interface.as_deref(), &targets, timeout_ms, &options)
+        .map_err(|err| ContractError {
+            code: "PROBE_FAILED",
+            message: format!("Interface probe failed: {err}"),
+            action_hint: Some("Check the adapter state or selector and retry.".into()),
+            retryable: true,
+        })?;
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.last_probes = Some(report.clone());
+    let event = guard.push_event(
+        if report.summary.failed == 0 {
+            "info"
+        } else {
+            "warn"
+        },
+        "probe",
+        format!(
+            "Completed interface-bound TCP probes ({}/{} succeeded).",
+            report.summary.succeeded, report.summary.total
+        ),
+    );
+    Ok((report, event))
+}
+
+#[cfg(windows)]
+pub(crate) fn snapshot_with_provider(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    request: ipc::SnapshotRequest,
+) -> Result<DashboardSnapshot, ContractError> {
+    validate_args(&request)?;
+    let options = current_options(state);
+    let discovery = provider.discover(&options).map_err(|err| ContractError {
+        code: "DISCOVERY_FAILED",
+        message: format!("Windows adapter discovery failed: {err}"),
+        action_hint: Some("Verify host networking subsystem health and retry.".into()),
+        retryable: true,
+    })?;
+
+    let (instance_id, sequence, doctor, probes, events) = {
+        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let seq = guard.next_sequence();
+        (
+            guard.instance_id.clone(),
+            seq,
+            guard.last_doctor.clone(),
+            guard.last_probes.clone(),
+            guard.events.iter().cloned().collect::<Vec<_>>(),
+        )
+    };
+
+    Ok(assemble_readonly_snapshot(
+        discovery,
+        doctor,
+        probes,
+        events,
+        instance_id,
+        sequence,
+        request.window_seconds.unwrap_or(60),
+    ))
+}
+
+#[cfg(windows)]
+fn is_system_class(class: CoreAdapterClass) -> bool {
+    matches!(
+        class,
+        CoreAdapterClass::Loopback | CoreAdapterClass::Virtual | CoreAdapterClass::Tunnel
+    )
+}
+
+#[cfg(windows)]
+fn status_rank(status: &CoreInterfaceStatus) -> u8 {
+    match status {
+        CoreInterfaceStatus::Up => 0,
+        CoreInterfaceStatus::Dormant | CoreInterfaceStatus::Testing => 1,
+        CoreInterfaceStatus::Down | CoreInterfaceStatus::Unknown => 2,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn assemble_readonly_snapshot(
+    discovery: DiscoverySnapshot,
+    doctor: Option<DoctorReport>,
+    probes: Option<ProbeReport>,
+    events: Vec<DiagnosticEvent>,
+    instance_id: String,
+    sequence: u64,
+    window_seconds: u32,
+) -> DashboardSnapshot {
+    let mut sorted_indices: Vec<usize> = (0..discovery.adapters.len()).collect();
+    sorted_indices.sort_by_key(|&i| {
+        let a = &discovery.adapters[i];
+        (
+            is_system_class(a.classification.class),
+            status_rank(&a.status),
+            a.ipv4_metric.unwrap_or(u32::MAX),
+            a.if_index,
+        )
+    });
+
+    let mut path_labels = BTreeMap::new();
+    let mut paths = Vec::with_capacity(sorted_indices.len());
+    let mut standby_paths = 0usize;
+
+    for (rank_zero, idx) in sorted_indices.into_iter().enumerate() {
+        let adapter = &discovery.adapters[idx];
+        let excluded = is_system_class(adapter.classification.class);
+        if !excluded {
+            standby_paths += 1;
+            path_labels.insert(
+                adapter.luid.clone(),
+                PathLabel {
+                    name: adapter.name.clone(),
+                    adapter_class: adapter.classification.class,
+                },
+            );
+        }
+        let network_identity = adapter
+            .ipv4_addresses
+            .first()
+            .or_else(|| adapter.ipv6_addresses.first())
+            .map(|ip| format!("{}/{}", ip.address, ip.prefix_length));
+
+        paths.push(BondedPathView {
+            path_id: None,
+            adapter_if_index: adapter.if_index,
+            adapter_luid: adapter.luid.clone(),
+            name: adapter.name.clone(),
+            description: adapter.description.clone(),
+            adapter_class: adapter.classification.class,
+            network_identity,
+            interface_status: adapter.status.clone(),
+            bonding_state: if excluded { "excluded" } else { "standby" },
+            enabled: !excluded,
+            backup: false,
+            priority: rank_zero + 1,
+            weight_share_pct: None,
+            download_bps: None,
+            upload_bps: None,
+            link_speed_bps: adapter.link_speed_bps,
+            srtt_ms: None,
+            min_rtt_ms: None,
+            queue_delay_ms: None,
+            loss_pct: None,
+            rx_bytes: None,
+            tx_bytes: None,
+            inflight_bytes: None,
+            inflight_cap_bytes: None,
+            data_limit_bytes: None,
+            observed_endpoint: None,
+            warnings: adapter.notes.clone(),
+            evidence: adapter.classification.evidence.clone(),
+        });
+    }
+
+    let total_adapters = discovery.adapters.len();
+    let captured_at_utc = discovery.timestamp_utc.clone();
+
+    DashboardSnapshot {
+        evidence_source: "local",
+        freshness: FreshnessMeta {
+            captured_at_utc,
+            age_ms: Some(0),
+            stale: false,
+            note: Some(
+                "Live read-only Windows adapter discovery via multilink-core; tunnel service is not connected."
+                    .into(),
+            ),
+            instance_id: Some(instance_id),
+            sequence: Some(sequence),
+        },
+        connection: ConnectionState {
+            lifecycle: "unavailable",
+            bonding_mode: "automatic",
+            policy: "balanced",
+            session_id: None,
+            connected_since_utc: None,
+            uptime_seconds: None,
+            reconnect_attempts: 0,
+            last_error: Some(ContractError {
+                code: "SERVICE_UNAVAILABLE",
+                message: "MultiLink tunnel service is not connected yet (read-only discovery mode)."
+                    .into(),
+                action_hint: Some(
+                    "Real Windows adapters are listed below; tunnel and settings controls remain disabled until service IPC is wired."
+                        .into(),
+                ),
+                retryable: false,
+            }),
+        },
+        server: ServerStatus {
+            endpoint: None,
+            label: None,
+            status: "unknown",
+            rtt_ms: None,
+            handshake_protocol: HANDSHAKE_PROTOCOL,
+            server_key_fingerprint: None,
+            psk_configured: false,
+            replay_window_bits: 4096,
+            effective_inner_mtu: None,
+            configured_inner_mtu: 1400,
+        },
+        aggregate: AggregateMetrics {
+            download_bps: None,
+            upload_bps: None,
+            combined_bps: None,
+            sample_window_ms: 1000,
+            active_paths: 0,
+            standby_paths,
+            total_adapters,
+            total_rx_bytes: None,
+            total_tx_bytes: None,
+            protocol_overhead_ppm: None,
+            wire_overhead_ppm: None,
+            overhead_note: None,
+            reorder: None,
+            transport: None,
+        },
+        paths,
+        discovery: Some(discovery),
+        doctor,
+        probes,
+        analytics: AnalyticsSeries {
+            window_seconds,
+            path_labels,
+            samples: Vec::new(),
+        },
+        events,
+    }
+}
+
+pub(crate) fn utc_now_rfc3339() -> String {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format_unix_rfc3339(duration.as_secs(), duration.subsec_millis())
+}
+
+fn format_unix_rfc3339(secs: u64, millis: u32) -> String {
+    let days = (secs / 86_400) as i64;
+    let seconds_of_day = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    let hour = seconds_of_day / 3_600;
+    let minute = (seconds_of_day % 3_600) / 60;
+    let second = seconds_of_day % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+fn civil_from_days(days_since_unix_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_unix_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    let year = if month <= 2 { year + 1 } else { year };
+    (year, month as u32, day as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_unix_epoch_and_leap_day() {
+        assert_eq!(format_unix_rfc3339(0, 5), "1970-01-01T00:00:00.005Z");
+        // 2024-02-29T12:34:56.789Z = 19782 days * 86400 + 12*3600 + 34*60 + 56
+        let secs = 19_782 * 86_400 + 12 * 3_600 + 34 * 60 + 56;
+        assert_eq!(format_unix_rfc3339(secs, 789), "2024-02-29T12:34:56.789Z");
+    }
+
+    #[cfg(windows)]
+    mod windows_tests {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use multilink_core::{
+            AdapterCounters, AdapterInfo, Classification, Evidence, IpAddressInfo, ProbeSummary,
+        };
+
+        use super::*;
+
+        struct FakeProvider {
+            adapter_count: usize,
+            probe_calls: AtomicUsize,
+            fail_discover: bool,
+        }
+
+        impl FakeProvider {
+            fn sample_adapter(&self, index: usize) -> AdapterInfo {
+                let class = if index == 0 {
+                    CoreAdapterClass::Loopback
+                } else if index % 2 == 1 {
+                    CoreAdapterClass::UsbTether
+                } else {
+                    CoreAdapterClass::Wifi
+                };
+                AdapterInfo {
+                    name: format!("Adapter {index}"),
+                    description: format!("Synthetic Adapter {index}"),
+                    if_index: (index + 1) as u32,
+                    ipv6_if_index: None,
+                    luid: format!("0x{:016X}", (index + 1) as u64),
+                    mac: Some("02-00-00-00-00-01".into()),
+                    status: if class == CoreAdapterClass::Loopback || !index.is_multiple_of(3) {
+                        CoreInterfaceStatus::Up
+                    } else {
+                        CoreInterfaceStatus::Down
+                    },
+                    adapter_type: "ethernet_csmacd".into(),
+                    classification: Classification {
+                        class,
+                        confidence: "high".into(),
+                        evidence: vec![Evidence {
+                            kind: "pnp_bus".into(),
+                            detail: "USB".into(),
+                        }],
+                    },
+                    ipv4_addresses: vec![IpAddressInfo {
+                        address: format!("192.0.2.{}", (index % 200) + 1),
+                        prefix_length: 24,
+                    }],
+                    ipv6_addresses: Vec::new(),
+                    gateways: vec!["192.0.2.254".into()],
+                    dns_servers: Vec::new(),
+                    ipv4_metric: Some((index + 1) as u32 * 5),
+                    ipv6_metric: None,
+                    mtu: Some(1500),
+                    link_speed_bps: Some(100_000_000),
+                    receive_link_speed_bps: Some(100_000_000),
+                    transmit_link_speed_bps: Some(100_000_000),
+                    counters: AdapterCounters {
+                        rx_bytes: Some(9_999_999),
+                        tx_bytes: Some(1_111_111),
+                        rx_unicast_packets: Some(100),
+                        tx_unicast_packets: Some(50),
+                    },
+                    notes: Vec::new(),
+                }
+            }
+        }
+
+        impl ReadOnlyProvider for FakeProvider {
+            fn discover(&self, _options: &DiscoveryOptions) -> Result<DiscoverySnapshot, String> {
+                if self.fail_discover {
+                    return Err("win32 failure".into());
+                }
+                Ok(DiscoverySnapshot {
+                    timestamp_utc: "2026-12-31T12:00:00.000Z".into(),
+                    hostname: Some("HOST-REDACTED".into()),
+                    os: "windows".into(),
+                    adapters: (0..self.adapter_count)
+                        .map(|i| self.sample_adapter(i))
+                        .collect(),
+                    routes: Vec::new(),
+                    default_routes: Vec::new(),
+                    warnings: Vec::new(),
+                })
+            }
+
+            fn doctor(&self, _options: &DiscoveryOptions) -> Result<DoctorReport, String> {
+                Ok(DoctorReport {
+                    timestamp_utc: "2026-12-31T12:00:01.000Z".into(),
+                    ok: true,
+                    checks: Vec::new(),
+                })
+            }
+
+            fn probes(
+                &self,
+                _selector: Option<&str>,
+                targets: &[ProbeTarget],
+                timeout_ms: u64,
+                _options: &DiscoveryOptions,
+            ) -> Result<ProbeReport, String> {
+                self.probe_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(ProbeReport {
+                    timestamp_utc: "2026-12-31T12:00:02.000Z".into(),
+                    timeout_ms,
+                    targets: targets.to_vec(),
+                    results: Vec::new(),
+                    summary: ProbeSummary {
+                        total: 0,
+                        succeeded: 0,
+                        failed: 0,
+                    },
+                })
+            }
+        }
+
+        #[test]
+        fn snapshot_keeps_dynamic_paths_and_leaves_tunnel_null_without_running_probes() {
+            let state = Mutex::new(BackendState::default());
+            let provider = FakeProvider {
+                adapter_count: 12, // More than 8 to verify no fixed device cap.
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+
+            let snap = snapshot_with_provider(
+                &state,
+                &provider,
+                ipc::SnapshotRequest {
+                    window_seconds: Some(300),
+                },
+            )
+            .unwrap();
+
+            assert_eq!(provider.probe_calls.load(Ordering::Relaxed), 0);
+            assert!(snap.probes.is_none());
+            assert_eq!(snap.evidence_source, "local");
+            assert_eq!(snap.connection.lifecycle, "unavailable");
+            assert_eq!(snap.paths.len(), 12);
+            assert_eq!(snap.aggregate.active_paths, 0);
+            assert_eq!(snap.aggregate.standby_paths, 11);
+            assert_eq!(snap.aggregate.download_bps, None);
+            assert_eq!(snap.aggregate.upload_bps, None);
+            assert_eq!(snap.aggregate.total_rx_bytes, None);
+            assert_eq!(snap.aggregate.total_tx_bytes, None);
+            assert_eq!(snap.analytics.window_seconds, 300);
+
+            for path in &snap.paths {
+                assert_eq!(path.download_bps, None);
+                assert_eq!(path.upload_bps, None);
+                assert_eq!(path.srtt_ms, None);
+                assert_eq!(path.loss_pct, None);
+                assert_eq!(path.rx_bytes, None);
+                assert_eq!(path.tx_bytes, None);
+            }
+            assert_eq!(snap.paths.last().unwrap().bonding_state, "excluded");
+        }
+
+        #[test]
+        fn probes_run_only_when_explicitly_requested_and_doctor_is_cached() {
+            let state = Mutex::new(BackendState::default());
+            let provider = FakeProvider {
+                adapter_count: 2,
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+
+            let (doc, _) =
+                doctor_with_provider(&state, &provider, ipc::DiscoveryRequest { overrides: None })
+                    .unwrap();
+            assert!(doc.ok);
+
+            let (probe, event) = probes_with_provider(
+                &state,
+                &provider,
+                ipc::ProbeRequest {
+                    interface: Some("Ethernet 99".into()),
+                    timeout_ms: Some(1500),
+                    ipv4_target: Some("192.0.2.1:443".parse().unwrap()),
+                    ipv6_target: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(provider.probe_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(probe.targets[0].address, "192.0.2.1");
+            assert!(!event.message.contains("192.0.2.1"));
+            assert!(!event.message.contains("Ethernet 99"));
+
+            let snap = snapshot_with_provider(
+                &state,
+                &provider,
+                ipc::SnapshotRequest {
+                    window_seconds: None,
+                },
+            )
+            .unwrap();
+            assert!(snap.doctor.is_some());
+            assert!(snap.probes.is_some());
+        }
+
+        #[test]
+        fn invalid_override_selector_is_refused_and_discovery_error_is_typed() {
+            let state = Mutex::new(BackendState::default());
+            let provider = FakeProvider {
+                adapter_count: 1,
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: true,
+            };
+            let mut bad = BTreeMap::new();
+            bad.insert("Wi-Fi=bad".into(), ipc::AdapterClass::Wifi);
+            let err = discover_with_provider(
+                &state,
+                &provider,
+                ipc::DiscoveryRequest {
+                    overrides: Some(bad),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "VALIDATION_ERROR");
+
+            let err = discover_with_provider(
+                &state,
+                &provider,
+                ipc::DiscoveryRequest { overrides: None },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "DISCOVERY_FAILED");
+            assert!(err.retryable);
+        }
+
+        #[test]
+        fn real_windows_discovery_runs_and_events_stay_redacted() {
+            let state = Mutex::new(BackendState::default());
+            let snap = snapshot_with_provider(
+                &state,
+                &NativeWindowsProvider,
+                ipc::SnapshotRequest {
+                    window_seconds: Some(60),
+                },
+            )
+            .unwrap();
+            assert_eq!(snap.connection.lifecycle, "unavailable");
+            assert!(snap.probes.is_none());
+            for evt in &snap.events {
+                assert!(evt.redacted);
+            }
+        }
+    }
+}

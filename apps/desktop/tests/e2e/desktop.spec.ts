@@ -356,4 +356,53 @@ test.describe("MultiLink Desktop UI", () => {
     await page.getByRole("button", { name: "Inspect Interfaces" }).click();
     await expect(page.getByText("No eligible WAN adapters discovered")).toBeVisible();
   });
+
+  test("shows real adapter cards while tunnel service is unavailable in read-only local mode", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: false,
+      failSettings: false,
+    });
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+        };
+      };
+      const orig = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        const res = (await orig(cmd, args)) as Record<string, unknown>;
+        if (cmd === "ml_get_snapshot" && res && typeof res === "object") {
+          const conn = res.connection as Record<string, unknown>;
+          const agg = res.aggregate as Record<string, unknown>;
+          conn.lifecycle = "unavailable";
+          conn.session_id = null;
+          agg.download_bps = null;
+          agg.upload_bps = null;
+          agg.combined_bps = null;
+          agg.active_paths = 0;
+          res.probes = null;
+          res.doctor = null;
+        }
+        return res;
+      };
+    });
+
+    await page.goto("/");
+    const banner = page.getByRole("region", { name: "Backend data source status" });
+    await expect(banner).toContainText("LOCAL (READ-ONLY)");
+    await expect(page.getByText("Backend service is not connected")).toBeVisible();
+    await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
+
+    await page.getByRole("button", { name: "Connections" }).click();
+    await expect(page.getByText("Interface discovery unavailable")).toHaveCount(0);
+    await expect(page.getByText("WiFi Local")).toBeVisible();
+    await expect(page.getByText("Read-only paths:")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Include WiFi Local in bonding" })).toBeDisabled();
+
+    await page.getByRole("button", { name: "Diagnostics" }).click();
+    await expect(page.getByText(/click Run Doctor/i)).toBeVisible();
+    await expect(page.getByText(/run interface probes to verify/i)).toBeVisible();
+  });
 });

@@ -24,8 +24,17 @@ export function getTruthBannerState(params: {
   stale?: boolean;
   staleNote?: string | null;
   unavailableReason?: string | null;
+  tunnelUnavailable?: boolean;
 }): TruthBannerState {
-  const { evidenceSource, loading, hasSnapshot, stale, staleNote, unavailableReason } = params;
+  const {
+    evidenceSource,
+    loading,
+    hasSnapshot,
+    stale,
+    staleNote,
+    unavailableReason,
+    tunnelUnavailable,
+  } = params;
 
   if (loading && !hasSnapshot) {
     return {
@@ -54,6 +63,15 @@ export function getTruthBannerState(params: {
         detail: staleNote ?? null,
       };
     case "local":
+      if (tunnelUnavailable) {
+        return {
+          tone: "warn",
+          badge: "LOCAL (READ-ONLY)",
+          summary:
+            "Read-only Windows adapter discovery active (tunnel service unavailable) — host routing is untouched.",
+          detail: staleNote ?? unavailableReason ?? null,
+        };
+      }
       return {
         tone: "warn",
         badge: stale ? "LOCAL (STALE)" : "LOCAL (SHARED UPLINK)",

@@ -1673,9 +1673,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "multilink-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "multilink-desktop"
 version = "0.1.0"
 dependencies = [
+ "multilink-core",
  "serde",
  "serde_json",
  "tauri",

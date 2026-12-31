@@ -11,6 +11,16 @@ import requests from "../contract/ipc-requests.json" with { type: "json" };
 const exe = path.resolve("src-tauri/target/debug/multilink-desktop.exe");
 const port = 9333;
 
+const UNCONNECTED_SERVICE_COMMANDS = new Set([
+  "ml_plan_connect",
+  "ml_connect",
+  "ml_disconnect",
+  "ml_get_settings",
+  "ml_update_settings",
+  "ml_set_path_preference",
+  "ml_export_diagnostics_preview",
+]);
+
 let app: ChildProcess;
 let profile: string;
 let output = "";
@@ -36,7 +46,7 @@ test.afterAll(async () => {
   await expect(() => rmSync(profile, { recursive: true, force: true })).toPass({ timeout: 20000 });
 });
 
-test("built Tauri app reaches the Rust stubs and reports them as not connected", async () => {
+test("built Tauri app serves real read-only discovery while reporting service unavailable", async () => {
   await expect
     .poll(
       () =>
@@ -59,12 +69,22 @@ test("built Tauri app reaches the Rust stubs and reports them as not connected",
   const page = context.pages()[0];
 
   const banner = page.getByRole("region", { name: "Backend data source status" });
-  await expect(banner).toContainText("BACKEND UNAVAILABLE", { timeout: 30000 });
-  // This text exists only in the Rust stub, so it proves a real IPC round trip.
-  await expect(banner.getByTitle(/Tauri IPC host shell is ready/)).toBeVisible();
+  await expect(banner).toContainText("LOCAL (READ-ONLY)", { timeout: 30000 });
+  // Proves capabilities and snapshot came from the real Rust multilink-core backend.
+  await expect(banner.getByTitle(/Live read-only Windows adapter discovery via multilink-core/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Connect Unavailable" })).toBeDisabled();
+  await expect(page.getByText("Backend service is not connected")).toBeVisible();
+  await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
 
-  const send = (command: string, args: object) =>
+  // Connections view renders real Windows adapters instead of hiding them behind discovery-unavailable.
+  await page.getByRole("button", { name: "Connections", exact: true }).click();
+  await expect(page.getByText("Interface discovery unavailable")).toHaveCount(0);
+  await expect(page.getByText("Read-only paths:")).toBeVisible();
+
+  const invoke = (
+    command: string,
+    args: object,
+  ): Promise<{ ok?: unknown; err?: unknown }> =>
     page.evaluate(
       ([cmd, payload]) =>
         (
@@ -74,33 +94,79 @@ test("built Tauri app reaches the Rust stubs and reports them as not connected",
         ).__TAURI_INTERNALS__
           .invoke(cmd, payload)
           .then(
-            () => null,
-            (err: unknown) => err,
+            (ok) => ({ ok }),
+            (err) => ({ err }),
           ),
       [command, args] as const,
     );
 
-  // UT-10: every argument the frontend sends is accepted by the real command.
-  for (const { command, args } of requests.filter((r) => r.command !== "ml_get_capabilities")) {
-    expect(await send(command, args), command).toMatchObject({ code: "BACKEND_NOT_CONNECTED" });
+  // Read-only commands succeed with real Windows data; probes never auto-run on snapshot.
+  const caps = await invoke("ml_get_capabilities", {});
+  expect(caps.ok).toMatchObject({
+    adapter_id: "multilink-core-readonly",
+    evidence_source: "local",
+    features: {
+      discovery: true,
+      doctor: true,
+      probes: true,
+      tunnel_control: false,
+    },
+  });
+
+  const snapReq = requests.find((r) => r.command === "ml_get_snapshot")!;
+  const snap = await invoke(snapReq.command, snapReq.args);
+  expect(snap.ok).toMatchObject({
+    evidence_source: "local",
+    connection: { lifecycle: "unavailable" },
+    probes: null,
+  });
+  expect((snap.ok as { discovery: { adapters: unknown[] } }).discovery.adapters.length).toBeGreaterThan(0);
+
+  const discoverReq = requests.find((r) => r.command === "ml_discover_adapters")!;
+  const discovered = await invoke(discoverReq.command, discoverReq.args);
+  expect((discovered.ok as { adapters: unknown[] }).adapters.length).toBeGreaterThan(0);
+
+  const doctorReq = requests.find((r) => r.command === "ml_run_doctor")!;
+  const doc = await invoke(doctorReq.command, doctorReq.args);
+  expect((doc.ok as { checks: unknown[] }).checks.length).toBeGreaterThan(0);
+
+  const probeReq = requests.find((r) => r.command === "ml_run_probes")!;
+  const probed = await invoke(probeReq.command, probeReq.args);
+  if ("err" in probed) {
+    expect(probed.err).toMatchObject({ code: "PROBE_FAILED" });
+  } else {
+    expect(probed.ok).toMatchObject({ timeout_ms: 1500 });
   }
+
+  // Remaining PR 2/3 service/settings/export commands stay honestly unconnected in PR 1.
+  for (const { command, args } of requests.filter((r) => UNCONNECTED_SERVICE_COMMANDS.has(r.command))) {
+    const res = await invoke(command, args);
+    expect(res.err, command).toMatchObject({ code: "BACKEND_NOT_CONNECTED" });
+  }
+
   // UT-10: a wrong name is an error, not a silently ignored argument.
-  expect(await send("ml_get_snapshot", { windowSeconds: 60 })).toContain("request");
-  expect(await send("ml_get_snapshot", { request: { windowSeconds: 60 } })).toContain(
+  expect((await invoke("ml_get_snapshot", { windowSeconds: 60 })).err).toContain("request");
+  expect((await invoke("ml_get_snapshot", { request: { windowSeconds: 60 } })).err).toContain(
     "windowSeconds",
   );
   expect(
-    await send("ml_connect", { request: { plan_id: "plan-1", confirmed: false } }),
+    (await invoke("ml_connect", { request: { plan_id: "plan-1", confirmed: false } })).err,
   ).toMatchObject({ code: "VALIDATION_ERROR" });
+
   // UT-12: the window may only listen for events and call the ml_* commands.
-  expect(await send("plugin:event|listen", { event: "multilink://log", target: { kind: "Any" }, handler: 0 })).toBeNull();
+  const listenRes = await invoke("plugin:event|listen", {
+    event: "multilink://log",
+    target: { kind: "Any" },
+    handler: 0,
+  });
+  expect(listenRes).toEqual({ ok: expect.anything() });
   for (const [command, args] of [
     ["plugin:event|emit", { event: "multilink://lifecycle", payload: {} }],
     ["plugin:app|version", {}],
     ["plugin:window|title", { label: "main" }],
     ["plugin:path|resolve_directory", { directory: 1 }],
   ] as const) {
-    expect(await send(command, args), command).toContain("not allowed");
+    expect((await invoke(command, args)).err, command).toContain("not allowed");
   }
   await browser.close();
 });
