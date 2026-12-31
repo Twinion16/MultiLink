@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
@@ -12,12 +12,6 @@ const exe = path.resolve("src-tauri/target/debug/multilink-desktop.exe");
 const port = 9333;
 
 const SERVICE_COMMANDS = new Set(["ml_plan_connect", "ml_connect", "ml_disconnect"]);
-const UNCONNECTED_SETTINGS_EXPORT_COMMANDS = new Set([
-  "ml_get_settings",
-  "ml_update_settings",
-  "ml_set_path_preference",
-  "ml_export_diagnostics_preview",
-]);
 
 let app: ChildProcess;
 let profile: string;
@@ -29,6 +23,7 @@ test.beforeAll(() => {
     env: {
       ...process.env,
       WEBVIEW2_USER_DATA_FOLDER: profile,
+      MULTILINK_DESKTOP_CONFIG_DIR: profile,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -112,6 +107,9 @@ test("built Tauri app serves real read-only discovery while reporting service un
       doctor: true,
       probes: true,
       tunnel_control: false,
+      live_analytics: false,
+      diagnostic_export: true,
+      local_preferences: true,
     },
   });
 
@@ -140,18 +138,57 @@ test("built Tauri app serves real read-only discovery while reporting service un
     expect(probed.ok).toMatchObject({ timeout_ms: 1500 });
   }
 
+  // Settings expose only local UI preferences and refuse backend/path changes with NOT_IMPLEMENTED.
+  const loadedSettings = await invoke("ml_get_settings", {});
+  expect(loadedSettings.ok).toMatchObject({
+    local_preferences_only: true,
+    configured_inner_mtu: null,
+    policy: null,
+    server: { host: null, port: null, server_public_key: null, psk_configured: null },
+    preferences: { theme: "dark", refresh_interval_ms: 1000 },
+  });
+
+  const mixedSettingsReq = requests.find((r) => r.command === "ml_update_settings")!;
+  expect((await invoke(mixedSettingsReq.command, mixedSettingsReq.args)).err).toMatchObject({
+    code: "NOT_IMPLEMENTED",
+  });
+  const pathPrefReq = requests.find((r) => r.command === "ml_set_path_preference")!;
+  expect((await invoke(pathPrefReq.command, pathPrefReq.args)).err).toMatchObject({
+    code: "NOT_IMPLEMENTED",
+  });
+
+  // UI persists only desktop preferences to user app config directory.
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByText("Service & tunnel settings unavailable:")).toBeVisible();
+  await expect(page.getByLabel("Inner MTU (576–1400 B)")).toBeDisabled();
+  await page.getByLabel("Status refresh interval ms").fill("2500");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+  const prefsFile = path.join(profile, "preferences.json");
+  await expect.poll(() => existsSync(prefsFile)).toBe(true);
+  expect(JSON.parse(readFileSync(prefsFile, "utf8"))).toMatchObject({
+    refresh_interval_ms: 2500,
+  });
+
+  // Redacted diagnostic bundle preview scrubs sensitive addresses/MACs/keys/user paths.
+  await page.getByRole("button", { name: "Diagnostics", exact: true }).click();
+  await page.getByRole("button", { name: "Export Redacted Bundle" }).click();
+  const exportDialog = page.getByRole("dialog");
+  await expect(exportDialog).toBeVisible();
+  await expect(exportDialog).toContainText("Redacted Diagnostic Bundle Preview");
+  await page.keyboard.press("Escape");
+
+  const previewRes = await invoke("ml_export_diagnostics_preview", {});
+  const preview = previewRes.ok as { filename: string; redacted_fields: string[]; json_preview: string };
+  expect(preview.filename).toMatch(/^multilink-diagnostics-/);
+  expect(preview.redacted_fields.length).toBeGreaterThan(0);
+  expect(preview.json_preview).not.toMatch(/\b([0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/i);
+
   // Service pipe commands return actionable SERVICE_UNAVAILABLE when service is stopped.
   for (const { command, args } of requests.filter((r) => SERVICE_COMMANDS.has(r.command))) {
     const res = await invoke(command, args);
     expect(res.err, command).toMatchObject({ code: "SERVICE_UNAVAILABLE" });
-  }
-
-  // Remaining PR 3 settings/export commands stay honestly unconnected in PR 2.
-  for (const { command, args } of requests.filter((r) =>
-    UNCONNECTED_SETTINGS_EXPORT_COMMANDS.has(r.command),
-  )) {
-    const res = await invoke(command, args);
-    expect(res.err, command).toMatchObject({ code: "BACKEND_NOT_CONNECTED" });
   }
 
   // UT-10: a wrong name is an error, not a silently ignored argument.

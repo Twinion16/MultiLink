@@ -228,4 +228,30 @@ describe("TauriIpcAdapter honest unavailable state without Tauri host", () => {
     expect(forgedSnap.connection.lifecycle).toBe("unavailable");
     expect(forgedSnap.aggregate.download_bps).toBeNull();
   });
+
+  it("validates diagnostic bundle preview and rejects malformed export replies", async () => {
+    let valid = true;
+    withMockTauriWindow((cmd) => {
+      if (cmd === "ml_export_diagnostics_preview") {
+        return valid
+          ? {
+              filename: "multilink-diagnostics-20261231.json",
+              redacted_fields: ["mac_addresses", "ip_addresses"],
+              json_preview: '{"ok":true}',
+            }
+          : { filename: "bad.json" };
+      }
+      return null;
+    });
+
+    const adapter = new TauriIpcAdapter();
+    const preview = await adapter.exportDiagnosticsPreview();
+    expect(preview.filename).toBe("multilink-diagnostics-20261231.json");
+    expect(preview.redacted_fields).toEqual(["mac_addresses", "ip_addresses"]);
+
+    valid = false;
+    await expect(adapter.exportDiagnosticsPreview()).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+  });
 });

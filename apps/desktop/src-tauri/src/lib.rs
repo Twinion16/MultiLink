@@ -1,19 +1,24 @@
 pub mod control;
 pub mod ipc;
 pub mod model;
+pub mod prefs;
 pub mod readonly;
+pub mod redact;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 
 use control::PipeMode;
 use model::{
-    BackendCapabilities, ConnectDryRunPlan, ContractError, DashboardSnapshot, DiscoverySnapshot,
-    DoctorReport, ProbeReport,
+    AppSettingsView, BackendCapabilities, ConnectDryRunPlan, ContractError, DashboardSnapshot,
+    DiagnosticBundlePreview, DiscoverySnapshot, DoctorReport, ProbeReport,
 };
-use readonly::{BackendState, validate_args};
-use tauri::{AppHandle, Emitter, RunEvent, State};
+use readonly::{
+    BackendState, export_diagnostics_preview_with, get_settings_with, set_path_preference_with,
+    update_settings_with, utc_now_rfc3339,
+};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 #[cfg(windows)]
 use control::WindowsPipeTransport;
@@ -21,29 +26,19 @@ use control::WindowsPipeTransport;
 use readonly::{
     NativeWindowsProvider, connect_with, disconnect_with, discover_with_provider,
     doctor_with_provider, plan_connect_with, poll_tick_with, probes_with_provider,
-    query_capabilities_with, query_snapshot_with, utc_now_rfc3339,
+    query_capabilities_with, query_snapshot_with,
 };
 
 type SharedState = Arc<Mutex<BackendState>>;
 
-fn not_connected_error(command: &str) -> ContractError {
+#[cfg(not(windows))]
+fn unsupported_platform_error(command: &str) -> ContractError {
     ContractError {
-        code: "BACKEND_NOT_CONNECTED",
-        message: format!(
-            "Command '{command}' cannot run yet because settings/export wiring (PR 3) is not completed."
-        ),
-        action_hint: Some("Wire preferences/export handlers in PR 3.".into()),
+        code: "SERVICE_UNAVAILABLE",
+        message: format!("Command '{command}' requires a Windows host."),
+        action_hint: None,
         retryable: false,
     }
-}
-
-/// Checks the arguments first, so a contract mistake is visible before the backend exists.
-fn not_connected(
-    command: &str,
-    args: &impl ipc::Validate,
-) -> Result<serde_json::Value, ContractError> {
-    validate_args(args)?;
-    Err(not_connected_error(command))
 }
 
 #[cfg(windows)]
@@ -60,17 +55,6 @@ async fn run_blocking<T: Send + 'static>(
         })?
 }
 
-#[cfg(not(windows))]
-fn unsupported_platform_error(command: &str) -> ContractError {
-    ContractError {
-        code: "SERVICE_UNAVAILABLE",
-        message: format!("Command '{command}' requires a Windows host."),
-        action_hint: None,
-        retryable: false,
-    }
-}
-
-#[cfg(windows)]
 fn emit_events(
     app: &AppHandle,
     snapshot: Option<&DashboardSnapshot>,
@@ -114,11 +98,15 @@ fn spawn_service_poller(
                     outcome.lifecycle.as_ref(),
                     outcome.log.as_ref(),
                 );
-                for _ in 0..10 {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
+                let target_wait = state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .refresh_interval();
+                let mut slept = Duration::ZERO;
+                while slept < target_wait && !stop.load(Ordering::Relaxed) {
+                    let step = (target_wait - slept).min(Duration::from_millis(100));
+                    std::thread::sleep(step);
+                    slept += step;
                 }
             }
         });
@@ -339,25 +327,56 @@ async fn ml_disconnect(
 }
 
 #[tauri::command]
-fn ml_get_settings() -> Result<serde_json::Value, ContractError> {
-    Err(not_connected_error("ml_get_settings"))
+fn ml_get_settings(state: State<'_, SharedState>) -> Result<AppSettingsView, ContractError> {
+    get_settings_with(&state)
 }
 
 #[tauri::command]
-fn ml_update_settings(patch: ipc::SettingsPatch) -> Result<serde_json::Value, ContractError> {
-    not_connected("ml_update_settings", &patch)
+fn ml_update_settings(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    patch: ipc::SettingsPatch,
+) -> Result<AppSettingsView, ContractError> {
+    let (view, log_evt) = update_settings_with(&state, patch)?;
+    emit_events(&app, None, None, Some(&log_evt));
+    Ok(view)
 }
 
 #[tauri::command]
 fn ml_set_path_preference(
+    state: State<'_, SharedState>,
     patch: ipc::PathPreferencePatch,
-) -> Result<serde_json::Value, ContractError> {
-    not_connected("ml_set_path_preference", &patch)
+) -> Result<DashboardSnapshot, ContractError> {
+    set_path_preference_with(&state, patch)
 }
 
 #[tauri::command]
-fn ml_export_diagnostics_preview() -> Result<serde_json::Value, ContractError> {
-    Err(not_connected_error("ml_export_diagnostics_preview"))
+async fn ml_export_diagnostics_preview(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<DiagnosticBundlePreview, ContractError> {
+    #[cfg(windows)]
+    {
+        let shared = Arc::clone(&state);
+        let (preview, log_evt) = run_blocking(move || {
+            export_diagnostics_preview_with(
+                &shared,
+                &NativeWindowsProvider,
+                Instant::now(),
+                &utc_now_rfc3339(),
+            )
+        })
+        .await?;
+        emit_events(&app, None, None, Some(&log_evt));
+        Ok(preview)
+    }
+    #[cfg(not(windows))]
+    {
+        let (preview, log_evt) =
+            export_diagnostics_preview_with(&state, Instant::now(), &utc_now_rfc3339())?;
+        emit_events(&app, None, None, Some(&log_evt));
+        Ok(preview)
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -365,12 +384,26 @@ pub fn run() {
     let mode = PipeMode::from_args(std::env::args());
     let shared_state: SharedState = Arc::new(Mutex::new(BackendState::new(mode)));
     let stop_poller = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let setup_state = Arc::clone(&shared_state);
     let poller_state = Arc::clone(&shared_state);
     let poller_stop = Arc::clone(&stop_poller);
 
     let app = tauri::Builder::default()
         .manage(shared_state)
         .setup(move |app| {
+            #[cfg(debug_assertions)]
+            let prefs_dir = std::env::var_os("MULTILINK_DESKTOP_CONFIG_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| app.path().app_config_dir().ok());
+            #[cfg(not(debug_assertions))]
+            let prefs_dir = app.path().app_config_dir().ok();
+            let init_warn = setup_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .init_preferences(prefs_dir);
+            if let Some(warn) = init_warn {
+                let _ = app.emit("multilink://log", &warn);
+            }
             #[cfg(windows)]
             spawn_service_poller(app.handle().clone(), poller_state, poller_stop);
             #[cfg(not(windows))]

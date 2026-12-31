@@ -9,6 +9,7 @@ import type {
   ConnectionLifecycleState,
   ContractError,
   DashboardSnapshot,
+  DiagnosticBundlePreview,
   DiagnosticEvent,
   LifecycleEvent,
   PathPreference,
@@ -285,23 +286,28 @@ const capabilities = object<BackendCapabilities>({
     secret_storage: bool,
     live_analytics: bool,
     diagnostic_export: bool,
+    local_preferences: optional(bool),
   }),
   unavailable_reason: nullable(str),
 });
 
 const settings = object<AppSettings>({
-  bonding_mode: bondingMode,
-  policy,
-  redundant_copies: num,
-  reorder_timeout_ms: num,
-  configured_inner_mtu: num,
-  fallback_inner_mtu: num,
-  ipv6_policy: oneOf<AppSettings["ipv6_policy"]>({ block_v1: true, allow_with_warning: true }),
+  local_preferences_only: optional(bool),
+  backend_config_reason: optional(nullable(str)),
+  bonding_mode: nullable(bondingMode),
+  policy: nullable(policy),
+  redundant_copies: nullable(num),
+  reorder_timeout_ms: nullable(num),
+  configured_inner_mtu: nullable(num),
+  fallback_inner_mtu: nullable(num),
+  ipv6_policy: nullable(
+    oneOf<NonNullable<AppSettings["ipv6_policy"]>>({ block_v1: true, allow_with_warning: true }),
+  ),
   server: object<AppSettings["server"]>({
-    host: str,
-    port: num,
-    server_public_key: str,
-    psk_configured: bool,
+    host: nullable(str),
+    port: nullable(num),
+    server_public_key: nullable(str),
+    psk_configured: nullable(bool),
   }),
   adapter_overrides: map(adapterClass),
   path_preferences: map(
@@ -361,9 +367,16 @@ const parser =
     return value as T;
   };
 
+const diagnosticPreview = object<DiagnosticBundlePreview>({
+  filename: str,
+  redacted_fields: list(str),
+  json_preview: str,
+});
+
 export const parseSnapshot = parser<DashboardSnapshot>(snapshot);
 export const parseCapabilities = parser<BackendCapabilities>(capabilities);
 export const parseSettings = parser<AppSettings>(settings);
 export const parseConnectPlan = parser<ConnectDryRunPlan>(plan);
 export const parseLifecycleEvent = parser<LifecycleEvent>(lifecycleEvent);
 export const parseDiagnosticEvent = parser<DiagnosticEvent>(event);
+export const parseDiagnosticBundlePreview = parser<DiagnosticBundlePreview>(diagnosticPreview);

@@ -329,10 +329,11 @@ export function getSecurityPostureItems(
     },
     {
       id: "m3-engine",
-      label: "UDP Session & TUN Engine (M3)",
-      status: isLiveControl ? `Active (${src})` : "IPC Bridge Pending",
-      detail:
-        "Portable UDP loopback engine exists in OpenCode crates; desktop live IPC wiring awaits OpenCode stable IPC v1 contract.",
+      label: "UDP Session & Service Pipe (M3/M4)",
+      status: isLiveControl ? `Active (${src})` : "Service Stopped",
+      detail: isLiveControl
+        ? "Connected to multilink-control named pipe (Status, Plan, Connect, Disconnect); server/key/path configuration stays managed in client.toml."
+        : "Tauri IPC and multilink-control named pipe client are wired; start the Windows service or run with --simulation to connect.",
       tone: isLiveControl ? "ok" : "warn",
     },
     {

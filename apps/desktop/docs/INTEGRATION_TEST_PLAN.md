@@ -2,9 +2,8 @@
 
 - **Owner:** Antigravity (`apps/desktop/**`, `docs/UI_BACKEND_CONTRACT.md`)
 - **Covers:** All five desktop screens (`OverviewScreen`, `ConnectionsScreen`, `AnalyticsScreen`, `SettingsScreen`, `DiagnosticsScreen`) + shell lifecycle/IPC transport
-- **Baseline:** `agent/antigravity-ui` (`fca859a` preserving `fc7f91c`)
-- **Prerequisite:** OpenCode's stable IPC v1 DTOs & command/event definitions; resolve [`CONTRACT_MISMATCHES.md`](./CONTRACT_MISMATCHES.md) first
-- **Last updated:** 2026-12-29
+- **Latest Status:** M6 PR 1–3 wired (`multilink-core`, `multilink-control`, local preferences, live analytics collector, redacted bundle export); L1, L2, and L3 Stage A automated & `--simulation` verified; L3 Stage B blocked on G3/G4 & physical multi-WAN devices
+- **Last updated:** 2026-12-31
 
 ---
 
@@ -93,9 +92,7 @@
 
 Before committing frontend backend-wiring changes on `agent/antigravity-ui`:
 1. Update [`docs/UI_BACKEND_CONTRACT.md`](../../../docs/UI_BACKEND_CONTRACT.md) and close every relevant item in [`CONTRACT_MISMATCHES.md`](./CONTRACT_MISMATCHES.md).
-2. Execute full desktop verification (`powershell -NoProfile -File .\scripts\verify-desktop.ps1`):
-   - `npm run typecheck` (`tsc -b --noEmit`) — 0 errors
-   - `npm run test` (Vitest unit & contract tests) — all pass
-   - `npm run build` (`tsc -b && vite build`) — succeeds cleanly
-   - `npm run test:e2e` (Playwright covering Demo, Unavailable, and Mocked Tauri IPC across all 5 screens) — all pass
+   - **L3 Stage A (`multilink-core` + `--simulation`):** Real compiled `multilink-desktop.exe` verified in `tests/smoke/host.spec.ts` (service stopped: `LOCAL (READ-ONLY)`, local preferences persistence to temp `%APPDATA%`, redacted diagnostics preview, `NOT_IMPLEMENTED` on daemon settings, `SERVICE_UNAVAILABLE` on connect) and live against `multilinkd simulate` with throwaway keys in `%TEMP%` (`SIMULATED` banner, `Status`, `Plan` dry-run dialog).
+   - **L3 Stage B (Privileged M4/M5, NOT RUN — blocked on G3/G4):** Real Wintun adapter creation, system routes/DNS/IPv6 filters, two-phone USB tether throughput, and VPS handshake remain untested without Gate G3/G4 approval.
+2. Execute full desktop verification (`npm run verify`, `npm run build:host -- -- --locked`, `npm run test:host`, `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, `check-licenses.ps1`).
 3. Execute live Tauri desktop smoke against OpenCode's wired Rust runtime (`npm run tauri dev` / built binary) and verify all L3 checks with explicit evidence labeling (`local` vs `field`).

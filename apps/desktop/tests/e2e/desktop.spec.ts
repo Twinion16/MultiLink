@@ -405,4 +405,117 @@ test.describe("MultiLink Desktop UI", () => {
     await expect(page.getByText(/click Run Doctor/i)).toBeVisible();
     await expect(page.getByText(/run interface probes to verify/i)).toBeVisible();
   });
+
+  test("saves local preferences when pipe omits daemon settings and opens redacted diagnostics preview", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: false,
+      failSettings: false,
+    });
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __savedPatches: unknown[];
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+        };
+      };
+      w.__savedPatches = [];
+      let prefs = {
+        theme: "dark",
+        refresh_interval_ms: 1000,
+        minimize_to_tray: false,
+        auto_refresh_discovery: true,
+      };
+      const localOnlyView = () => ({
+        local_preferences_only: true,
+        backend_config_reason:
+          "The MultiLink service pipe exposes only Status, Plan, Connect, and Disconnect.",
+        bonding_mode: null,
+        policy: null,
+        redundant_copies: null,
+        reorder_timeout_ms: null,
+        configured_inner_mtu: null,
+        fallback_inner_mtu: null,
+        ipv6_policy: null,
+        server: {
+          host: null,
+          port: null,
+          server_public_key: null,
+          psk_configured: null,
+        },
+        adapter_overrides: {},
+        path_preferences: {},
+        preferences: prefs,
+      });
+      const orig = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd === "ml_get_capabilities") {
+          const base = (await orig(cmd, args)) as { features: Record<string, boolean> };
+          return {
+            ...base,
+            features: {
+              ...base.features,
+              local_preferences: true,
+              diagnostic_export: true,
+            },
+          };
+        }
+        if (cmd === "ml_get_settings") {
+          return localOnlyView();
+        }
+        if (cmd === "ml_update_settings") {
+          const patch = (args as { patch?: { preferences?: typeof prefs } })?.patch ?? {};
+          w.__savedPatches.push(patch);
+          if (patch.preferences) {
+            prefs = { ...prefs, ...patch.preferences };
+          }
+          return localOnlyView();
+        }
+        if (cmd === "ml_export_diagnostics_preview") {
+          return {
+            filename: "multilink-diagnostics-test.json",
+            redacted_fields: ["mac_addresses", "ip_addresses", "secrets_and_keys"],
+            json_preview: JSON.stringify(
+              { redacted: true, ip: "[REDACTED_IP]", mac: "[REDACTED_MAC]" },
+              null,
+              2,
+            ),
+          };
+        }
+        return orig(cmd, args);
+      };
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("Service & tunnel settings unavailable:")).toBeVisible();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toBeDisabled();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toHaveValue("");
+    await expect(page.getByLabel("Server Host / IP")).toBeDisabled();
+    await expect(page.getByLabel("Scheduling Policy")).toBeDisabled();
+
+    // Local preferences remain editable and persist cleanly without touching daemon config.
+    await page.getByLabel("Theme preference").selectOption("light");
+    await page.getByLabel("Status refresh interval ms").fill("2500");
+    await page.getByRole("button", { name: "Save Changes" }).click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
+
+    const patches = await page.evaluate(
+      () => (window as unknown as { __savedPatches: unknown[] }).__savedPatches,
+    );
+    expect(patches).toEqual([
+      { preferences: { theme: "light", refresh_interval_ms: 2500 } },
+    ]);
+
+    // Diagnostics screen exports the redacted bundle preview modal.
+    await page.getByRole("button", { name: "Diagnostics" }).click();
+    await page.getByRole("button", { name: "Export Redacted Bundle" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Redacted Diagnostic Bundle Preview");
+    await expect(dialog).toContainText("redacted: mac_addresses");
+    await expect(dialog).toContainText("[REDACTED_IP]");
+  });
 });

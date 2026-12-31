@@ -1,10 +1,10 @@
 # MultiLink UI ↔ Backend Contract
 
-- **Status:** Draft v1 (Antigravity-owned frontend contract)
+- **Status:** Draft v1 (Antigravity-owned frontend contract; M6 PR 1–3 wired against `multilink-core` and `multilink-control`)
 - **Owner:** Antigravity (`docs/UI_BACKEND_CONTRACT.md`, `apps/desktop/**`)
 - **Backend counterpart:** OpenCode (`crates/**`, `multilinkd` service / Tauri Rust host bridge)
-- **Branch:** `agent/antigravity-ui` (`C:\Users\Laptop\Projects\MultiLink-UI`)
-- **Last updated:** 2026-12-29
+- **Branches:** `feat/m6-read-only-data` (PR #37) -> `feat/m6-service-connection` (PR #38) -> `feat/m6-settings-diagnostics` (PR 3)
+- **Last updated:** 2026-12-31
 
 ---
 
@@ -76,7 +76,7 @@ Returned by `ml_get_capabilities` on startup so the UI knows accurately what the
 
 ```ts
 export interface BackendCapabilities {
-  adapter_id: string;                 // e.g. "demo-scenarios" | "tauri-ipc-stub" | "multilinkd-ipc"
+  adapter_id: string;                 // e.g. "demo-scenarios" | "multilink-core-readonly" | "multilinkd-pipe" | "multilinkd-simulation-pipe"
   backend_version: string | null;     // crate/service version when connected
   protocol_version: number;           // 1
   evidence_source: EvidenceSource;    // 'demo' | 'simulated' | 'local' | 'field' | 'unavailable'
@@ -90,6 +90,7 @@ export interface BackendCapabilities {
     secret_storage: boolean;          // M4 DPAPI secret writes available
     live_analytics: boolean;          // M3+ real telemetry stream available
     diagnostic_export: boolean;       // Redacted bundle export available
+    local_preferences?: boolean;      // Local UI preferences persisted in app config folder
   };
   unavailable_reason: string | null;
 }
@@ -218,32 +219,35 @@ What the UI does with these fields:
 
 Managed by `ml_get_settings` and `ml_update_settings`:
 
-- `bonding_mode`: `'automatic' | 'manual'`
-- `policy`: `SchedulingPolicy`
-- `redundant_copies`: number (`2..=8`)
-- `reorder_timeout_ms`: number (`0..=64`)
-- `configured_inner_mtu`: number (`576..=1400`)
-- `fallback_inner_mtu`: number (`576..=1400`, default `1280`)
-- `ipv6_policy`: `'block_v1' | 'allow_with_warning'`
+- `local_preferences_only?: boolean` — `true` when connected to the desktop Tauri host, because `multilink-control` provides no configuration read/write commands (`Status`, `Plan`, `Connect`, `Disconnect` only). When `true`, unread/unwritable backend fields are `null` (`None`) and disabled in Settings rather than invented.
+- `backend_config_reason?: string | null` — plain-language explanation shown when `local_preferences_only === true`.
+- `bonding_mode`: `'automatic' | 'manual' | null`
+- `policy`: `SchedulingPolicy | null`
+- `redundant_copies`: `number | null` (`2..=8`)
+- `reorder_timeout_ms`: `number | null` (`0..=64`)
+- `configured_inner_mtu`: `number | null` (`576..=1400`)
+- `fallback_inner_mtu`: `number | null` (`576..=1400`)
+- `ipv6_policy`: `'block_v1' | 'allow_with_warning' | null`
 - `server`:
-  - `host: string`
-  - `port: number`
-  - `server_public_key: string` (pinned base64/hex public key, never private key)
-  - `psk_configured: boolean` (read-only indicator; actual PSK set via privileged secret CLI/DPAPI in M4)
+  - `host: string | null`
+  - `port: number | null`
+  - `server_public_key: string | null` (pinned base64/hex public key, never private key)
+  - `psk_configured: boolean | null` (read-only indicator; actual PSK set via privileged secret CLI/DPAPI in M4)
 - `adapter_overrides`: `Record<string, AdapterClass>` (matches `multilink-core::Config.adapter_overrides`)
 - `path_preferences`: `Record<string, { enabled: boolean; priority: number; backup: boolean; data_limit_gb: number | null }>` (keyed by LUID or selector)
 - `preferences`:
   - `theme`: `'dark' | 'light' | 'system'`
-  - `refresh_interval_ms`: number
+  - `refresh_interval_ms`: number (`500..=30000`)
   - `minimize_to_tray`: boolean
   - `auto_refresh_discovery`: boolean
 
 `ml_update_settings` takes an `AppSettingsPatch`, not a whole `AppSettings`:
 
 - Only changed fields are sent, including inside `server` and `preferences`. The backend keeps every omitted field, so a save cannot undo a change made elsewhere.
+- Under `local_preferences_only === true`, any patch containing non-preference fields (`server`, `policy`, `bonding_mode`, MTU, IPv6, `adapter_overrides`) is rejected with `NOT_IMPLEMENTED` without mutating saved preferences; only `preferences` persist in the user's Tauri app config directory (`preferences.json`).
 - In `adapter_overrides`, a class sets one override and `null` removes it. Unlisted adapters keep theirs.
 - `path_preferences` and `server.psk_configured` are not part of the patch and are refused. Path preferences change only through `ml_set_path_preference`.
-- Limits: `host` is non-empty without spaces or `/`; `port` is `1..=65535`; `server_public_key` is 32 bytes as padded base64 or 64 hex digits.
+- Limits: `host` is non-empty without spaces or `/`; `port` is `1..=65535`; `server_public_key` is 32 bytes as padded base64 or 64 hex digits; `refresh_interval_ms` is `500..=30000`.
 - The reply is the complete stored `AppSettings`.
 
 ### 4.5 Error Contract
@@ -290,13 +294,13 @@ The frontend also checks what it receives. A snapshot with a missing field, a wr
 | `ml_discover_adapters` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DiscoverySnapshot` | Wired (PR 1: `multilink-core` off-UI thread) |
 | `ml_run_doctor` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DoctorReport` | Wired (PR 1: `multilink-core` off-UI thread) |
 | `ml_run_probes` | `{ request: { interface?: string; timeout_ms?: number; ipv4_target?: string; ipv6_target?: string } }` (targets are `address:port`; timeout `1..=60000`) | `ProbeReport` | Wired (PR 1: user-triggered only, `multilink-core` off-UI thread) |
-| `ml_plan_connect` | `void` | `ConnectDryRunPlan` | Pending PR 2 (`multilink-control` pipe) |
-| `ml_connect` | `{ request: { plan_id: string; confirmed: true } }` | `DashboardSnapshot` | Pending PR 2 (`multilink-control` pipe) |
-| `ml_disconnect` | `void` | `DashboardSnapshot` | Pending PR 2 (`multilink-control` pipe) |
-| `ml_get_settings` | `void` | `AppSettings` | Pending PR 3 |
-| `ml_update_settings` | `{ patch: AppSettingsPatch }` (§4.4) | `AppSettings` | Pending PR 3 (UI preferences only) |
-| `ml_set_path_preference` | `{ patch: { selector: string; enabled?: boolean; priority?: number; backup?: boolean; data_limit_gb?: number \| null } }` (omitted keeps the cap, `null` removes it, `1..=8388607`) | `DashboardSnapshot` | Blocked on backend (not in pipe protocol) |
-| `ml_export_diagnostics_preview` | `void` | `{ filename: string; redacted_fields: string[]; json_preview: string }` | Pending PR 3 |
+| `ml_plan_connect` | `void` | `ConnectDryRunPlan` | Wired (PR 2: `multilink-control` `Request::Plan` over service or `--simulation` pipe) |
+| `ml_connect` | `{ request: { plan_id: string; confirmed: true } }` | `DashboardSnapshot` | Wired (PR 2: `multilink-control` `Request::Connect`, requires fresh plan confirmation) |
+| `ml_disconnect` | `void` | `DashboardSnapshot` | Wired (PR 2: `multilink-control` `Request::Disconnect`, valid while waiting/connecting) |
+| `ml_get_settings` | `void` | `AppSettings` | Wired (PR 3: returns local `preferences.json` + `local_preferences_only: true` with `null` daemon fields) |
+| `ml_update_settings` | `{ patch: AppSettingsPatch }` (§4.4) | `AppSettings` | Wired for UI preferences only (PR 3); daemon/server/key/MTU/override patches return `NOT_IMPLEMENTED` |
+| `ml_set_path_preference` | `{ patch: { selector: string; enabled?: boolean; priority?: number; backup?: boolean; data_limit_gb?: number \| null } }` (omitted keeps the cap, `null` removes it, `1..=8388607`) | `DashboardSnapshot` | Refuses with `NOT_IMPLEMENTED` (pipe protocol lacks path-preference mutation) |
+| `ml_export_diagnostics_preview` | `void` | `{ filename: string; redacted_fields: string[]; json_preview: string }` | Wired (PR 3: builds JSON bundle from live/cached state and scrubs keys, PSKs, tokens, MACs, IPs, PnP serials, and user paths) |
 
 ### 5.2 Events (Backend → UI)
 
@@ -306,21 +310,15 @@ The frontend also checks what it receives. A snapshot with a missing field, a wr
 
 ---
 
-## 6. How OpenCode Integrates the Rust Backend
+## 6. Current Host Integration & Remaining Backend Requests
 
-When OpenCode reaches M3/M4/M6 and is ready to wire the real Rust backend into `apps/desktop/src-tauri`:
+`apps/desktop/src-tauri` now links `multilink-core` and `multilink-control` (with `version = "0.1.0"` alongside `path` for `cargo deny` compliance) without modifying `crates/**`, root `Cargo.toml`, or `.github/**`:
 
-1. **Keep workspace isolation or coordinate dependencies cleanly:**
-   - Currently `apps/desktop/src-tauri/Cargo.toml` defines a standalone `[workspace]` table so it does **not** touch root `Cargo.toml` or `Cargo.lock` during UI-only development.
-   - When OpenCode integrates `multilink-core` / `multilink-proto` / `multilinkd` IPC, either:
-     - add `multilink-core = { path = "../../../crates/multilink-core", version = "0.1.0" }` inside `src-tauri/Cargo.toml` (or integrate `apps/desktop/src-tauri` into root `Cargo.toml` after updating `THIRD_PARTY_NOTICES.md` and `scripts/check-licenses.ps1`), and
-     - replace the stub handlers in `apps/desktop/src-tauri/src/lib.rs` with real calls to `multilink_core::discover_with_options`, `doctor_with_options`, `probe_adapters_with_options`, and named-pipe IPC requests to `multilinkd`.
-2. **Capabilities & security:**
-   - Keep `apps/desktop/src-tauri/capabilities/default.json` limited to `core:event:allow-listen`, `core:event:allow-unlisten` and one `allow-ml-…` entry per command. A new command must be added in three places: `generate_handler!` in `lib.rs`, `COMMANDS` in `build.rs` and this file. If one is missing, Tauri refuses the call. Never enable unrestricted filesystem/shell plugins.
-   - Keep the UI unprivileged. Privileged Wintun/route/DNS actions run only inside `multilinkd` after explicit user confirmation (`ml_plan_connect` → `ml_connect { request: { plan_id, confirmed: true } }`).
-3. **Truthfulness:**
-   - Populate `evidence_source` accurately (`"local"` for WSL2/loopback tests, `"field"` for live VPS/multi-WAN tests, `"simulated"` for `multilink-sim` playback).
-   - Never expose private keys, PSKs, or raw packet bytes in `DashboardSnapshot`, `AppSettings`, or `DiagnosticEvent`.
-4. **Frontend adapter switch:**
-   - `apps/desktop/src/adapters/tauri-ipc.ts` is already written against `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`).
-   - Inside a real Tauri runtime where `ml_get_capabilities` succeeds, the frontend adapter registry (`apps/desktop/src/adapters/registry.ts`) automatically detects Tauri IPC; if Tauri is absent (browser preview / Playwright) or if `ml_get_capabilities` returns `BACKEND_NOT_CONNECTED`, the UI clearly shows the **Unavailable** state. **DEMO DATA** mode exists only in development builds.
+1. **Read-only Windows inspection & service control:**
+   - `src-tauri` uses `multilink_core::{discover_with_options, doctor_with_options, probe_adapters_with_options}` off the UI thread (`probes` run strictly on demand) and connects to `multilink-control` (`SERVICE_PIPE` with `Owner::Service`, or `SIMULATION_PIPE` with `Owner::Me` only when `--simulation` is explicitly passed at startup).
+   - `Capabilities` & security: `apps/desktop/src-tauri/capabilities/default.json` remains restricted to `core:event:allow-listen`, `core:event:allow-unlisten`, and explicit `allow-ml-*` commands. Privileged Wintun/route/DNS actions execute exclusively inside `multilinkd` (still behind G3) after dry-run confirmation.
+2. **Backend decisions still required for complete integration (tracked in `CONTRACT_MISMATCHES.md`):**
+   - `multilink-control` exposes `Status`, `Plan`, `Connect`, and `Disconnect` only; adding server/key/MTU/policy/path-preference management requires an accepted OpenCode IPC decision (and secret provisioning workflow).
+   - `multilink_control::Path` exposes `sent_bytes` only; per-path client-received `rx_bytes` and `download_bps` remain `null` (`—`).
+   - `ControlStatus` does not yet include `session_id`, server `rtt_ms`, overhead ratios, or reorder/transport counter structs.
+   - `multilink-windows::plan::Config::validate()` currently rejects `127.0.0.1` (`!unicast(server)`) during `Request::Plan` even under `multilinkd simulate`.

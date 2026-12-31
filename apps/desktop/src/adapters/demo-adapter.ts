@@ -271,7 +271,11 @@ export class DemoBackendAdapter implements BackendAdapter {
 
   async updateSettings(patch: AppSettingsPatch): Promise<AppSettings> {
     const next = applySettingsPatch(this.settings, patch);
-    if (next.configured_inner_mtu < 576 || next.configured_inner_mtu > 1400) {
+    if (
+      next.configured_inner_mtu === null ||
+      next.configured_inner_mtu < 576 ||
+      next.configured_inner_mtu > 1400
+    ) {
       throw {
         code: "VALIDATION_ERROR",
         message: `Inner MTU ${next.configured_inner_mtu} must be between 576 and 1400 bytes.`,
@@ -279,7 +283,11 @@ export class DemoBackendAdapter implements BackendAdapter {
         retryable: true,
       };
     }
-    if (next.reorder_timeout_ms < 0 || next.reorder_timeout_ms > 64) {
+    if (
+      next.reorder_timeout_ms === null ||
+      next.reorder_timeout_ms < 0 ||
+      next.reorder_timeout_ms > 64
+    ) {
       throw {
         code: "VALIDATION_ERROR",
         message: `Reorder timeout ${next.reorder_timeout_ms} ms must be between 0 and 64 ms.`,
@@ -287,7 +295,11 @@ export class DemoBackendAdapter implements BackendAdapter {
         retryable: true,
       };
     }
-    if (next.redundant_copies < 2 || next.redundant_copies > 8) {
+    if (
+      next.redundant_copies === null ||
+      next.redundant_copies < 2 ||
+      next.redundant_copies > 8
+    ) {
       throw {
         code: "VALIDATION_ERROR",
         message: `Redundant copies (${next.redundant_copies}) must be between 2 and 8.`,

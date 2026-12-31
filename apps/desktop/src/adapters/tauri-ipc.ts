@@ -21,6 +21,7 @@ import {
 import {
   parseCapabilities,
   parseConnectPlan,
+  parseDiagnosticBundlePreview,
   parseDiagnosticEvent,
   parseLifecycleEvent,
   parseSettings,
@@ -281,7 +282,11 @@ export class TauriIpcAdapter implements BackendAdapter {
   }
 
   async exportDiagnosticsPreview(): Promise<DiagnosticBundlePreview> {
-    return this.callTauri<DiagnosticBundlePreview>("ml_export_diagnostics_preview");
+    return parseOrThrow(
+      "diagnostic bundle preview",
+      parseDiagnosticBundlePreview,
+      await this.callTauri("ml_export_diagnostics_preview"),
+    );
   }
 
   subscribeSnapshots(onSnapshot: (snapshot: DashboardSnapshot) => void): () => void {
