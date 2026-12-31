@@ -204,3 +204,39 @@ pub struct DashboardSnapshot {
     pub analytics: AnalyticsSeries,
     pub events: Vec<DiagnosticEvent>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SelectedPath {
+    pub name: String,
+    pub if_index: u32,
+    pub adapter_class: AdapterClass,
+    pub priority: usize,
+    pub backup: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlannedAction {
+    pub category: &'static str,
+    pub description: String,
+    pub reversible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConnectDryRunPlan {
+    pub plan_id: String,
+    pub requires_elevation: bool,
+    pub simulated_only: bool,
+    pub selected_paths: Vec<SelectedPath>,
+    pub planned_actions: Vec<PlannedAction>,
+    pub warnings: Vec<String>,
+    pub rollback_summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LifecycleEvent {
+    pub lifecycle: &'static str,
+    pub reason: Option<String>,
+    pub timestamp_utc: String,
+    pub instance_id: Option<String>,
+    pub sequence: Option<u64>,
+}

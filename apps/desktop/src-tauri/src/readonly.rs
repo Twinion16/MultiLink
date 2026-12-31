@@ -3,13 +3,20 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::control::PipeMode;
+#[cfg(windows)]
+use crate::control::{
+    ControlRequest, ControlResponse, ControlState, PipeTransport, ServiceTracker, map_refusal,
+    plan_to_dto, unexpected_response_error,
+};
 use crate::ipc::{self, Validate};
 use crate::model::{
     AggregateMetrics, AnalyticsSeries, BackendCapabilities, BackendFeatureFlags, BondedPathView,
-    ConnectionState, ContractError, DashboardSnapshot, DiagnosticEvent, DiscoverySnapshot,
-    DoctorReport, FreshnessMeta, PathLabel, ProbeReport, ServerStatus,
+    ConnectDryRunPlan, ConnectionState, ContractError, DashboardSnapshot, DiagnosticEvent,
+    DiscoverySnapshot, DoctorReport, FreshnessMeta, LifecycleEvent, PathLabel, ProbeReport,
+    ServerStatus,
 };
 
 #[cfg(windows)]
@@ -21,6 +28,8 @@ use multilink_core::{
 
 const MAX_EVENTS: usize = 120;
 const HANDSHAKE_PROTOCOL: &str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
+#[cfg(windows)]
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(5);
 
 #[cfg(windows)]
 pub(crate) fn to_core_class(value: ipc::AdapterClass) -> CoreAdapterClass {
@@ -80,8 +89,13 @@ impl ReadOnlyProvider for NativeWindowsProvider {
 pub(crate) struct BackendState {
     instance_id: String,
     sequence: u64,
+    mode: PipeMode,
     #[cfg(windows)]
     overrides: BTreeMap<String, CoreAdapterClass>,
+    #[cfg(windows)]
+    last_discovery: Option<(DiscoverySnapshot, Instant)>,
+    #[cfg(windows)]
+    service: ServiceTracker,
     last_doctor: Option<DoctorReport>,
     last_probes: Option<ProbeReport>,
     events: VecDeque<DiagnosticEvent>,
@@ -90,33 +104,50 @@ pub(crate) struct BackendState {
 
 impl Default for BackendState {
     fn default() -> Self {
+        Self::new(PipeMode::Service)
+    }
+}
+
+impl BackendState {
+    pub(crate) fn new(mode: PipeMode) -> Self {
         let now_millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
         let mut events = VecDeque::with_capacity(MAX_EVENTS);
+        let init_msg = if mode.is_simulation() {
+            "Simulation mode (--simulation) active; looking for multilinkd simulate pipe."
+        } else {
+            "Desktop backend ready; checking MultiLink service pipe and Windows adapters."
+        };
         events.push_front(DiagnosticEvent {
             id: "evt-1".to_owned(),
             timestamp_utc: utc_now_rfc3339(),
             severity: "info",
             component: "discovery",
-            message: "Read-only desktop backend ready; tunnel service is not connected.".to_owned(),
+            message: init_msg.to_owned(),
             redacted: true,
         });
         Self {
             instance_id: format!("desktop-{}-{now_millis}", std::process::id()),
             sequence: 0,
+            mode,
             #[cfg(windows)]
             overrides: BTreeMap::new(),
+            #[cfg(windows)]
+            last_discovery: None,
+            #[cfg(windows)]
+            service: ServiceTracker::new(mode),
             last_doctor: None,
             last_probes: None,
             events,
             next_event_id: 2,
         }
     }
-}
 
-impl BackendState {
+    pub(crate) fn mode(&self) -> PipeMode {
+        self.mode
+    }
     fn next_sequence(&mut self) -> u64 {
         self.sequence = self.sequence.saturating_add(1);
         self.sequence
@@ -264,7 +295,9 @@ pub(crate) fn discover_with_provider(
         action_hint: Some("Verify host networking subsystem health and retry.".into()),
         retryable: true,
     })?;
+    let now = Instant::now();
     let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.last_discovery = Some((snapshot.clone(), now));
     let event = guard.push_event(
         if snapshot.warnings.is_empty() {
             "info"
@@ -372,7 +405,7 @@ pub(crate) fn probes_with_provider(
     Ok((report, event))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn snapshot_with_provider(
     state: &Mutex<BackendState>,
     provider: &dyn ReadOnlyProvider,
@@ -408,6 +441,376 @@ pub(crate) fn snapshot_with_provider(
         sequence,
         request.window_seconds.unwrap_or(60),
     ))
+}
+
+#[cfg(windows)]
+fn resolve_discovery(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    force_refresh: bool,
+    now: Instant,
+) -> Result<DiscoverySnapshot, ContractError> {
+    let (cached, options) = {
+        let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let cached = if force_refresh {
+            None
+        } else {
+            guard.last_discovery.as_ref().and_then(|(snap, captured)| {
+                (now.saturating_duration_since(*captured) < DISCOVERY_CACHE_TTL)
+                    .then(|| snap.clone())
+            })
+        };
+        let options = DiscoveryOptions {
+            class_overrides: CoreConfig {
+                adapter_overrides: guard.overrides.clone(),
+            }
+            .into_overrides(),
+        };
+        (cached, options)
+    };
+    if let Some(snap) = cached {
+        return Ok(snap);
+    }
+    let fresh = provider.discover(&options).map_err(|err| ContractError {
+        code: "DISCOVERY_FAILED",
+        message: format!("Windows adapter discovery failed: {err}"),
+        action_hint: Some("Verify host networking subsystem health and retry.".into()),
+        retryable: true,
+    })?;
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.last_discovery = Some((fresh.clone(), now));
+    Ok(fresh)
+}
+
+#[cfg(windows)]
+fn apply_status_response(
+    guard: &mut BackendState,
+    response: Result<ControlResponse, ContractError>,
+    now: Instant,
+    utc: &str,
+) -> (Option<&'static str>, Option<DiagnosticEvent>) {
+    match response {
+        Ok(ControlResponse::Status(status)) => {
+            let (changed, _) = guard.service.record_status(status, now, utc);
+            let log = changed.map(|next| {
+                guard.push_event(
+                    "info",
+                    "ipc",
+                    format!("MultiLink service transitioned to '{next}'."),
+                )
+            });
+            (changed, log)
+        }
+        Ok(ControlResponse::Refused(refusal)) => {
+            let err = map_refusal(&refusal);
+            let (changed, _) = guard.service.record_error(err, now);
+            let log = changed.map(|next| {
+                guard.push_event(
+                    "warn",
+                    "ipc",
+                    format!("MultiLink service refused status check ({next})."),
+                )
+            });
+            (changed, log)
+        }
+        Ok(_) => {
+            let err = unexpected_response_error();
+            let (changed, _) = guard.service.record_error(err, now);
+            (changed, None)
+        }
+        Err(err) => {
+            let (changed, _) = guard.service.record_error(err, now);
+            let log = changed.map(|next| {
+                guard.push_event(
+                    "warn",
+                    "ipc",
+                    format!("MultiLink service pipe unreachable (state={next})."),
+                )
+            });
+            (changed, log)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn build_lifecycle_event(
+    state: &BackendState,
+    lifecycle: &'static str,
+    reason: Option<String>,
+    utc: &str,
+    sequence: u64,
+) -> LifecycleEvent {
+    LifecycleEvent {
+        lifecycle,
+        reason,
+        timestamp_utc: utc.to_owned(),
+        instance_id: Some(state.instance_id.clone()),
+        sequence: Some(sequence),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn query_capabilities_with(
+    state: &Mutex<BackendState>,
+    pipe: &dyn PipeTransport,
+    now: Instant,
+    utc: &str,
+) -> (
+    BackendCapabilities,
+    Option<LifecycleEvent>,
+    Option<DiagnosticEvent>,
+) {
+    let mode = state.lock().unwrap_or_else(PoisonError::into_inner).mode();
+    let response = pipe.send(mode, &ControlRequest::Status {});
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let (changed, log) = apply_status_response(&mut guard, response, now, utc);
+    let lifecycle_evt = changed.map(|next| {
+        let seq = guard.next_sequence();
+        build_lifecycle_event(&guard, next, None, utc, seq)
+    });
+    let caps = guard.service.capabilities();
+    (caps, lifecycle_evt, log)
+}
+
+#[cfg(windows)]
+pub(crate) fn query_snapshot_with(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    pipe: &dyn PipeTransport,
+    request: ipc::SnapshotRequest,
+    force_discovery: bool,
+    now: Instant,
+    utc: &str,
+) -> Result<
+    (
+        DashboardSnapshot,
+        Option<LifecycleEvent>,
+        Option<DiagnosticEvent>,
+    ),
+    ContractError,
+> {
+    validate_args(&request)?;
+    let discovery = resolve_discovery(state, provider, force_discovery, now)?;
+    let mode = state.lock().unwrap_or_else(PoisonError::into_inner).mode();
+    let response = pipe.send(mode, &ControlRequest::Status {});
+
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let (changed, log) = apply_status_response(&mut guard, response, now, utc);
+    let seq = guard.next_sequence();
+    let lifecycle_evt = changed.map(|next| build_lifecycle_event(&guard, next, None, utc, seq));
+    let snapshot = guard.service.build_snapshot(
+        now,
+        discovery,
+        guard.last_doctor.clone(),
+        guard.last_probes.clone(),
+        guard.events.iter().cloned().collect(),
+        guard.instance_id.clone(),
+        seq,
+        request.window_seconds.unwrap_or(60),
+    );
+    Ok((snapshot, lifecycle_evt, log))
+}
+
+#[cfg(windows)]
+pub(crate) fn plan_connect_with(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    pipe: &dyn PipeTransport,
+    now: Instant,
+) -> Result<(ConnectDryRunPlan, DiagnosticEvent), ContractError> {
+    let discovery = resolve_discovery(state, provider, false, now).ok();
+    let mode = state.lock().unwrap_or_else(PoisonError::into_inner).mode();
+    match pipe.send(mode, &ControlRequest::Plan {})? {
+        ControlResponse::Plan(plan) => {
+            let network_count = plan.networks.len();
+            let simulated = plan.simulated;
+            let dto = plan_to_dto(plan, discovery.as_ref());
+            let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+            let event = guard.push_event(
+                "info",
+                "handshake",
+                format!(
+                    "Prepared connection dry-run plan ({network_count} configured networks, simulated={simulated})."
+                ),
+            );
+            Ok((dto, event))
+        }
+        ControlResponse::Refused(refusal) => Err(map_refusal(&refusal)),
+        _ => Err(unexpected_response_error()),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn connect_with(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    pipe: &dyn PipeTransport,
+    request: ipc::ConnectRequest,
+    now: Instant,
+    utc: &str,
+) -> Result<(DashboardSnapshot, Option<LifecycleEvent>, DiagnosticEvent), ContractError> {
+    validate_args(&request)?;
+    let mode = state.lock().unwrap_or_else(PoisonError::into_inner).mode();
+    let response = pipe.send(
+        mode,
+        &ControlRequest::Connect {
+            plan_id: request.plan_id,
+            confirmed: request.confirmed,
+        },
+    )?;
+
+    let status = match response {
+        ControlResponse::Status(status) => status,
+        ControlResponse::Refused(refusal) => {
+            let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = guard.push_event(
+                "warn",
+                "handshake",
+                format!("Connection request refused: {}", refusal.message),
+            );
+            return Err(map_refusal(&refusal));
+        }
+        _ => return Err(unexpected_response_error()),
+    };
+
+    let discovery = resolve_discovery(state, provider, false, now)?;
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.service.reset_rates();
+    let (changed, _) = guard.service.record_status(status, now, utc);
+    let seq = guard.next_sequence();
+    let lifecycle_evt = changed.map(|next| build_lifecycle_event(&guard, next, None, utc, seq));
+    let log = guard.push_event(
+        "info",
+        "handshake",
+        "Confirmed connection plan; service started tunnel attempt.".to_owned(),
+    );
+    let snapshot = guard.service.build_snapshot(
+        now,
+        discovery,
+        guard.last_doctor.clone(),
+        guard.last_probes.clone(),
+        guard.events.iter().cloned().collect(),
+        guard.instance_id.clone(),
+        seq,
+        60,
+    );
+    Ok((snapshot, lifecycle_evt, log))
+}
+
+#[cfg(windows)]
+pub(crate) fn disconnect_with(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    pipe: &dyn PipeTransport,
+    now: Instant,
+    utc: &str,
+) -> Result<(DashboardSnapshot, Option<LifecycleEvent>, DiagnosticEvent), ContractError> {
+    let mode = state.lock().unwrap_or_else(PoisonError::into_inner).mode();
+    let response = pipe.send(mode, &ControlRequest::Disconnect {})?;
+    let status = match response {
+        ControlResponse::Status(status) => status,
+        ControlResponse::Refused(refusal) => {
+            let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = guard.push_event(
+                "warn",
+                "handshake",
+                format!("Disconnect request refused: {}", refusal.message),
+            );
+            return Err(map_refusal(&refusal));
+        }
+        _ => return Err(unexpected_response_error()),
+    };
+
+    let discovery = resolve_discovery(state, provider, false, now)?;
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    if status.state == ControlState::Disconnected {
+        guard.service.reset_rates();
+    }
+    let (changed, _) = guard.service.record_status(status, now, utc);
+    let seq = guard.next_sequence();
+    let lifecycle_evt = changed.map(|next| build_lifecycle_event(&guard, next, None, utc, seq));
+    let log = guard.push_event(
+        "info",
+        "handshake",
+        "Sent disconnect request to MultiLink service.".to_owned(),
+    );
+    let snapshot = guard.service.build_snapshot(
+        now,
+        discovery,
+        guard.last_doctor.clone(),
+        guard.last_probes.clone(),
+        guard.events.iter().cloned().collect(),
+        guard.instance_id.clone(),
+        seq,
+        60,
+    );
+    Ok((snapshot, lifecycle_evt, log))
+}
+
+#[cfg(windows)]
+pub(crate) struct PollTickOutcome {
+    pub(crate) snapshot: Option<DashboardSnapshot>,
+    pub(crate) lifecycle: Option<LifecycleEvent>,
+    pub(crate) log: Option<DiagnosticEvent>,
+}
+
+#[cfg(windows)]
+pub(crate) fn poll_tick_with(
+    state: &Mutex<BackendState>,
+    provider: &dyn ReadOnlyProvider,
+    pipe: &dyn PipeTransport,
+    now: Instant,
+    utc: &str,
+) -> PollTickOutcome {
+    let mode = state.lock().unwrap_or_else(PoisonError::into_inner).mode();
+    let response = pipe.send(mode, &ControlRequest::Status {});
+
+    let should_discover = {
+        let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.last_discovery.as_ref().is_none_or(|(_, captured)| {
+            now.saturating_duration_since(*captured) >= DISCOVERY_CACHE_TTL
+        })
+    };
+    let discovery = if should_discover {
+        resolve_discovery(state, provider, true, now).ok()
+    } else {
+        state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last_discovery
+            .as_ref()
+            .map(|(snap, _)| snap.clone())
+    };
+
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let (changed, log) = apply_status_response(&mut guard, response, now, utc);
+    let emit_snap = changed.is_some() || guard.service.should_emit_periodic_snapshot();
+    if !emit_snap {
+        return PollTickOutcome {
+            snapshot: None,
+            lifecycle: None,
+            log,
+        };
+    }
+    let seq = guard.next_sequence();
+    let lifecycle = changed.map(|next| build_lifecycle_event(&guard, next, None, utc, seq));
+    let snapshot = discovery.map(|disc| {
+        guard.service.build_snapshot(
+            now,
+            disc,
+            guard.last_doctor.clone(),
+            guard.last_probes.clone(),
+            guard.events.iter().cloned().collect(),
+            guard.instance_id.clone(),
+            seq,
+            60,
+        )
+    });
+    PollTickOutcome {
+        snapshot,
+        lifecycle,
+        log,
+    }
 }
 
 #[cfg(windows)]
@@ -875,6 +1278,176 @@ mod tests {
             for evt in &snap.events {
                 assert!(evt.redacted);
             }
+        }
+
+        #[test]
+        fn full_plan_connect_disconnect_and_poll_flow_over_fake_transport() {
+            use std::collections::VecDeque;
+
+            use crate::control::{
+                ControlErrorCode, ControlPlan, ControlRefusal, ControlStatus, ControlTunnel,
+            };
+
+            struct ScriptPipe {
+                replies: Mutex<VecDeque<Result<ControlResponse, ContractError>>>,
+                sent_modes: Mutex<Vec<PipeMode>>,
+            }
+
+            impl PipeTransport for ScriptPipe {
+                fn send(
+                    &self,
+                    mode: PipeMode,
+                    _request: &ControlRequest,
+                ) -> Result<ControlResponse, ContractError> {
+                    self.sent_modes.lock().unwrap().push(mode);
+                    self.replies.lock().unwrap().pop_front().unwrap()
+                }
+            }
+
+            let connected_status = |sent: u64, rx: u64| {
+                ControlResponse::Status(ControlStatus {
+                    state: ControlState::Connected,
+                    simulated: true,
+                    tunnel: Some(ControlTunnel {
+                        server: "127.0.0.1:51820".parse().unwrap(),
+                        address: "10.77.0.2".parse().unwrap(),
+                        dns: "9.9.9.9".parse().unwrap(),
+                        mtu: 1400,
+                        sent_bytes: sent,
+                        received_bytes: rx,
+                        paths: Vec::new(),
+                        last_problem: None,
+                    }),
+                    last_error: None,
+                })
+            };
+
+            let pipe = ScriptPipe {
+                replies: Mutex::new(VecDeque::from([
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Disconnected,
+                        simulated: true,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    Ok(ControlResponse::Plan(ControlPlan {
+                        plan_id: "plan-abc".into(),
+                        simulated: true,
+                        networks: vec!["Adapter 1".into()],
+                        changes: vec!["add a virtual network adapter named MultiLink".into()],
+                        warnings: vec!["no IPv6".into()],
+                    })),
+                    Ok(ControlResponse::Refused(ControlRefusal::new(
+                        ControlErrorCode::ValidationError,
+                        "plan already used",
+                    ))),
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Connecting,
+                        simulated: true,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    Ok(connected_status(100, 200)),
+                    Ok(connected_status(1_100, 2_200)),
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Disconnected,
+                        simulated: true,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                ])),
+                sent_modes: Mutex::new(Vec::new()),
+            };
+            let provider = FakeProvider {
+                adapter_count: 2,
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+            let state = Mutex::new(BackendState::new(PipeMode::Simulation));
+            let t0 = Instant::now();
+
+            let (caps, lc0, _) =
+                query_capabilities_with(&state, &pipe, t0, "2026-12-31T12:00:00.000Z");
+            assert_eq!(caps.evidence_source, "simulated");
+            assert!(caps.features.tunnel_control);
+            assert!(!caps.features.wintun_routing);
+            assert_eq!(lc0.unwrap().lifecycle, "disconnected");
+
+            let (plan, _) = plan_connect_with(&state, &provider, &pipe, t0).unwrap();
+            assert_eq!(plan.plan_id, "plan-abc");
+
+            // Refusal is returned honestly with VALIDATION_ERROR.
+            let refused = connect_with(
+                &state,
+                &provider,
+                &pipe,
+                ipc::ConnectRequest {
+                    plan_id: "stale".into(),
+                    confirmed: true,
+                },
+                t0,
+                "2026-12-31T12:00:00.000Z",
+            )
+            .unwrap_err();
+            assert_eq!(refused.code, "VALIDATION_ERROR");
+
+            // Valid confirm transitions to handshaking (`Connecting`).
+            let (snap_conn, lc_conn, _) = connect_with(
+                &state,
+                &provider,
+                &pipe,
+                ipc::ConnectRequest {
+                    plan_id: "plan-abc".into(),
+                    confirmed: true,
+                },
+                t0,
+                "2026-12-31T12:00:01.000Z",
+            )
+            .unwrap();
+            assert_eq!(snap_conn.connection.lifecycle, "handshaking");
+            assert_eq!(lc_conn.unwrap().lifecycle, "handshaking");
+
+            // Poll ticks collect 2 real samples and emit snapshot/lifecycle.
+            let tick1 = poll_tick_with(
+                &state,
+                &provider,
+                &pipe,
+                t0 + Duration::from_secs(1),
+                "2026-12-31T12:00:02.000Z",
+            );
+            assert_eq!(tick1.lifecycle.unwrap().lifecycle, "connected");
+            assert_eq!(tick1.snapshot.unwrap().aggregate.upload_bps, None);
+
+            let tick2 = poll_tick_with(
+                &state,
+                &provider,
+                &pipe,
+                t0 + Duration::from_secs(2),
+                "2026-12-31T12:00:03.000Z",
+            );
+            assert!(tick2.lifecycle.is_none());
+            let snap2 = tick2.snapshot.unwrap();
+            assert_eq!(snap2.aggregate.upload_bps, Some(8_000));
+            assert_eq!(snap2.aggregate.download_bps, Some(16_000));
+
+            // Disconnect returns clean disconnected snapshot.
+            let (disc_snap, lc_disc, _) = disconnect_with(
+                &state,
+                &provider,
+                &pipe,
+                t0 + Duration::from_secs(3),
+                "2026-12-31T12:00:04.000Z",
+            )
+            .unwrap();
+            assert_eq!(disc_snap.connection.lifecycle, "disconnected");
+            assert_eq!(lc_disc.unwrap().lifecycle, "disconnected");
+            assert!(
+                pipe.sent_modes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|m| *m == PipeMode::Simulation)
+            );
         }
     }
 }

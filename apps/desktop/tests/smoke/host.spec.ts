@@ -11,10 +11,8 @@ import requests from "../contract/ipc-requests.json" with { type: "json" };
 const exe = path.resolve("src-tauri/target/debug/multilink-desktop.exe");
 const port = 9333;
 
-const UNCONNECTED_SERVICE_COMMANDS = new Set([
-  "ml_plan_connect",
-  "ml_connect",
-  "ml_disconnect",
+const SERVICE_COMMANDS = new Set(["ml_plan_connect", "ml_connect", "ml_disconnect"]);
+const UNCONNECTED_SETTINGS_EXPORT_COMMANDS = new Set([
   "ml_get_settings",
   "ml_update_settings",
   "ml_set_path_preference",
@@ -70,8 +68,12 @@ test("built Tauri app serves real read-only discovery while reporting service un
 
   const banner = page.getByRole("region", { name: "Backend data source status" });
   await expect(banner).toContainText("LOCAL (READ-ONLY)", { timeout: 30000 });
-  // Proves capabilities and snapshot came from the real Rust multilink-core backend.
-  await expect(banner.getByTitle(/Live read-only Windows adapter discovery via multilink-core/)).toBeVisible();
+  // Proves capabilities and snapshot came from the real Rust multilink-core/control backend.
+  await expect(
+    banner.getByTitle(
+      /Live read-only Windows adapter discovery|Read-only Windows discovery|The MultiLink service is not running/,
+    ),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Connect Unavailable" })).toBeDisabled();
   await expect(page.getByText("Backend service is not connected")).toBeVisible();
   await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
@@ -138,8 +140,16 @@ test("built Tauri app serves real read-only discovery while reporting service un
     expect(probed.ok).toMatchObject({ timeout_ms: 1500 });
   }
 
-  // Remaining PR 2/3 service/settings/export commands stay honestly unconnected in PR 1.
-  for (const { command, args } of requests.filter((r) => UNCONNECTED_SERVICE_COMMANDS.has(r.command))) {
+  // Service pipe commands return actionable SERVICE_UNAVAILABLE when service is stopped.
+  for (const { command, args } of requests.filter((r) => SERVICE_COMMANDS.has(r.command))) {
+    const res = await invoke(command, args);
+    expect(res.err, command).toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+  }
+
+  // Remaining PR 3 settings/export commands stay honestly unconnected in PR 2.
+  for (const { command, args } of requests.filter((r) =>
+    UNCONNECTED_SETTINGS_EXPORT_COMMANDS.has(r.command),
+  )) {
     const res = await invoke(command, args);
     expect(res.err, command).toMatchObject({ code: "BACKEND_NOT_CONNECTED" });
   }

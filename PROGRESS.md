@@ -74,7 +74,7 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 | M3 Real networking | Linux server merged; tested locally only |
 | M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service and its commands written and simulated, never installed; G3 test program and plan written, never run; needs approval gate G3 |
 | M5 Server and phone field tests | Failover pause shortened, address validation added, deployment files and test plan written; no real server or phone yet; needs approval gate G4 |
-| M6 Desktop app | In progress: read-only Windows discovery, doctor, and probes wired (`multilink-core`); service pipe IPC next |
+| M6 Desktop app | In progress: PR 1 wired read-only Windows discovery, doctor, and probes (`multilink-core`); PR 2 (`feat/m6-service-connection`) wires named-pipe service control (`Status`, `Plan`, `Connect`, `Disconnect`), live push events, counter rates, and `--simulation`; preferences, live analytics history, and diagnostic export next (PR 3) |
 | M7 Installer and release | Not started; needs approval gate G5 |
 
 ## Pull requests
@@ -193,6 +193,7 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2026-12-31
 
+- M6 PR 2 (`feat/m6-service-connection`, stacked on PR #37): wired `multilink-control` named pipe (`Status`, `Plan`, `Connect`, `Disconnect`) with pipe-owner verification, timeout/refusal/disconnect error mapping, 1 Hz push snapshots/lifecycle/log events, counter-delta bitrate calculation (reset-safe, per-path download kept `null`), stale handling on service loss, and explicit `--simulation` mode. Tested against a fake transport and real `multilink_control::pipe::Server` (including `Connected` state), plus live `multilink-desktop.exe --simulation` against `multilinkd simulate` with throwaway keys in `%TEMP%`: loopback server (`127.0.0.1`) passes `multilinkd check` and live `Status` polling while `Plan` returns `InvalidConfig` from `multilink-windows::plan` (rejecting loopback), and RFC 5737 `TEST-NET-1` verifies live `Plan` dry-run dialog rendering and cancellation without sending packets. No Windows drivers or system settings modified.
 - M6 PR 1 (`feat/m6-read-only-data`): wired `multilink-core` read-only discovery (`ml_discover_adapters`), environment/network checks (`ml_run_doctor`), user-initiated interface-bound TCP probes (`ml_run_probes`), honest capabilities (`ml_get_capabilities`), and read-only adapter snapshots (`ml_get_snapshot`) off the UI thread in `apps/desktop/src-tauri`, while keeping tunnel controls, settings, and diagnostic export unavailable (`SERVICE_UNAVAILABLE` / `BACKEND_NOT_CONNECTED`). No Windows settings or drivers changed; service pipe connection waits for PR 2.
 - M5: PR #36 fixes the speed collapse after an RTT jump (simulated). ADR-0058 is proposed. PR #35 is merged.
 - M5: PR #35 adds the deployment files, the server guide and the G4 test plan. The plan starts with a stage that needs no Windows driver. The second stage waits for G3.

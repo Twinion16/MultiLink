@@ -21,6 +21,7 @@ serde_json = "1"
 tauri = { version = "2", features = [] }
 
 [target.'cfg(windows)'.dependencies]
+multilink-control = { path = "../../../crates/multilink-control", version = "0.1.0" }
 multilink-core = { path = "../../../crates/multilink-core", version = "0.1.0" }
 
 # Integration note for OpenCode (M3/M4/M6):
