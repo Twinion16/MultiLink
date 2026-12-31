@@ -29,14 +29,14 @@ pub struct Link {
     pub offered: [u64; 2],
     /// Largest datagram offered in each direction.
     pub largest: [usize; 2],
-    bps: u64,
+    pub bps: u64,
     pub delay_us: u64,
     /// Optional one-way extra delay drawn deterministically per datagram.
     pub jitter_us: u64,
     max_queue_us: u64,
     /// Nothing arrives before this time: a radio stall that ends in a burst.
     pub hold_until: u64,
-    busy_until: [u64; 2],
+    pub busy_until: [u64; 2],
 }
 
 impl Link {
@@ -112,7 +112,7 @@ pub struct Net {
     pub server_events: Vec<ServerEvent>,
     in_flight: BinaryHeap<InFlight>,
     order: u64,
-    random: u64,
+    pub random: u64,
 }
 
 pub fn path(path_id: u8, mbps: u64, rtt_ms: u64) -> ClientPathConfig {

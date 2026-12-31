@@ -897,10 +897,11 @@ impl SessionCore {
                 output.outbound.push(reply);
             }
             Body::Pong(pong) => {
-                let pong_result = self
-                    .paths
-                    .get_mut(&path_id)
-                    .and_then(|runtime| runtime.feedback.on_pong(&pong, now_us));
+                let only_path = self.scheduler.is_only_path(path_id);
+                let pong_result = self.paths.get_mut(&path_id).and_then(|runtime| {
+                    runtime.feedback.only_path = only_path;
+                    runtime.feedback.on_pong(&pong, now_us)
+                });
                 if let Some((rtt_us, update)) = pong_result {
                     self.scheduler.apply_metrics(update, now_us)?;
                     self.scheduler.record_heartbeat_success(path_id, now_us)?;

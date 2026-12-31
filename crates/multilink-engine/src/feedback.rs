@@ -33,6 +33,8 @@ pub(crate) struct PathFeedback {
     /// A PONG arrived since the last heartbeat.
     answered: bool,
     last_heartbeat_at_us: u64,
+    /// No other path would take the traffic of this one.
+    pub(crate) only_path: bool,
     loss_sample: Option<(u64, u64)>,
     rate_sample: Option<(u64, u64)>,
     current_min_rtt_us: Option<u64>,
@@ -104,7 +106,8 @@ impl PathFeedback {
     ///
     /// A PONG from before the last heartbeat proves that the path answers, only
     /// slowly. It reports its RTT and nothing about speed, loss or queueing:
-    /// those would mistake a sudden delay for an overload.
+    /// those would mistake a sudden delay for an overload. The only path uses
+    /// them all the same: a slow link may give no other answers (ADR-0058).
     /// RTT uses the client-side monotonic timestamp of the matching PING.
     /// Loss is interval loss from cumulative `(path_seq, rx_lost)` counters
     /// with a cumulative fallback on the first sample or counter reset.
@@ -120,7 +123,7 @@ impl PathFeedback {
         self.answered = true;
         let rtt_us = now_us.saturating_sub(pending.sent_at_us);
         self.note_slowest(rtt_us, now_us);
-        if pending.sent_at_us < self.last_heartbeat_at_us {
+        if pending.sent_at_us < self.last_heartbeat_at_us && !self.only_path {
             let update = PathMetricsUpdate {
                 path_id: pending.path_id,
                 rtt_us: Some(rtt_us),

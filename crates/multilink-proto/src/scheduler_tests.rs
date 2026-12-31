@@ -1311,3 +1311,78 @@ fn a_queue_lowers_the_estimate_of_a_well_used_path_when_it_stays() {
         }
     }
 }
+
+/// Offers 3 Mbps to path 0 for 20 s, with one metric update per second.
+/// Returns the rate sent in the last second and the queue left in the link.
+fn saturate(sched: &mut PathScheduler, link_bps: u64, longer_route_us: u64) -> (u64, u64) {
+    let mut link_queue_us = 0;
+    let mut sent_bps = 0;
+    for second in 1..=20 {
+        let end = second * 1_000_000;
+        let before = sched.path_snapshot(0, end - 1_000_000).unwrap();
+        for step in 1..=250 {
+            let now = end - 1_000_000 + step * 4_000;
+            submitted(sched, 0, 1_400, now);
+            sched.poll(now);
+            let in_flight = sched.path_snapshot(0, now).unwrap().inflight_bytes;
+            sched.release_in_flight(0, in_flight).unwrap();
+        }
+        let after = sched.path_snapshot(0, end).unwrap();
+        sent_bps = (after.scheduled_bytes - before.scheduled_bytes) * 8;
+        let waiting = link_queue_us + sent_bps * 1_000_000 / link_bps;
+        link_queue_us = waiting.saturating_sub(1_000_000).min(1_000_000);
+        let update = PathMetricsUpdate {
+            queue_delay_us: Some(longer_route_us + link_queue_us),
+            delivery_rate_bps: Some(waiting.min(1_000_000) * link_bps / 1_000_000),
+            ..PathMetricsUpdate::new(0)
+        };
+        sched.apply_metrics(update, end).unwrap();
+    }
+    (sent_bps, link_queue_us)
+}
+
+#[test]
+fn a_longer_route_does_not_slow_down_the_only_path() {
+    let mut sched = scheduler(SchedulingPolicy::Balanced);
+    add_path(&mut sched, 0, 4_000_000, 50_000);
+    let (sent, _) = saturate(&mut sched, 4_000_000, 600_000);
+    assert!(sent > 2_700_000, "{sent} bps");
+    // Bytes stay in flight for the longer round trip.
+    let cap = sched.path_snapshot(0, 20_000_000).unwrap();
+    let round_trip = cap.effective_rate_bps / 8 * 650 / 1_000;
+    assert!(cap.inflight_cap_bytes > round_trip, "{cap:?}");
+}
+
+#[test]
+fn a_longer_route_does_not_hide_that_the_only_path_became_slow() {
+    for longer_route_us in [0, 200_000, 600_000] {
+        let mut sched = scheduler(SchedulingPolicy::Balanced);
+        add_path(&mut sched, 0, 4_000_000, 50_000);
+        let (sent, link_queue_us) = saturate(&mut sched, 1_000_000, longer_route_us);
+        let result = format!("{longer_route_us} us: {sent} bps, queue {link_queue_us} us");
+        assert!((500_000..1_250_000).contains(&sent), "{result}");
+        assert!(link_queue_us < 300_000, "{result}");
+    }
+}
+
+#[test]
+fn a_path_with_a_much_longer_route_still_yields_to_the_other_path() {
+    let mut sched = scheduler(SchedulingPolicy::Balanced);
+    add_path(&mut sched, 0, 4_000_000, 50_000);
+    add_path(&mut sched, 1, 4_000_000, 50_000);
+    let (sent, _) = saturate(&mut sched, 4_000_000, 600_000);
+    assert!(sent < 1_000_000, "{sent} bps");
+}
+
+#[test]
+fn a_backup_does_not_take_the_traffic_of_a_working_primary() {
+    let mut sched = scheduler(SchedulingPolicy::Balanced);
+    add_path(&mut sched, 0, 4_000_000, 50_000);
+    add_backup(&mut sched, 1, 4_000_000, 50_000);
+    assert!(sched.is_only_path(0));
+    assert!(!sched.is_only_path(1));
+    add_path(&mut sched, 2, 4_000_000, 50_000);
+    assert!(!sched.is_only_path(0));
+    sched.remove_path(2).unwrap();
+    assert!(sched.is_only_path(0));
+}

@@ -432,6 +432,18 @@ pub struct PathSnapshot {
     pub scheduled_bytes: u64,
 }
 
+/// Tests whether a measured queue is really in front of this link. If it is,
+/// it has to get shorter while the link delivers less than it can (ADR-0058).
+#[derive(Debug, Clone, Copy)]
+struct DrainCheck {
+    first_us: u64,
+    lowest_us: u64,
+    /// Highest delivery rate since the queue last grew.
+    busiest_bps: u64,
+    /// How much shorter the queue should be by now.
+    expected_us: u64,
+}
+
 /// Internal per-path state.
 #[derive(Debug, Clone)]
 struct PathState {
@@ -451,6 +463,9 @@ struct PathState {
     last_overload_us: Option<u64>,
     /// The previous metric update showed a queue.
     was_queueing: bool,
+    drain_check: Option<DrainCheck>,
+    /// Part of the measured queue delay that turned out to be a longer route.
+    longer_route_us: u64,
     /// Estimate and last overload from before the current run of misses.
     before_misses: Option<(u64, Option<u64>)>,
     /// `scheduled_bytes` and time at the previous metric update.
@@ -483,6 +498,8 @@ impl PathState {
             rate_limited: false,
             last_overload_us: None,
             was_queueing: false,
+            drain_check: None,
+            longer_route_us: 0,
             before_misses: None,
             sample_scheduled_bytes: 0,
             sample_at_us: now_us,
@@ -712,6 +729,7 @@ impl PathScheduler {
         }
         self.refresh_path(id, now_us)?;
         let cfg = self.config.clone();
+        let only_path = self.is_only_path(id);
         let path = self
             .paths
             .get_mut(&id)
@@ -726,13 +744,20 @@ impl PathScheduler {
             path.loss_ppm = loss_ppm.min(1_000_000);
         }
         if let Some(queue_delay_us) = update.queue_delay_us {
-            path.queue_delay_us = queue_delay_us;
+            path.longer_route_us = if only_path {
+                path.longer_route_us.min(queue_delay_us)
+            } else {
+                0
+            };
+            path.queue_delay_us = queue_delay_us - path.longer_route_us;
+            let delivered_bps = update.delivery_rate_bps.unwrap_or(0);
+            check_drain(path, only_path, delivered_bps, now_us);
         }
         if let Some(delivery_rate_bps) = update.delivery_rate_bps {
             path.delivery_rate_bps = delivery_rate_bps.min(path.config.capacity_bps);
             // A sample that spans missed heartbeats averages over the gap.
             if path.heartbeat_misses == 0 {
-                update_rate_estimate(&cfg, path, now_us);
+                update_rate_estimate(&cfg, path, only_path, now_us);
             }
         }
         path.rate_limited = false;
@@ -747,6 +772,18 @@ impl PathScheduler {
             path.tokens_bytes = path.tokens_bytes.min(cap);
         }
         Ok(path.health)
+    }
+
+    /// Whether no other path would take the traffic of this one. A backup would
+    /// not take it from a primary that still answers.
+    pub fn is_only_path(&self, path_id: u8) -> bool {
+        let backup = self
+            .paths
+            .get(&path_id)
+            .is_some_and(|path| path.config.backup);
+        !self.paths.iter().any(|(&id, path)| {
+            id != path_id && path.health.is_schedulable() && (backup || !path.config.backup)
+        })
     }
 
     /// Advance health/degradation timers and token buckets to `now_us`.
@@ -1092,7 +1129,9 @@ fn clamped_rate_bps(cfg: &SchedulerConfig, path: &PathState) -> u64 {
 /// delivered, or was well used and the queue stays. The second case matters
 /// for TCP, which slows down to what the path delivers. An unloaded path keeps
 /// its estimate, and a path held back by its own estimate is allowed to grow.
-fn update_rate_estimate(cfg: &SchedulerConfig, path: &mut PathState, now_us: u64) {
+/// The only path needs a queue in two samples: a sudden delay stretches the
+/// time between two answers once, which looks like a low delivery rate.
+fn update_rate_estimate(cfg: &SchedulerConfig, path: &mut PathState, only_path: bool, now_us: u64) {
     let delivered_bps = path.delivery_rate_bps;
     let sent_bps = sent_since_sample_bps(path, now_us);
     let oversent = u128::from(delivered_bps) * 100 < sent_bps * 80;
@@ -1102,7 +1141,7 @@ fn update_rate_estimate(cfg: &SchedulerConfig, path: &mut PathState, now_us: u64
     let overloaded = queueing || heavy_loss(path);
     path.was_queueing = queueing;
 
-    if overloaded && (oversent || well_used && lasting) {
+    if overloaded && (lasting && (oversent || well_used) || oversent && !only_path) {
         // Slightly below the delivered rate, so that a standing queue drains.
         let drained = (delivered_bps / 100 * 95).max(lowest_rate_bps(cfg, path));
         path.estimated_rate_bps = path.estimated_rate_bps.min(drained);
@@ -1123,6 +1162,48 @@ fn update_rate_estimate(cfg: &SchedulerConfig, path: &mut PathState, now_us: u64
             .saturating_add(growth.max(1))
             .min(path.config.capacity_bps);
     }
+}
+
+/// Tell a longer route from a queue on the only path, where a wrong estimate
+/// has no other path to move the traffic to.
+fn check_drain(path: &mut PathState, only_path: bool, delivered_bps: u64, now_us: u64) {
+    if !only_path || !queueing(path) {
+        path.drain_check = None;
+        return;
+    }
+    let queue_us = path.queue_delay_us;
+    let noise_us = (queue_us / 8).max(OVERLOAD_QUEUE_DELAY_US);
+    let mut check = path
+        .drain_check
+        .filter(|check| queue_us <= check.lowest_us.saturating_add(noise_us))
+        .unwrap_or(DrainCheck {
+            first_us: queue_us,
+            lowest_us: queue_us,
+            busiest_bps: 1,
+            expected_us: 0,
+        });
+    check.lowest_us = check.lowest_us.min(queue_us);
+    check.busiest_bps = check.busiest_bps.max(delivered_bps);
+    // The queue shrinks by the unused share of the time. 10% is noise.
+    let used = (u128::from(delivered_bps) * 1_000 / u128::from(check.busiest_bps)) as u64;
+    let interval_us = now_us.saturating_sub(path.sample_at_us);
+    let unused_us = interval_us.saturating_mul(900_u64.saturating_sub(used)) / 1_000;
+    check.expected_us = check.expected_us.saturating_add(unused_us);
+
+    let fell_us = check.first_us.saturating_sub(queue_us);
+    let enough_us = (queue_us / 4).max(100_000);
+    if check.expected_us <= enough_us || fell_us >= check.expected_us / 2 {
+        path.drain_check = Some(check);
+        return;
+    }
+    path.longer_route_us = path.longer_route_us.saturating_add(queue_us);
+    path.queue_delay_us = 0;
+    path.was_queueing = false;
+    path.drain_check = None;
+    path.last_overload_us = None;
+    // Undo the cuts, but not above what really arrived.
+    let proven_bps = check.busiest_bps.min(path.config.capacity_bps);
+    path.estimated_rate_bps = path.estimated_rate_bps.max(proven_bps);
 }
 
 fn queueing(path: &PathState) -> bool {
@@ -1179,7 +1260,8 @@ fn token_capacity_bytes(cfg: &SchedulerConfig, path: &PathState) -> u64 {
 }
 
 fn inflight_cap_bytes(cfg: &SchedulerConfig, path: &PathState) -> u64 {
-    let bdp = bdp_bytes(pacing_rate_bps(cfg, path), path.min_rtt_us);
+    let route_rtt_us = path.min_rtt_us.saturating_add(path.longer_route_us);
+    let bdp = bdp_bytes(pacing_rate_bps(cfg, path), route_rtt_us);
     let floor = (cfg.mss_bytes as u64).saturating_mul(2).max(1);
     bdp.saturating_mul(2).max(floor)
 }
