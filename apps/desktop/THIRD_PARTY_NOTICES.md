@@ -107,6 +107,7 @@ regenerate it.
 | `miniz_oxide` | `0.8.9` | MIT OR Zlib OR Apache-2.0 |
 | `miniz_oxide` | `0.9.1` | MIT OR Zlib OR Apache-2.0 |
 | `muda` | `0.22.3` | Apache-2.0 OR MIT |
+| `multilink-control` | `0.1.0` | MIT OR Apache-2.0 |
 | `multilink-core` | `0.1.0` | MIT OR Apache-2.0 |
 | `new_debug_unreachable` | `1.0.6` | MIT |
 | `num-conv` | `0.2.2` | MIT OR Apache-2.0 |

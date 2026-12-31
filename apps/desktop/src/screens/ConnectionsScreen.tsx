@@ -266,7 +266,9 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
             const totalData =
               path.rx_bytes !== null && path.tx_bytes !== null
                 ? path.rx_bytes + path.tx_bytes
-                : null;
+                : path.tx_bytes !== null
+                  ? path.tx_bytes
+                  : null;
             const limitPct =
               totalData !== null && path.data_limit_bytes
                 ? Math.min(100, Math.round((totalData / path.data_limit_bytes) * 100))
@@ -362,7 +364,9 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
                     <div className="flex items-center justify-between">
                       <span className="text-[var(--text-secondary)]">Data Consumption</span>
                       <span className="tabular-nums font-medium text-[var(--text-primary)]">
-                        {formatBytes(totalData)}
+                        {path.rx_bytes === null && path.tx_bytes !== null
+                          ? `TX ${formatBytes(path.tx_bytes)} (RX —)`
+                          : formatBytes(totalData)}
                         {path.data_limit_bytes ? ` / ${formatBytes(path.data_limit_bytes)}` : ""}
                       </span>
                     </div>

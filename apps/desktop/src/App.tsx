@@ -401,7 +401,10 @@ function DesktopShell() {
                   <span>
                     {actionPending === "disconnect" || lifecycle === "disconnecting"
                       ? "Disconnecting..."
-                      : connecting || lifecycle === "handshaking" || lifecycle === "reconnecting"
+                      : connecting ||
+                          lifecycle === "discovering" ||
+                          lifecycle === "handshaking" ||
+                          lifecycle === "reconnecting"
                         ? "Cancel Connect"
                         : lifecycle === "error"
                           ? "Reset Session"
@@ -519,7 +522,7 @@ function DesktopShell() {
                 <div className="flex flex-wrap gap-1.5">
                   {connectPlan.selected_paths.map((p) => (
                     <span
-                      key={p.if_index}
+                      key={`${p.name}-${p.if_index}`}
                       className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px]"
                     >
                       {p.name} (P{p.priority}

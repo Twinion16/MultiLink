@@ -48,7 +48,9 @@ describe("snapshot ordering", () => {
 });
 
 describe("sessionMayExist", () => {
-  it("only a disconnected state proves the tunnel is gone", () => {
+  it("treats waiting/connecting states as an active session that can cancel", () => {
+    expect(sessionMayExist(false, "discovering")).toBe(true);
+    expect(sessionMayExist(false, "handshaking")).toBe(true);
     expect(sessionMayExist(true, "unavailable")).toBe(true);
     expect(sessionMayExist(true, "discovering")).toBe(true);
     expect(sessionMayExist(true, "disconnected")).toBe(false);

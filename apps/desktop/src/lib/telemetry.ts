@@ -58,9 +58,10 @@ export function getTruthBannerState(params: {
       return {
         tone: "warn",
         badge: stale ? "SIMULATED (STALE)" : "SIMULATED",
-        summary:
-          "Deterministic virtual-clock simulation — not a live internet or Windows Wintun measurement.",
-        detail: staleNote ?? null,
+        summary: stale
+          ? "Simulation telemetry is stale — awaiting update from multilinkd simulate."
+          : "Simulation mode — uses an in-memory virtual adapter and changes nothing in Windows.",
+        detail: staleNote ?? unavailableReason ?? null,
       };
     case "local":
       if (tunnelUnavailable) {

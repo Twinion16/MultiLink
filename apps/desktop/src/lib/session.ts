@@ -6,6 +6,7 @@ import type {
 
 /** States in which a tunnel exists or is being built or torn down. */
 const SESSION_STATES: ReadonlySet<ConnectionLifecycleState> = new Set([
+  "discovering",
   "handshaking",
   "connected",
   "degraded",
