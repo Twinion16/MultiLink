@@ -79,9 +79,7 @@ impl Journal {
         let path = self.path(entry.owner);
         let staging = path.with_extension("pending");
         write_checked(&staging, entry)?;
-        // Publish atomically without overwriting an existing intent.
-        fs::hard_link(&staging, &path).map_err(io_failure("publish intent"))?;
-        remove_if_present(&staging)?;
+        publish_new(&staging, &path).map_err(io_failure("publish intent"))?;
         self.sync_directory_if_supported()
     }
 
@@ -108,6 +106,30 @@ impl Journal {
             .map_err(io_failure("sync directory"))?;
         Ok(())
     }
+}
+
+/// Publish atomically without overwriting an existing intent.
+///
+/// Not through a hard link: for about a second Windows sometimes refuses to
+/// replace a file that had a second name, and `reject` must replace it.
+#[cfg(windows)]
+fn publish_new(staging: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(staging), wide(path));
+    // Without flags an existing target is an error.
+    // SAFETY: two terminated paths that live until the call returns.
+    match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+fn publish_new(staging: &Path, path: &Path) -> io::Result<()> {
+    fs::hard_link(staging, path)?;
+    fs::remove_file(staging)
 }
 
 pub(crate) fn remove_if_present(path: &Path) -> Result<(), Failure> {
