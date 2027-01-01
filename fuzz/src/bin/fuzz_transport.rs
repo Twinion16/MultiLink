@@ -51,16 +51,33 @@ fuzz_target!(|data: &[u8]| {
     let mut server_session = TransportSession::from_established(server_established);
     let mut client_session = TransportSession::from_established(client_established);
 
-    // Feed arbitrary datagram bytes to the server session.
+    // Feed arbitrary datagrams to the server session.
     let _ = server_session.receive(data);
 
-    // Also test sending through the server session with arbitrary inner packet.
-    if data.len() >= 20 {
+    // Client sends real encrypted datagrams through its own session.
+    let mut seq: u64 = 0;
+    let mut i = 0;
+    while i < data.len() {
+        let byte = data[i];
+        let len = (byte as usize % 16) + 1;
+        let payload: Vec<u8> = data[i..i.saturating_add(len).min(data.len())].to_vec();
         let packet = InnerPacket::new(
             0,
-            0,
-            multilink_proto::codec::Body::Data(data[..data.len().min(100)].to_vec()),
+            seq,
+            multilink_proto::codec::Body::Data(payload),
         );
-        let _ = server_session.send(&packet);
+
+        match client_session.send(&packet) {
+            Ok(datagram) => {
+                let _ = server_session.receive(&datagram);
+            }
+            Err(_) => break,
+        }
+
+        i += len;
+        seq = seq.saturating_add(1);
+        if i >= data.len() {
+            break;
+        }
     }
 });
