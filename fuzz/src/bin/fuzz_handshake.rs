@@ -2,8 +2,7 @@
 use libfuzzer_sys::fuzz_target;
 use multilink_proto::codec::{decode_handshake_init_payload, decode_handshake_response_payload};
 use multilink_proto::handshake::{generate_static_keypair, InitiatorConfig, ResponderConfig, start_handshake, accept_handshake};
-use multilink_proto::{Psk, generate_static_keypair};
-use multilink_proto::{Capabilities, DEFAULT_INNER_MTU};
+use multilink_proto::{Psk, Capabilities, DEFAULT_INNER_MTU};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < 32 {
@@ -46,9 +45,33 @@ fuzz_target!(|data: &[u8]| {
         noise_message: resp_buf[..resp_len].to_vec(),
     };
 
-    // Server side: finish responder with arbitrary initiator handshake message.
-    let _ = responder_state.finish(&resp_frame, 0);
+    // Server side: accept the client's HANDSHAKE_INIT and produce a HANDSHAKE_RESP.
+    let responder = match accept_handshake(&responder, &hello.frame, 0) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let (server_hello, server_established) = match responder.respond(multilink_proto::codec::ResponsePayload {
+        session_id: 1,
+        server_time_us: 0,
+        accepted_mtu: DEFAULT_INNER_MTU,
+        server_capabilities: Capabilities::V1_CLIENT,
+        server_label: String::new(),
+    }) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
 
-    // Client side: client finishes with server's RESP.
+    // Client side: finish handshake with server's RESP.
     let _ = initiator_state.finish(&resp_frame, 0);
+
+    // Server side: finish responder with arbitrary initiator handshake message.
+    // Use arbitrary bytes as the client's HANDSHAKE_INIT Noise message.
+    let mut init_buf = [0u8; 512];
+    let init_len = data.len().min(init_buf.len());
+    init_buf[..init_len].copy_from_slice(&data[..init_len]);
+    let init_frame = multilink_proto::codec::OuterFrame::HandshakeInit {
+        key_id: [0u8; 4],
+        noise_message: init_buf[..init_len].to_vec(),
+    };
+    let _ = accept_handshake(&responder_state, &init_frame, 0);
 });

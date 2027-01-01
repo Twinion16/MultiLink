@@ -11,6 +11,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
+    // Build client and server engines once per fuzz input.
     let client = generate_static_keypair().unwrap();
     let server = generate_static_keypair().unwrap();
     let psk = Psk::from_bytes([0x42u8; 32]);
@@ -69,9 +70,10 @@ fuzz_target!(|data: &[u8]| {
 
         match client_session.send(&packet) {
             Ok(datagram) => {
+                // Feed the client's encrypted datagram back into the server session.
                 let _ = server_session.receive(&datagram);
             }
-            Err(_) => break,
+            Err(_) => break, // Session exhausted (seq >= 2^32).
         }
 
         i += len;
