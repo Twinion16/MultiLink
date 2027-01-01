@@ -22,12 +22,12 @@ Windows 11 multi-WAN internet bonding desktop application built with **Tauri 2**
 
 ## Desktop Preferences & Read-Only Daemon Settings
 
-- `Settings` persists **only desktop UI preferences** (`theme`, `refresh_interval_ms` in `500..=30000`, `minimize_to_tray`, `auto_refresh_discovery`) to `%APPDATA%\org.multilink.desktop\preferences.json`.
+- `Settings` persists **only desktop UI preferences** (`theme`, `refresh_interval_ms` in `500..=30000`, `minimize_to_tray`, `auto_refresh_discovery`) to `%APPDATA%\org.multilink.desktop\preferences.json`. `auto_refresh_discovery` controls background adapter polling (it still loads once when no list exists, and manual refresh always works). `minimize_to_tray` is kept in saved files for compatibility, but no tray exists yet so its switch is disabled and marked **Not available yet**.
 - `multilink-control` provides only `Status`, `Plan`, `Connect`, and `Disconnect`. Server endpoint, Noise keys/PSK, scheduling policy, MTU, IPv6 policy, adapter overrides, and per-path limits/priorities cannot be read or written from the UI and are locked as **Unavailable** (rendered as `null` / `"—"` / disabled with a plain-language notice) until OpenCode adds settings IPC commands (`CONTRACT_MISMATCHES.md` `CM-013`).
 
 ## Redacted Diagnostics & Privacy
 
-- `Export Redacted Bundle` (`ml_export_diagnostics_preview`) previews sanitized JSON inside a modal before copying/saving, scrubbing keys, PSKs, tokens, MAC addresses, IPv4/IPv6 addresses, raw PnP serials, and Windows user paths (`C:\Users\<name>`).
+- `Export Redacted Bundle` (`ml_export_diagnostics_preview`) previews sanitized JSON inside a modal before copying/saving, scrubbing keys, PSKs, tokens (including quoted assignments), MAC addresses, IPv4/IPv6 addresses even inside longer text (lists, arrows, URLs, ports), raw PnP serials, and Windows user paths (`C:\Users\<name>`, including spaces and escaped forms) without crashing on multi-byte text.
 - Verified labeled screenshots live under `docs/screenshots/` (`DEMO DATA`, local/unavailable, and `[REDACTED_*]` fixtures only — never raw MACs, public IPs, personal names, or keys).
 
 ## Usability Notes

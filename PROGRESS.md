@@ -191,6 +191,10 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ## Log
 
+### 2027-01-01
+
+- M6 PR 3 (`feat/m6-settings-diagnostics`, PR #39 draft): review fixes. Diagnostic redaction no longer crashes on multi-byte text, hides user names with spaces and escaped paths, embedded IPv4/IPv6/MAC addresses and quoted key assignments, while preserving versions, timestamps, latency counts, ports and adapter names. `auto_refresh_discovery` now gates background discovery polling (still loads once when empty, manual refresh always works). `minimize_to_tray` stays saved for compatibility; its switch is disabled and labeled "Not available yet" because no tray exists. Local Rust and Playwright checks pass; no Windows network changes, G3 scripts or G4 tests run.
+
 ### 2026-12-31
 
 - M6 PR 3 (`feat/m6-settings-diagnostics`, PR #39 targeting `main` after PR #37 & #38 merged): persisted desktop UI preferences (`theme`, `refresh_interval_ms`, `minimize_to_tray`, `auto_refresh_discovery`) atomically to `%APPDATA%\org.multilink.desktop\preferences.json`, marked server/key/policy/MTU/path settings as unavailable in plain language (`NOT_IMPLEMENTED` on mutation) because `multilink-control` omits config commands, added runtime-only `ServiceTracker` analytics collection (`analytics.samples` empty at startup, preserves selected window, handles resets, inserts `null` gap samples on disconnect/outage), wired redacted diagnostic preview export (`redact.rs`) scrubbing private keys, PSKs, tokens, authorization headers, URL credentials, MACs, IPs, sensitive hostnames, usernames, PnP serials, and malformed errors, added Tauri `nav-guard` preventing external URL navigation, and updated contract, mismatch list (including concrete `RequestV2` DTO proposal in `CM-013`–`CM-015`), test plan, desktop README/usability notes, and labeled screenshots. No Windows routes/drivers modified; real connected tunnel & setup timing wait for G3/G4.

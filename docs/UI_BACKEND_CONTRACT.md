@@ -238,8 +238,8 @@ Managed by `ml_get_settings` and `ml_update_settings`:
 - `preferences`:
   - `theme`: `'dark' | 'light' | 'system'`
   - `refresh_interval_ms`: number (`500..=30000`)
-  - `minimize_to_tray`: boolean
-  - `auto_refresh_discovery`: boolean
+  - `minimize_to_tray`: boolean (kept in saved files for compatibility; UI switch is disabled with **Not available yet** because no tray exists yet)
+  - `auto_refresh_discovery`: boolean (gates background discovery polling; the first load still runs when no list exists and manual refresh always runs)
 
 `ml_update_settings` takes an `AppSettingsPatch`, not a whole `AppSettings`:
 
@@ -300,7 +300,7 @@ The frontend also checks what it receives. A snapshot with a missing field, a wr
 | `ml_get_settings` | `void` | `AppSettings` | Wired (PR 3: returns local `preferences.json` + `local_preferences_only: true` with `null` daemon fields) |
 | `ml_update_settings` | `{ patch: AppSettingsPatch }` (§4.4) | `AppSettings` | Wired for UI preferences only (PR 3); daemon/server/key/MTU/override patches return `NOT_IMPLEMENTED` |
 | `ml_set_path_preference` | `{ patch: { selector: string; enabled?: boolean; priority?: number; backup?: boolean; data_limit_gb?: number \| null } }` (omitted keeps the cap, `null` removes it, `1..=8388607`) | `DashboardSnapshot` | Refuses with `NOT_IMPLEMENTED` (pipe protocol lacks path-preference mutation) |
-| `ml_export_diagnostics_preview` | `void` | `{ filename: string; redacted_fields: string[]; json_preview: string }` | Wired (PR 3: builds JSON bundle from live/cached state and scrubs keys, PSKs, tokens, MACs, IPs, PnP serials, and user paths) |
+| `ml_export_diagnostics_preview` | `void` | `{ filename: string; redacted_fields: string[]; json_preview: string }` | Wired (PR 3: builds JSON bundle from live/cached state and scrubs keys, PSKs, tokens including quoted assignments, embedded MACs/IPs, PnP serials, and user paths safely on multi-byte text) |
 
 ### 5.2 Events (Backend → UI)
 
