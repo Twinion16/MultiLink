@@ -1,7 +1,7 @@
 # MILESTONES — MultiLink
 
-**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code and deterministic simulation implemented and locally verified, M2 review/fuzz-smoke gaps open
-**Last updated:** 2026-12-29
+**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code and deterministic simulation implemented and locally verified, M2 review/fuzz-smoke gaps open; M3 local Linux integration met locally; M4 code written and simulated (never run on Windows, needs G3); M5 deployment and test plan drafted (needs G4); M6 desktop application v0.9 unprivileged integration and hardening in PR #39 draft — **NOT COMPLETE** (exit criteria 1–4 partly met, criterion 5 blocked on G3/G4, criterion 6 met)
+**Last updated:** 2027-01-01
 **Purpose:** Define what each milestone delivers, how it is verified, and what is explicitly out of scope.
 
 A milestone is complete only when its exit criteria are met and the evidence is recorded. Compiling code is not a milestone.
@@ -29,7 +29,7 @@ A milestone is complete only when its exit criteria are met and the evidence is 
 | **M3** | v0.1 | Local Linux server integration | 8–12 d | — | Exit criteria met locally; in review |
 | **M4** | v0.2-alpha | Wintun, routes, DNS, Windows service | 10–16 d | G3 | Code written and simulated; never run on Windows, needs G3 |
 | **M5** | v0.2 | VPS and two-phone field validation | 6–10 d | G4 | Not started |
-| **M6** | v0.9 | Desktop application | 8–14 d | — | In progress: UI merged; not connected to the engine |
+| **M6** | v0.9 | Desktop application | 8–14 d | G3, G4 (exit) | **In progress (NOT COMPLETE):** Unprivileged Tauri 2 host wired to `multilink-core` + `multilink-control` (`Status`/`Plan`/`Connect`/`Disconnect`), local prefs & redacted diagnostics (PR #39 draft); §9.2 criteria 1–4 partly met, 5 blocked (G3/G4), 6 met |
 | **M7** | v1.0 | Hardening, installer, release | 8–12 d | **G5** | Not started |
 
 Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 15–20% contingency and post-release hardening.
