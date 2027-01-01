@@ -1,10 +1,10 @@
 # MultiLink UI ↔ Backend Contract Mismatch Tracker
 
 - **Owner:** Antigravity (`apps/desktop/**`, `docs/UI_BACKEND_CONTRACT.md`)
-- **Latest Desktop Integration:** M6 PR #37 (`ace1af2`) & PR #38 (`7392ed1`) merged into `main` (`e2f9cb4`); PR #39 (`feat/m6-settings-diagnostics`) targets `main`
-- **Upstream Backend Reference Observed:** `origin/main` (`e2f9cb4`) — `multilink-core`, `multilink-control`, `multilinkd`, `multilink-windows`
+- **Latest Desktop Integration:** M6 PR #37 (`ace1af2`) & PR #38 (`7392ed1`) merged into `main`; PR #39 (`feat/m6-settings-diagnostics`) merged `origin/main` (`6962447`, including PR #40)
+- **Upstream Backend Reference Observed:** `origin/main` (`6962447`) — `multilink-core`, `multilink-control`, `multilinkd`, `multilink-windows`
 - **Status:** M6 desktop wired to `multilink-core` + `multilink-control` + local preferences/redaction; open rows below require OpenCode backend decisions or G3/G4 hardware tests
-- **Last updated:** 2026-12-31
+- **Last updated:** 2027-01-01
 
 ---
 

@@ -1,7 +1,7 @@
 # MultiLink Desktop Windows Packaging Preparation
 
-- **Scope:** Frontend/Tauri 2 bundle readiness on `agent/antigravity-ui` (`apps/desktop/**`)
-- **Last checked:** 2026-12-29 (Windows 11 Pro build `10.0.26200`, `x86_64`)
+- **Scope:** Desktop UI / Tauri 2 bundle readiness on `feat/m6-settings-diagnostics` (`apps/desktop/**`, synced with `origin/main` `6962447`)
+- **Last checked:** 2027-01-01 (Windows 11 Pro build `10.0.26200`, `x86_64`)
 
 ---
 
@@ -37,9 +37,9 @@
 - **Desktop production bundle (`dist/`):** builds cleanly via `npm run build` (`tsc -b && vite build`)
 
 ### Missing / Deferred Prerequisites (Do Not Auto-Install Unapproved)
-1. **OpenCode IPC v1 & Rust backend wiring (`M3/M4/M6` blocker):**
-   - `apps/desktop/src-tauri/src/lib.rs` still holds intentional stub commands returning `BACKEND_NOT_CONNECTED`; `src-tauri/Cargo.lock` has not been generated yet, and `tauri info` reports `tauri-build`/`wry`/`tao` as `"No version detected"` until native `src-tauri` Cargo resolution is wired.
-   - Final installers must NOT ship or claim multi-WAN bonding while `src-tauri` is unlinked from `multilink-core` and `multilinkd`.
+1. **Deferred daemon settings IPC & Gate G3 Windows service packaging (`CM-013` / `M4` / `G3` blocker):**
+   - `apps/desktop/src-tauri` now links `multilink-core` and `multilink-control` with a committed `apps/desktop/src-tauri/Cargo.lock` (all 12 `ml_*` commands are wired in `src-tauri/src/lib.rs`, with no `BACKEND_NOT_CONNECTED` stub commands; `ml_set_path_preference` and daemon/tunnel `ml_update_settings` patches explicitly return `NOT_IMPLEMENTED` until `CM-013` adds pipe config commands).
+   - Final production installers must NOT ship or claim system-wide multi-WAN bonding while privileged `multilinkd` service installation, Wintun loading, and routing/DNS/firewall actions remain gated on **G3**.
 2. **NSIS (`makensis`) and WiX Toolset (`candle` / `light` / `wix`):**
    - Neither is on `PATH` and `%LOCALAPPDATA%\tauri` does not currently exist cleanly on this machine.
    - Note: `tauri build` on Windows normally downloads Tauri's WiX/NSIS build tools on demand into `%LOCALAPPDATA%\tauri` unless system packages are preinstalled; pause before triggering unapproved downloads on offline/sandboxed machines.
@@ -62,4 +62,4 @@ powershell -NoProfile -File .\scripts\check-packaging.ps1
 npx --no-install tauri info
 ```
 
-> **Note:** Do not run `npm run tauri build` until OpenCode connects the Rust backend into `src-tauri`, toolchain/installer downloads are approved, and desktop native Cargo dependencies (`Cargo.lock`, `THIRD_PARTY_NOTICES.md`) are audited.
+> **Note:** Do not run full installer packaging (`npm run tauri build`) for distribution while daemon settings IPC (`CM-013`), NSIS/WiX build tooling, code-signing (**G5**), and Windows service/Wintun deployment (**G3**) remain pending.

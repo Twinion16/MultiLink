@@ -203,6 +203,7 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ### 2027-01-01
 
+- M6 PR 3 (`feat/m6-settings-diagnostics`, PR #39 draft): synchronized branch with `origin/main` (`6962447`, preserving PR #40 `crates/multilink-windows` journal changes intact), applied review decisions D-01 through D-06 (`CM-013`–`CM-015` preserved, `ml_set_path_preference` remains `NOT_IMPLEMENTED`, unavailable telemetry remains `null`, `server_public_key` remains conservatively redacted), and updated stale PR-1/stub wording in `docs/UI_BACKEND_CONTRACT.md`, `apps/desktop/docs/PACKAGING.md`, `apps/desktop/scripts/check-packaging.ps1`, and `apps/desktop/docs/CONTRACT_MISMATCHES.md`. No `crates/**`, root `Cargo.*`, `.github/**`, or Windows system/G3/G4 state changed.
 - M6 PR 3 (`feat/m6-settings-diagnostics`, PR #39 draft): review fixes. Diagnostic redaction no longer crashes on multi-byte text, hides user names with spaces and escaped paths, embedded IPv4/IPv6/MAC addresses and quoted key assignments, while preserving versions, timestamps, latency counts, ports and adapter names. `auto_refresh_discovery` now gates background discovery polling (still loads once when empty, manual refresh always works). `minimize_to_tray` stays saved for compatibility; its switch is disabled and labeled "Not available yet" because no tray exists. Local Rust and Playwright checks pass; no Windows network changes, G3 scripts or G4 tests run.
 
 ### 2026-12-31

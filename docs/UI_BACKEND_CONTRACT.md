@@ -4,7 +4,7 @@
 - **Owner:** Antigravity (`docs/UI_BACKEND_CONTRACT.md`, `apps/desktop/**`)
 - **Backend counterpart:** OpenCode (`crates/**`, `multilinkd` service / Tauri Rust host bridge)
 - **Branches:** `feat/m6-read-only-data` (PR #37) -> `feat/m6-service-connection` (PR #38) -> `feat/m6-settings-diagnostics` (PR 3)
-- **Last updated:** 2026-12-31
+- **Last updated:** 2027-01-01
 
 ---
 
@@ -289,8 +289,8 @@ The frontend also checks what it receives. A snapshot with a missing field, a wr
 
 | Tauri Command | Input | Output | Status / Milestone |
 |---|---|---|---|
-| `ml_get_capabilities` | `void` | `BackendCapabilities` | Wired (PR 1: reports `discovery`/`doctor`/`probes` true, tunnel false) |
-| `ml_get_snapshot` | `{ request: { window_seconds?: number } }` (`1..=3600`) | `DashboardSnapshot` | Partial (PR 1: real `multilink-core` adapters + cached doctor/probes, tunnel `unavailable`) |
+| `ml_get_capabilities` | `void` | `BackendCapabilities` | Wired (PR 1–3: queries pipe `Status` off-UI thread; reports `discovery`/`doctor`/`probes`/`diagnostic_export`/`local_preferences` true, `tunnel_control`/`live_analytics` true when pipe connected) |
+| `ml_get_snapshot` | `{ request: { window_seconds?: number } }` (`1..=3600`) | `DashboardSnapshot` | Wired (PR 1–3: merges `multilink-core` adapters + cached doctor/probes with `multilink-control` `Status`, TX/aggregate rates, and runtime `analytics.samples`; tunnel `unavailable` when pipe is stopped) |
 | `ml_discover_adapters` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DiscoverySnapshot` | Wired (PR 1: `multilink-core` off-UI thread) |
 | `ml_run_doctor` | `{ request: { overrides?: Record<string, AdapterClass> } }` | `DoctorReport` | Wired (PR 1: `multilink-core` off-UI thread) |
 | `ml_run_probes` | `{ request: { interface?: string; timeout_ms?: number; ipv4_target?: string; ipv6_target?: string } }` (targets are `address:port`; timeout `1..=60000`) | `ProbeReport` | Wired (PR 1: user-triggered only, `multilink-core` off-UI thread) |
