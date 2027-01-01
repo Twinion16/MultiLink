@@ -44,7 +44,10 @@ fuzz_target!(|data: &[u8]| {
     };
 
     // Client side: client finishes handshake with server's RESP.
-    let _ = initiator_state.finish(&resp_frame, 0);
+    let client_established = match initiator_state.finish(&resp_frame, 0) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
 
     // Server side: finish responder with arbitrary initiator handshake message.
     let mut init_buf = [0u8; 512];
