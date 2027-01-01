@@ -2,18 +2,16 @@
 use libfuzzer_sys::fuzz_target;
 use multilink_proto::codec::{decode_handshake_init_payload, decode_handshake_response_payload};
 use multilink_proto::handshake::{generate_static_keypair, InitiatorConfig, ResponderConfig, start_handshake, accept_handshake};
-use multilink_proto::{Psk, Capabilities, DEFAULT_INNER_MTU};
+use multilink_proto::{Psk, Capabilities};
 
 fuzz_target!(|data: &[u8]| {
+    // Decode handshake payloads with arbitrary bytes (including short/truncated inputs)
+    let _ = decode_handshake_init_payload(data);
+    let _ = decode_handshake_response_payload(data);
+
     if data.len() < 32 {
         return;
     }
-
-    // Fuzz the handshake INIT payload decoder with arbitrary bytes.
-    let _ = decode_handshake_init_payload(data);
-
-    // Fuzz the handshake RESP payload decoder with arbitrary bytes.
-    let _ = decode_handshake_response_payload(data);
 
     // Full handshake: random keys, arbitrary payload bytes as Noise message.
     let client = generate_static_keypair().unwrap();
@@ -49,7 +47,6 @@ fuzz_target!(|data: &[u8]| {
     let _ = initiator_state.finish(&resp_frame, 0);
 
     // Server side: finish responder with arbitrary initiator handshake message.
-    // Use arbitrary bytes as the client's HANDSHAKE_INIT Noise message.
     let mut init_buf = [0u8; 512];
     let init_len = data.len().min(init_buf.len());
     init_buf[..init_len].copy_from_slice(&data[..init_len]);
