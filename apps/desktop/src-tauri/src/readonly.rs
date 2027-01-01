@@ -802,7 +802,8 @@ pub(crate) fn poll_tick_with(
     let should_discover = {
         let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.last_discovery.as_ref().is_none_or(|(_, captured)| {
-            now.saturating_duration_since(*captured) >= DISCOVERY_CACHE_TTL
+            guard.preferences.auto_refresh_discovery
+                && now.saturating_duration_since(*captured) >= DISCOVERY_CACHE_TTL
         })
     };
     let discovery = if should_discover {
@@ -1251,6 +1252,7 @@ mod tests {
 
         struct FakeProvider {
             adapter_count: usize,
+            discover_calls: AtomicUsize,
             probe_calls: AtomicUsize,
             fail_discover: bool,
         }
@@ -1311,6 +1313,7 @@ mod tests {
 
         impl ReadOnlyProvider for FakeProvider {
             fn discover(&self, _options: &DiscoveryOptions) -> Result<DiscoverySnapshot, String> {
+                self.discover_calls.fetch_add(1, Ordering::Relaxed);
                 if self.fail_discover {
                     return Err("win32 failure".into());
                 }
@@ -1362,6 +1365,7 @@ mod tests {
             let state = Mutex::new(BackendState::default());
             let provider = FakeProvider {
                 adapter_count: 12, // More than 8 to verify no fixed device cap.
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: false,
             };
@@ -1404,6 +1408,7 @@ mod tests {
             let state = Mutex::new(BackendState::default());
             let provider = FakeProvider {
                 adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: false,
             };
@@ -1446,6 +1451,7 @@ mod tests {
             let state = Mutex::new(BackendState::default());
             let provider = FakeProvider {
                 adapter_count: 1,
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: true,
             };
@@ -1569,6 +1575,7 @@ mod tests {
             };
             let provider = FakeProvider {
                 adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: false,
             };
@@ -1760,6 +1767,7 @@ mod tests {
             }
             let provider = FakeProvider {
                 adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: false,
             };
@@ -1819,6 +1827,7 @@ mod tests {
 
             let empty_provider = FakeProvider {
                 adapter_count: 0,
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: false,
             };
@@ -1954,6 +1963,92 @@ mod tests {
                 stale_snap.connection.last_error.unwrap().code,
                 "INTERNAL_ERROR"
             );
+        }
+
+        #[test]
+        fn auto_refresh_discovery_controls_background_polling_but_not_manual_refresh() {
+            struct StaticPipe;
+
+            impl PipeTransport for StaticPipe {
+                fn send(
+                    &self,
+                    _mode: PipeMode,
+                    _request: &ControlRequest,
+                ) -> Result<ControlResponse, ContractError> {
+                    Ok(ControlResponse::Status(crate::control::ControlStatus {
+                        state: ControlState::Disconnected,
+                        simulated: true,
+                        tunnel: None,
+                        last_error: None,
+                    }))
+                }
+            }
+
+            let pipe = StaticPipe;
+            let t0 = Instant::now();
+            let off = Mutex::new(BackendState::new(PipeMode::Simulation));
+            off.lock().unwrap().preferences.auto_refresh_discovery = false;
+            let provider_off = FakeProvider {
+                adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+            let _ = poll_tick_with(&off, &provider_off, &pipe, t0, "2026-12-31T16:00:00.000Z");
+            assert_eq!(provider_off.discover_calls.load(Ordering::Relaxed), 1);
+            let _ = poll_tick_with(
+                &off,
+                &provider_off,
+                &pipe,
+                t0 + Duration::from_secs(30),
+                "2026-12-31T16:00:30.000Z",
+            );
+            assert_eq!(
+                provider_off.discover_calls.load(Ordering::Relaxed),
+                1,
+                "disabled auto-refresh must not re-run background discovery"
+            );
+
+            let (snap, _, _) = query_snapshot_with(
+                &off,
+                &provider_off,
+                &pipe,
+                ipc::SnapshotRequest {
+                    window_seconds: Some(60),
+                },
+                true,
+                t0 + Duration::from_secs(31),
+                "2026-12-31T16:00:31.000Z",
+            )
+            .unwrap();
+            assert_eq!(provider_off.discover_calls.load(Ordering::Relaxed), 2);
+            assert_eq!(snap.paths.len(), 2);
+
+            let on = Mutex::new(BackendState::new(PipeMode::Simulation));
+            let provider_on = FakeProvider {
+                adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+            let _ = poll_tick_with(&on, &provider_on, &pipe, t0, "2026-12-31T16:00:00.000Z");
+            assert_eq!(provider_on.discover_calls.load(Ordering::Relaxed), 1);
+            let _ = poll_tick_with(
+                &on,
+                &provider_on,
+                &pipe,
+                t0 + Duration::from_secs(2),
+                "2026-12-31T16:00:02.000Z",
+            );
+            assert_eq!(provider_on.discover_calls.load(Ordering::Relaxed), 1);
+            let _ = poll_tick_with(
+                &on,
+                &provider_on,
+                &pipe,
+                t0 + Duration::from_secs(6),
+                "2026-12-31T16:00:06.000Z",
+            );
+            assert_eq!(provider_on.discover_calls.load(Ordering::Relaxed), 2);
         }
     }
 }
