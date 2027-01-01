@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
     let psk = Psk::from_bytes([0x42u8; 32]);
 
     let initiator = InitiatorConfig::new(&client, server.public, psk.clone());
-    let responder = ResponderConfig::new(&server, vec![client.public], psk);
+    let responder_config = ResponderConfig::new(&server, vec![client.public], psk);
 
     let payload = multilink_proto::codec::InitPayload {
         timestamp_us: 0,
@@ -45,23 +45,7 @@ fuzz_target!(|data: &[u8]| {
         noise_message: resp_buf[..resp_len].to_vec(),
     };
 
-    // Server side: accept the client's HANDSHAKE_INIT and produce a HANDSHAKE_RESP.
-    let responder = match accept_handshake(&responder, &hello.frame, 0) {
-        Ok(r) => r,
-        Err(_) => return,
-    };
-    let (server_hello, server_established) = match responder.respond(multilink_proto::codec::ResponsePayload {
-        session_id: 1,
-        server_time_us: 0,
-        accepted_mtu: DEFAULT_INNER_MTU,
-        server_capabilities: Capabilities::V1_CLIENT,
-        server_label: String::new(),
-    }) {
-        Ok(r) => r,
-        Err(_) => return,
-    };
-
-    // Client side: finish handshake with server's RESP.
+    // Client side: client finishes handshake with server's RESP.
     let _ = initiator_state.finish(&resp_frame, 0);
 
     // Server side: finish responder with arbitrary initiator handshake message.
@@ -73,5 +57,5 @@ fuzz_target!(|data: &[u8]| {
         key_id: [0u8; 4],
         noise_message: init_buf[..init_len].to_vec(),
     };
-    let _ = accept_handshake(&responder_state, &init_frame, 0);
+    let _ = accept_handshake(&responder_config, &init_frame, 0);
 });
