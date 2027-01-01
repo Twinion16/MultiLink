@@ -1,0 +1,12 @@
+[package]
+name = "multilink-fuzz"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+
+
+[dependencies]
+multilink-proto = { path = "../crates/multilink-proto", version = "0.1.0" }
+libfuzzer-sys = "0.4"
+
