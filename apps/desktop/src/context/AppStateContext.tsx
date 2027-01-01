@@ -91,8 +91,17 @@ interface AppStateContextValue {
   updatePathPreference: (patch: PathPreferencePatch) => Promise<void>;
   requestDiagnosticsExport: () => Promise<void>;
   closeDiagnosticsPreview: () => void;
-  setTheme: (theme: "dark" | "light") => void;
+  setTheme: (theme: "dark" | "light" | "system") => void;
   clearError: () => void;
+}
+
+export function resolveThemePreference(pref: "dark" | "light" | "system"): "dark" | "light" {
+  if (pref === "light") return "light";
+  if (pref === "dark") return "dark";
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  return "dark";
 }
 
 const AppStateContext = createContext<AppStateContextValue | null>(null);
@@ -140,9 +149,25 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [actionPending, setActionPending] = useState<string | null>(null);
   const [error, setError] = useState<ContractError | null>(null);
   const [canRetryError, setCanRetryError] = useState<boolean>(false);
+  const [themePreference, setThemePreference] = useState<"dark" | "light" | "system">("dark");
   const [theme, setThemeState] = useState<"dark" | "light">("dark");
   const [connectPlan, setConnectPlan] = useState<ConnectDryRunPlan | null>(null);
   const [diagnosticsPreview, setDiagnosticsPreview] = useState<DiagnosticBundlePreview | null>(null);
+
+  useEffect(() => {
+    setThemeState(resolveThemePreference(themePreference));
+    if (
+      themePreference !== "system" ||
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const sync = () => setThemeState(media.matches ? "light" : "dark");
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, [themePreference]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -286,7 +311,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           setSettings(cfgRes.value);
           setSettingsError(null);
           if (!themeChosenRef.current) {
-            setThemeState(cfgRes.value.preferences.theme === "light" ? "light" : "dark");
+            setThemePreference(cfgRes.value.preferences.theme);
+            setThemeState(resolveThemePreference(cfgRes.value.preferences.theme));
           }
         } else {
           setSettings(null);
@@ -559,7 +585,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           // Keep anything typed while the save was running.
           setSettingsEdits((current) => (current === patch ? {} : current));
           setSettingsError(null);
-          setThemeState(saved.preferences.theme === "light" ? "light" : "dark");
+          themeChosenRef.current = false;
+          setThemePreference(saved.preferences.theme);
+          setThemeState(resolveThemePreference(saved.preferences.theme));
           await pullSnapshot(adapterRef.current);
         },
         { rethrow: true },
@@ -589,9 +617,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     setDiagnosticsPreview(null);
   }, []);
 
-  const setTheme = useCallback((nextTheme: "dark" | "light") => {
+  const setTheme = useCallback((nextTheme: "dark" | "light" | "system") => {
     themeChosenRef.current = true;
-    setThemeState(nextTheme);
+    setThemePreference(nextTheme);
+    setThemeState(resolveThemePreference(nextTheme));
   }, []);
 
   const adapterDescriptors = useMemo(() => listAdapterDescriptors(), []);

@@ -68,6 +68,7 @@ pub struct BackendFeatureFlags {
     pub secret_storage: bool,
     pub live_analytics: bool,
     pub diagnostic_export: bool,
+    pub local_preferences: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -184,10 +185,27 @@ pub struct PathLabel {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AnalyticsPathSample {
+    pub throughput_bps: Option<u64>,
+    pub latency_ms: Option<f64>,
+    pub loss_pct: Option<f64>,
+    pub state: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AnalyticsSample {
+    pub timestamp_utc: String,
+    pub offset_s: i64,
+    pub aggregate_download_bps: Option<u64>,
+    pub aggregate_upload_bps: Option<u64>,
+    pub per_path: BTreeMap<String, AnalyticsPathSample>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AnalyticsSeries {
     pub window_seconds: u32,
     pub path_labels: BTreeMap<String, PathLabel>,
-    pub samples: Vec<serde_json::Value>,
+    pub samples: Vec<AnalyticsSample>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -239,4 +257,55 @@ pub struct LifecycleEvent {
     pub timestamp_utc: String,
     pub instance_id: Option<String>,
     pub sequence: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppServerSettingsView {
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub server_public_key: Option<String>,
+    pub psk_configured: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DesktopPreferences {
+    pub theme: crate::ipc::Theme,
+    pub refresh_interval_ms: u32,
+    pub minimize_to_tray: bool,
+    pub auto_refresh_discovery: bool,
+}
+
+impl Default for DesktopPreferences {
+    fn default() -> Self {
+        Self {
+            theme: crate::ipc::Theme::Dark,
+            refresh_interval_ms: 1000,
+            minimize_to_tray: false,
+            auto_refresh_discovery: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppSettingsView {
+    pub local_preferences_only: bool,
+    pub backend_config_reason: Option<String>,
+    pub bonding_mode: Option<&'static str>,
+    pub policy: Option<&'static str>,
+    pub redundant_copies: Option<u8>,
+    pub reorder_timeout_ms: Option<u16>,
+    pub configured_inner_mtu: Option<u16>,
+    pub fallback_inner_mtu: Option<u16>,
+    pub ipv6_policy: Option<&'static str>,
+    pub server: AppServerSettingsView,
+    pub adapter_overrides: BTreeMap<String, AdapterClass>,
+    pub path_preferences: BTreeMap<String, serde_json::Value>,
+    pub preferences: DesktopPreferences,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiagnosticBundlePreview {
+    pub filename: String,
+    pub redacted_fields: Vec<String>,
+    pub json_preview: String,
 }

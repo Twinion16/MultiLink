@@ -127,6 +127,15 @@ test.describe("settings", () => {
     await expect(page.getByLabel("Server Host / IP")).toHaveValue("127.0.0.1");
   });
 
+  test("minimize to tray is shown as unavailable and disabled", async ({ page }) => {
+    const backend = await openWithFakeBackend(page);
+    await nav(page, "Settings");
+    await expect(page.getByRole("switch", { name: "Minimize to tray" })).toBeDisabled();
+    await expect(page.getByText("Not available yet")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Auto-refresh adapter discovery" })).toBeEnabled();
+    expect(await backend.count("ml_update_settings")).toBe(0);
+  });
+
   test("U10 a blank timeout or an invalid server key is refused", async ({ page }) => {
     const backend = await openWithFakeBackend(page);
     await nav(page, "Settings");

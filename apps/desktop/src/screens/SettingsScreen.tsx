@@ -37,7 +37,8 @@ const MAX_CAP_GB = Math.floor(Number.MAX_SAFE_INTEGER / GIB);
 
 /** An empty field is NaN, not 0, so validation can tell "blank" from a real zero. */
 const parseNumber = (text: string) => (text.trim() === "" ? Number.NaN : Number(text));
-const numberText = (value: number) => (Number.isNaN(value) ? "" : value);
+const numberText = (value: number | null) =>
+  value === null || Number.isNaN(value) ? "" : value;
 
 /** Keeps typing local and reports the cap once, on blur or Enter. */
 function DataCapField({
@@ -120,9 +121,14 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
   const [newSelector, setNewSelector] = useState("");
   const [newClass, setNewClass] = useState<AdapterClass>("usb_tether");
 
-  const canSave =
+  const localPrefsOnly = Boolean(settings?.local_preferences_only);
+  const canEditBackendSettings =
+    !localPrefsOnly &&
     Boolean(capabilities?.features.tunnel_control) &&
     snapshot?.evidence_source !== "unavailable";
+  const canEditPreferences =
+    canEditBackendSettings || Boolean(capabilities?.features.local_preferences);
+  const canSave = canEditBackendSettings || canEditPreferences;
 
   useEffect(() => {
     if (!canSave) {
@@ -174,7 +180,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
   };
 
   const addOverride = () => {
-    if (!canSave) return;
+    if (!canEditBackendSettings) return;
     const trimmed = newSelector.trim();
     if (!trimmed) return;
     setDraft({
@@ -185,7 +191,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
   };
 
   const removeOverride = (selector: string) => {
-    if (!canSave) return;
+    if (!canEditBackendSettings) return;
     const copy = { ...draft.adapter_overrides };
     delete copy[selector];
     setDraft({ ...draft, adapter_overrides: copy });
@@ -209,11 +215,13 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
             ) : null}
             {!canSave ? (
               <Badge tone="error">Read-only (no live backend attached)</Badge>
+            ) : localPrefsOnly ? (
+              <Badge tone="warn">Local app preferences only (daemon settings unavailable)</Badge>
             ) : null}
           </div>
 
           <div className="flex items-center gap-2">
-            {!canSave ? (
+            {!canEditBackendSettings ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -254,6 +262,16 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
         >
           <strong>Read-only configuration:</strong> Active backend lacks write/tunnel control capability. Controls are locked so unpersisted edits cannot be implied as saved.
         </div>
+      ) : localPrefsOnly ? (
+        <div
+          role="status"
+          className="rounded-lg border border-[color-mix(in_srgb,var(--status-warn)_45%,transparent)] bg-[var(--status-warn-soft)] px-4 py-3 text-xs text-[var(--text-primary)]"
+        >
+          <strong>Service &amp; tunnel settings unavailable:</strong>{" "}
+          {draft.backend_config_reason ??
+            "The MultiLink service pipe exposes only Status, Plan, Connect, and Disconnect. Server, Noise key, scheduling, MTU, IPv6, and path settings are locked as unavailable until a backend settings IPC command is added."}{" "}
+          Only the desktop app preferences at the bottom are saved in your local app configuration folder.
+        </div>
       ) : null}
 
       {validationError ? (
@@ -271,7 +289,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
         <Panel>
           <PanelHeader>
             <PanelTitle>Bonding &amp; Scheduler</PanelTitle>
-            <Badge tone="neutral">{draft.bonding_mode}</Badge>
+            <Badge tone="neutral">{draft.bonding_mode ?? "unavailable"}</Badge>
           </PanelHeader>
           <PanelBody className="space-y-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -283,8 +301,8 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               </div>
               <SelectField
                 aria-label="Bonding mode"
-                disabled={!canSave}
-                value={draft.bonding_mode}
+                disabled={!canEditBackendSettings}
+                value={draft.bonding_mode ?? ""}
                 onChange={(e) =>
                   setDraft({
                     ...draft,
@@ -292,6 +310,11 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   })
                 }
               >
+                {draft.bonding_mode === null ? (
+                  <option value="" disabled>
+                    Unavailable via pipe
+                  </option>
+                ) : null}
                 <option value="automatic">Automatic</option>
                 <option value="manual">Manual</option>
               </SelectField>
@@ -303,13 +326,18 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               </label>
               <SelectField
                 id="policy-select"
-                disabled={!canSave}
-                value={draft.policy}
+                disabled={!canEditBackendSettings}
+                value={draft.policy ?? ""}
                 onChange={(e) =>
                   setDraft({ ...draft, policy: e.target.value as SchedulingPolicy })
                 }
                 className="w-full"
               >
+                {draft.policy === null ? (
+                  <option value="" disabled>
+                    Unavailable via pipe
+                  </option>
+                ) : null}
                 {POLICIES.map((p) => (
                   <option key={p.value} value={p.value}>
                     {p.label} — {p.hint}
@@ -328,7 +356,8 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   type="number"
                   min={576}
                   max={1400}
-                  disabled={!canSave}
+                  disabled={!canEditBackendSettings}
+                  placeholder={localPrefsOnly ? "Unavailable" : undefined}
                   value={numberText(draft.configured_inner_mtu)}
                   onChange={(e) =>
                     setDraft({ ...draft, configured_inner_mtu: parseNumber(e.target.value) })
@@ -345,7 +374,8 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   type="number"
                   min={0}
                   max={64}
-                  disabled={!canSave}
+                  disabled={!canEditBackendSettings}
+                  placeholder={localPrefsOnly ? "Unavailable" : undefined}
                   value={numberText(draft.reorder_timeout_ms)}
                   onChange={(e) =>
                     setDraft({ ...draft, reorder_timeout_ms: parseNumber(e.target.value) })
@@ -365,7 +395,8 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   type="number"
                   min={2}
                   max={8}
-                  disabled={!canSave}
+                  disabled={!canEditBackendSettings}
+                  placeholder={localPrefsOnly ? "Unavailable" : undefined}
                   value={numberText(draft.redundant_copies)}
                   onChange={(e) =>
                     setDraft({ ...draft, redundant_copies: parseNumber(e.target.value) })
@@ -384,8 +415,8 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               </div>
               <SelectField
                 aria-label="IPv6 leak policy"
-                disabled={!canSave}
-                value={draft.ipv6_policy}
+                disabled={!canEditBackendSettings}
+                value={draft.ipv6_policy ?? ""}
                 onChange={(e) =>
                   setDraft({
                     ...draft,
@@ -393,6 +424,11 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   })
                 }
               >
+                {draft.ipv6_policy === null ? (
+                  <option value="" disabled>
+                    Unavailable via pipe
+                  </option>
+                ) : null}
                 <option value="block_v1">Block IPv6 (v1 strict)</option>
                 <option value="allow_with_warning">Allow with warning</option>
               </SelectField>
@@ -414,15 +450,15 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                 </label>
                 <Input
                   id="server-host"
-                  disabled={!canSave}
-                  value={draft.server.host}
+                  disabled={!canEditBackendSettings}
+                  value={draft.server.host ?? ""}
                   onChange={(e) =>
                     setDraft({
                       ...draft,
                       server: { ...draft.server, host: e.target.value },
                     })
                   }
-                  placeholder="203.0.113.10"
+                  placeholder={localPrefsOnly ? "Unavailable (managed in client.toml)" : "203.0.113.10"}
                 />
               </div>
               <div className="space-y-1.5">
@@ -434,7 +470,8 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   type="number"
                   min={1}
                   max={65535}
-                  disabled={!canSave}
+                  disabled={!canEditBackendSettings}
+                  placeholder={localPrefsOnly ? "—" : undefined}
                   value={numberText(draft.server.port)}
                   onChange={(e) =>
                     setDraft({
@@ -453,8 +490,9 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               </label>
               <Input
                 id="server-pubkey"
-                disabled={!canSave}
-                value={draft.server.server_public_key}
+                disabled={!canEditBackendSettings}
+                placeholder={localPrefsOnly ? "Unavailable via service pipe" : undefined}
+                value={draft.server.server_public_key ?? ""}
                 onChange={(e) =>
                   setDraft({
                     ...draft,
@@ -471,8 +509,20 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   <Lock className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
                   32-Byte PSK &amp; Client Private Key
                 </span>
-                <Badge tone={draft.server.psk_configured ? "ok" : "warn"}>
-                  {draft.server.psk_configured ? "Configured" : "Not configured"}
+                <Badge
+                  tone={
+                    draft.server.psk_configured === null
+                      ? "neutral"
+                      : draft.server.psk_configured
+                        ? "ok"
+                        : "warn"
+                  }
+                >
+                  {draft.server.psk_configured === null
+                    ? "Unavailable"
+                    : draft.server.psk_configured
+                      ? "Configured"
+                      : "Not configured"}
                 </Badge>
               </div>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
@@ -495,7 +545,9 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
         <Panel>
           <PanelHeader>
             <PanelTitle>Connection Priorities &amp; Data Limits</PanelTitle>
-            <span className="text-xs text-[var(--text-muted)]">Per-interface controls</span>
+            <span className="text-xs text-[var(--text-muted)]">
+              {localPrefsOnly ? "Unavailable via pipe (client.toml)" : "Per-interface controls"}
+            </span>
           </PanelHeader>
           <PanelBody className="space-y-3 text-xs">
             {wanPaths.length === 0 ? (
@@ -527,10 +579,10 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                       <div className="flex items-center gap-2">
                         <SelectField
                           aria-label={`Priority rank for ${path.name}`}
-                          disabled={!canSave || actionPending === "preference"}
+                          disabled={!canEditBackendSettings || actionPending === "preference"}
                           value={String(path.priority)}
                           onChange={(e) => {
-                            if (!canSave) return;
+                            if (!canEditBackendSettings) return;
                             void updatePathPreference({
                               selector: path.adapter_luid,
                               priority: Number(e.target.value),
@@ -548,7 +600,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                         <DataCapField
                           pathName={path.name}
                           limitBytes={path.data_limit_bytes}
-                          disabled={!canSave || actionPending === "preference"}
+                          disabled={!canEditBackendSettings || actionPending === "preference"}
                           onCommit={(gb) =>
                             void updatePathPreference({
                               selector: path.adapter_luid,
@@ -579,15 +631,15 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               <div className="flex items-center gap-2">
                 <Input
                   value={newSelector}
-                  disabled={!canSave}
+                  disabled={!canEditBackendSettings}
                   onChange={(e) => setNewSelector(e.target.value)}
-                  placeholder="Adapter alias, ifIndex, or LUID"
+                  placeholder={localPrefsOnly ? "Unavailable via service pipe" : "Adapter alias, ifIndex, or LUID"}
                   aria-label="Override selector"
                   className="h-8 text-xs"
                 />
                 <SelectField
                   aria-label="Override class"
-                  disabled={!canSave}
+                  disabled={!canEditBackendSettings}
                   value={newClass}
                   onChange={(e) => setNewClass(e.target.value as AdapterClass)}
                   className="h-8 text-xs"
@@ -598,7 +650,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                     </option>
                   ))}
                 </SelectField>
-                <Button variant="secondary" size="sm" disabled={!canSave} onClick={addOverride}>
+                <Button variant="secondary" size="sm" disabled={!canEditBackendSettings} onClick={addOverride}>
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Add</span>
                 </Button>
@@ -616,7 +668,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                       </span>
                       <button
                         type="button"
-                        disabled={!canSave}
+                        disabled={!canEditBackendSettings}
                         onClick={() => removeOverride(selector)}
                         aria-label={`Remove override ${selector}`}
                         className="text-[var(--text-muted)] hover:text-[var(--status-error)] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
@@ -628,7 +680,9 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                 </div>
               ) : (
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  No manual overrides configured. Automatic PnP and Win32 heuristics apply.
+                  {localPrefsOnly
+                    ? "Override editing is unavailable via service pipe; automatic PnP and Win32 discovery heuristics apply."
+                    : "No manual overrides configured. Automatic PnP and Win32 heuristics apply."}
                 </p>
               )}
             </div>
@@ -641,7 +695,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                 </div>
                 <SelectField
                   aria-label="Theme preference"
-                  disabled={!canSave}
+                  disabled={!canEditPreferences}
                   value={draft.preferences.theme}
                   onChange={(e) => {
                     const next = e.target.value as "dark" | "light" | "system";
@@ -649,14 +703,44 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                       ...draft,
                       preferences: { ...draft.preferences, theme: next },
                     });
-                    if (next === "dark" || next === "light") {
-                      setTheme(next);
-                    }
+                    setTheme(next);
                   }}
                 >
                   <option value="dark">Dark</option>
                   <option value="light">Light</option>
+                  <option value="system">System default</option>
                 </SelectField>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <label htmlFor="refresh-interval-input" className="font-medium text-[var(--text-primary)]">
+                    Status Refresh Interval (500–30000 ms)
+                  </label>
+                  <div className="text-[var(--text-secondary)]">
+                    Local service-poll &amp; stale detection cadence
+                  </div>
+                </div>
+                <Input
+                  id="refresh-interval-input"
+                  type="number"
+                  min={500}
+                  max={30000}
+                  step={250}
+                  disabled={!canEditPreferences}
+                  aria-label="Status refresh interval ms"
+                  value={numberText(draft.preferences.refresh_interval_ms)}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      preferences: {
+                        ...draft.preferences,
+                        refresh_interval_ms: parseNumber(e.target.value),
+                      },
+                    })
+                  }
+                  className="h-8 w-28 text-xs tabular-nums"
+                />
               </div>
 
               <div className="flex items-center justify-between">
@@ -670,7 +754,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                 </div>
                 <Switch
                   checked={draft.preferences.auto_refresh_discovery}
-                  disabled={!canSave}
+                  disabled={!canEditPreferences}
                   aria-label="Auto-refresh adapter discovery"
                   onCheckedChange={(checked) =>
                     setDraft({
@@ -687,19 +771,13 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                     Minimize to Windows system tray
                   </div>
                   <div className="text-[var(--text-secondary)]">
-                    Keep tunnel monitored when window closes
+                    Keep tunnel monitored when window closes — Not available yet
                   </div>
                 </div>
                 <Switch
                   checked={draft.preferences.minimize_to_tray}
-                  disabled={!canSave}
+                  disabled
                   aria-label="Minimize to tray"
-                  onCheckedChange={(checked) =>
-                    setDraft({
-                      ...draft,
-                      preferences: { ...draft.preferences, minimize_to_tray: checked },
-                    })
-                  }
                 />
               </div>
             </div>

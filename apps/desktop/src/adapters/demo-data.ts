@@ -825,8 +825,8 @@ export function buildDemoSnapshot(params: {
     },
     connection: {
       lifecycle,
-      bonding_mode: settings.bonding_mode,
-      policy: settings.policy,
+      bonding_mode: settings.bonding_mode ?? "automatic",
+      policy: settings.policy ?? "balanced",
       session_id: effectiveConnected ? "0x1000-DEMO" : null,
       connected_since_utc: effectiveConnected ? new Date(now - uptimeSeconds * 1000).toISOString() : null,
       uptime_seconds: effectiveConnected ? uptimeSeconds : null,
@@ -854,10 +854,12 @@ export function buildDemoSnapshot(params: {
       rtt_ms: effectiveConnected ? 21.4 : null,
       handshake_protocol: "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s",
       server_key_fingerprint: "9f84:b2c1:a03e:44d1:e72a",
-      psk_configured: settings.server.psk_configured,
+      psk_configured: Boolean(settings.server.psk_configured),
       replay_window_bits: 4096,
-      effective_inner_mtu: effectiveConnected ? Math.min(settings.configured_inner_mtu, 1400) : null,
-      configured_inner_mtu: settings.configured_inner_mtu,
+      effective_inner_mtu: effectiveConnected
+        ? Math.min(settings.configured_inner_mtu ?? 1400, 1400)
+        : null,
+      configured_inner_mtu: settings.configured_inner_mtu ?? 1400,
     },
     aggregate: {
       download_bps: aggDl,

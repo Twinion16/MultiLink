@@ -405,4 +405,298 @@ test.describe("MultiLink Desktop UI", () => {
     await expect(page.getByText(/click Run Doctor/i)).toBeVisible();
     await expect(page.getByText(/run interface probes to verify/i)).toBeVisible();
   });
+
+  test("saves local preferences when pipe omits daemon settings and opens redacted diagnostics preview", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: false,
+      failSettings: false,
+    });
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __savedPatches: unknown[];
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+        };
+      };
+      w.__savedPatches = [];
+      let prefs = {
+        theme: "dark",
+        refresh_interval_ms: 1000,
+        minimize_to_tray: false,
+        auto_refresh_discovery: true,
+      };
+      const localOnlyView = () => ({
+        local_preferences_only: true,
+        backend_config_reason:
+          "The MultiLink service pipe exposes only Status, Plan, Connect, and Disconnect.",
+        bonding_mode: null,
+        policy: null,
+        redundant_copies: null,
+        reorder_timeout_ms: null,
+        configured_inner_mtu: null,
+        fallback_inner_mtu: null,
+        ipv6_policy: null,
+        server: {
+          host: null,
+          port: null,
+          server_public_key: null,
+          psk_configured: null,
+        },
+        adapter_overrides: {},
+        path_preferences: {},
+        preferences: prefs,
+      });
+      const orig = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd === "ml_get_capabilities") {
+          const base = (await orig(cmd, args)) as { features: Record<string, boolean> };
+          return {
+            ...base,
+            features: {
+              ...base.features,
+              local_preferences: true,
+              diagnostic_export: true,
+            },
+          };
+        }
+        if (cmd === "ml_get_settings") {
+          return localOnlyView();
+        }
+        if (cmd === "ml_update_settings") {
+          const patch = (args as { patch?: { preferences?: typeof prefs } })?.patch ?? {};
+          w.__savedPatches.push(patch);
+          if (patch.preferences) {
+            prefs = { ...prefs, ...patch.preferences };
+          }
+          return localOnlyView();
+        }
+        if (cmd === "ml_export_diagnostics_preview") {
+          return {
+            filename: "multilink-diagnostics-test.json",
+            redacted_fields: ["mac_addresses", "ip_addresses", "secrets_and_keys"],
+            json_preview: JSON.stringify(
+              { redacted: true, ip: "[REDACTED_IP]", mac: "[REDACTED_MAC]" },
+              null,
+              2,
+            ),
+          };
+        }
+        return orig(cmd, args);
+      };
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("Service & tunnel settings unavailable:")).toBeVisible();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toBeDisabled();
+    await expect(page.getByLabel("Inner MTU (576–1400 B)")).toHaveValue("");
+    await expect(page.getByLabel("Server Host / IP")).toBeDisabled();
+    await expect(page.getByLabel("Scheduling Policy")).toBeDisabled();
+
+    // Local preferences remain editable and persist cleanly without touching daemon config.
+    await page.getByLabel("Theme preference").selectOption("light");
+    await page.getByLabel("Status refresh interval ms").fill("2500");
+    await page.getByRole("button", { name: "Save Changes" }).click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
+
+    const patches = await page.evaluate(
+      () => (window as unknown as { __savedPatches: unknown[] }).__savedPatches,
+    );
+    expect(patches).toEqual([
+      { preferences: { theme: "light", refresh_interval_ms: 2500 } },
+    ]);
+
+    // Diagnostics screen exports the redacted bundle preview modal.
+    await page.getByRole("button", { name: "Diagnostics" }).click();
+    await page.getByRole("button", { name: "Export Redacted Bundle" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Redacted Diagnostic Bundle Preview");
+    await expect(dialog).toContainText("redacted: mac_addresses");
+    await expect(dialog).toContainText("[REDACTED_IP]");
+  });
+
+  test("locks per-path controls on Connections when live service uses local_preferences_only, supports system theme, and handles copy feedback", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: true,
+      failSettings: false,
+    });
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __pathPrefCalls: number;
+        __copied: string | null;
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+        };
+      };
+      w.__pathPrefCalls = 0;
+      w.__copied = null;
+      let prefs = {
+        theme: "dark",
+        refresh_interval_ms: 1000,
+        minimize_to_tray: false,
+        auto_refresh_discovery: true,
+      };
+      const localOnly = () => ({
+        local_preferences_only: true,
+        backend_config_reason:
+          "The MultiLink service pipe exposes only Status, Plan, Connect, and Disconnect.",
+        bonding_mode: null,
+        policy: null,
+        redundant_copies: null,
+        reorder_timeout_ms: null,
+        configured_inner_mtu: null,
+        fallback_inner_mtu: null,
+        ipv6_policy: null,
+        server: {
+          host: null,
+          port: null,
+          server_public_key: null,
+          psk_configured: null,
+        },
+        adapter_overrides: {},
+        path_preferences: {},
+        preferences: prefs,
+      });
+
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            w.__copied = text;
+          },
+        },
+      });
+
+      const orig = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd === "ml_get_capabilities") {
+          const base = (await orig(cmd, args)) as { features: Record<string, boolean> };
+          return {
+            ...base,
+            features: {
+              ...base.features,
+              tunnel_control: true,
+              local_preferences: true,
+              diagnostic_export: true,
+            },
+          };
+        }
+        if (cmd === "ml_get_settings") {
+          return localOnly();
+        }
+        if (cmd === "ml_update_settings") {
+          const patch = (args as { patch?: { preferences?: typeof prefs } })?.patch ?? {};
+          if (patch.preferences) prefs = { ...prefs, ...patch.preferences };
+          return localOnly();
+        }
+        if (cmd === "ml_set_path_preference") {
+          w.__pathPrefCalls += 1;
+          throw { code: "NOT_IMPLEMENTED", message: "Unsupported over pipe", action_hint: null, retryable: false };
+        }
+        if (cmd === "ml_export_diagnostics_preview") {
+          return {
+            filename: "multilink-diagnostics-sim.json",
+            redacted_fields: ["mac_addresses", "ip_addresses", "secrets_and_keys"],
+            json_preview: "{\"redacted\":true}",
+          };
+        }
+        return orig(cmd, args);
+      };
+    });
+
+    await page.goto("/");
+
+    // Even when tunnel_control is true, Connections keeps path controls disabled under local_preferences_only.
+    await page.getByRole("button", { name: "Connections" }).click();
+    await expect(page.getByText("Path edits unavailable via service pipe:")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Include WiFi Local in bonding" })).toBeDisabled();
+    await expect(page.getByLabel("Priority for WiFi Local")).toBeDisabled();
+    expect(await page.evaluate(() => (window as unknown as { __pathPrefCalls: number }).__pathPrefCalls)).toBe(0);
+
+    // Settings allows selecting and saving "system" theme preference cleanly.
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByText("Unavailable via pipe (client.toml)")).toBeVisible();
+    await page.getByLabel("Theme preference").selectOption("system");
+    await page.getByRole("button", { name: "Save Changes" }).click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+    // Diagnostics Copy JSON surfaces explicit confirmation feedback.
+    await page.getByRole("button", { name: "Diagnostics" }).click();
+    await page.getByRole("button", { name: "Export Redacted Bundle" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Copy JSON" }).click();
+    await expect(dialog.getByText("Copied redacted JSON to clipboard.")).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { __copied: string | null }).__copied)).toBe(
+      "{\"redacted\":true}",
+    );
+  });
+
+  test("labels upload-only service telemetry honestly (CM-014) and exposes Local Preferences capability", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: true,
+      failSettings: false,
+    });
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+        };
+      };
+      const orig = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        const res = await orig(cmd, args);
+        if (cmd === "ml_get_capabilities") {
+          const caps = res as { features: Record<string, boolean> };
+          return {
+            ...caps,
+            features: {
+              ...caps.features,
+              local_preferences: true,
+            },
+          };
+        }
+        if (cmd === "ml_get_snapshot") {
+          const snap = res as {
+            paths: Array<Record<string, unknown>>;
+          };
+          return {
+            ...snap,
+            paths: snap.paths.map((p) => ({
+              ...p,
+              weight_share_pct: null,
+              download_bps: null,
+              rx_bytes: null,
+            })),
+          };
+        }
+        return res;
+      };
+    });
+
+    await page.goto("/");
+
+    // Overview contribution bar explicitly indicates upload-only share instead of dividing UL by aggregate DL+UL.
+    await expect(page.getByText("11.0 Mbps UL (58%)")).toBeVisible();
+    await expect(page.getByText("8.0 Mbps UL (42%)")).toBeVisible();
+
+    // Analytics labels Per-Network Throughput accurately as upload-only and preserves measured UL rate in Usage table.
+    await page.getByRole("button", { name: "Analytics" }).click();
+    await expect(page.getByText("Upload (egress) only — per-path RX unavailable")).toBeVisible();
+    const table = page.getByRole("table");
+    await expect(table).toContainText("11.0 Mbps (UL)");
+    await expect(table).toContainText("8.0 Mbps (UL)");
+
+    // Diagnostics exposes Local Preferences capability status.
+    await page.getByRole("button", { name: "Diagnostics" }).click();
+    await expect(page.getByText("Local Preferences: On")).toBeVisible();
+  });
 });

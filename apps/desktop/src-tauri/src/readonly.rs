@@ -2,6 +2,7 @@
 //! `multilink-core`, plus injectable unit-test hooks.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,11 +14,15 @@ use crate::control::{
 };
 use crate::ipc::{self, Validate};
 use crate::model::{
-    AggregateMetrics, AnalyticsSeries, BackendCapabilities, BackendFeatureFlags, BondedPathView,
-    ConnectDryRunPlan, ConnectionState, ContractError, DashboardSnapshot, DiagnosticEvent,
-    DiscoverySnapshot, DoctorReport, FreshnessMeta, LifecycleEvent, PathLabel, ProbeReport,
-    ServerStatus,
+    AggregateMetrics, AnalyticsSeries, AppSettingsView, BackendCapabilities, BackendFeatureFlags,
+    BondedPathView, ConnectDryRunPlan, ConnectionState, ContractError, DashboardSnapshot,
+    DesktopPreferences, DiagnosticBundlePreview, DiagnosticEvent, DiscoverySnapshot, DoctorReport,
+    FreshnessMeta, LifecycleEvent, PathLabel, ProbeReport, ServerStatus,
 };
+use crate::prefs::{
+    apply_preferences_patch, build_settings_view, load_preferences, save_preferences,
+};
+use crate::redact::{DiagnosticExportInput, build_diagnostic_preview};
 
 #[cfg(windows)]
 use multilink_core::{
@@ -90,6 +95,9 @@ pub(crate) struct BackendState {
     instance_id: String,
     sequence: u64,
     mode: PipeMode,
+    prefs_dir: Option<PathBuf>,
+    preferences: DesktopPreferences,
+    analytics_window_seconds: u32,
     #[cfg(windows)]
     overrides: BTreeMap<String, CoreAdapterClass>,
     #[cfg(windows)]
@@ -132,6 +140,9 @@ impl BackendState {
             instance_id: format!("desktop-{}-{now_millis}", std::process::id()),
             sequence: 0,
             mode,
+            prefs_dir: None,
+            preferences: DesktopPreferences::default(),
+            analytics_window_seconds: 60,
             #[cfg(windows)]
             overrides: BTreeMap::new(),
             #[cfg(windows)]
@@ -147,6 +158,25 @@ impl BackendState {
 
     pub(crate) fn mode(&self) -> PipeMode {
         self.mode
+    }
+
+    pub(crate) fn init_preferences(&mut self, dir: Option<PathBuf>) -> Option<DiagnosticEvent> {
+        self.prefs_dir = dir;
+        match load_preferences(self.prefs_dir.as_deref()) {
+            Ok(prefs) => {
+                self.preferences = prefs;
+                None
+            }
+            Err(err) => Some(self.push_event(
+                "warn",
+                "system",
+                format!("Could not load saved desktop preferences: {}", err.message),
+            )),
+        }
+    }
+
+    pub(crate) fn refresh_interval(&self) -> Duration {
+        Duration::from_millis(u64::from(self.preferences.refresh_interval_ms))
     }
     fn next_sequence(&mut self) -> u64 {
         self.sequence = self.sequence.saturating_add(1);
@@ -193,10 +223,11 @@ pub fn capabilities() -> BackendCapabilities {
                 wintun_routing: false,
                 secret_storage: false,
                 live_analytics: false,
-                diagnostic_export: false,
+                diagnostic_export: true,
+                local_preferences: true,
             },
             unavailable_reason: Some(
-                "Read-only Windows discovery is active via multilink-core; background service IPC is not connected yet."
+                "Read-only Windows discovery is active via multilink-core; background service pipe is not running or unreachable."
                     .into(),
             ),
         }
@@ -217,7 +248,8 @@ pub fn capabilities() -> BackendCapabilities {
                 wintun_routing: false,
                 secret_storage: false,
                 live_analytics: false,
-                diagnostic_export: false,
+                diagnostic_export: true,
+                local_preferences: true,
             },
             unavailable_reason: Some(
                 "Windows native adapter discovery requires a Windows host.".into(),
@@ -503,7 +535,7 @@ fn apply_status_response(
         }
         Ok(ControlResponse::Refused(refusal)) => {
             let err = map_refusal(&refusal);
-            let (changed, _) = guard.service.record_error(err, now);
+            let (changed, _) = guard.service.record_error(err, now, utc);
             let log = changed.map(|next| {
                 guard.push_event(
                     "warn",
@@ -515,11 +547,11 @@ fn apply_status_response(
         }
         Ok(_) => {
             let err = unexpected_response_error();
-            let (changed, _) = guard.service.record_error(err, now);
+            let (changed, _) = guard.service.record_error(err, now, utc);
             (changed, None)
         }
         Err(err) => {
-            let (changed, _) = guard.service.record_error(err, now);
+            let (changed, _) = guard.service.record_error(err, now, utc);
             let log = changed.map(|next| {
                 guard.push_event(
                     "warn",
@@ -595,6 +627,8 @@ pub(crate) fn query_snapshot_with(
     let response = pipe.send(mode, &ControlRequest::Status {});
 
     let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let window_seconds = request.window_seconds.unwrap_or(60);
+    guard.analytics_window_seconds = window_seconds;
     let (changed, log) = apply_status_response(&mut guard, response, now, utc);
     let seq = guard.next_sequence();
     let lifecycle_evt = changed.map(|next| build_lifecycle_event(&guard, next, None, utc, seq));
@@ -606,7 +640,7 @@ pub(crate) fn query_snapshot_with(
         guard.events.iter().cloned().collect(),
         guard.instance_id.clone(),
         seq,
-        request.window_seconds.unwrap_or(60),
+        window_seconds,
     );
     Ok((snapshot, lifecycle_evt, log))
 }
@@ -684,6 +718,7 @@ pub(crate) fn connect_with(
         "handshake",
         "Confirmed connection plan; service started tunnel attempt.".to_owned(),
     );
+    let window_seconds = guard.analytics_window_seconds;
     let snapshot = guard.service.build_snapshot(
         now,
         discovery,
@@ -692,7 +727,7 @@ pub(crate) fn connect_with(
         guard.events.iter().cloned().collect(),
         guard.instance_id.clone(),
         seq,
-        60,
+        window_seconds,
     );
     Ok((snapshot, lifecycle_evt, log))
 }
@@ -734,6 +769,7 @@ pub(crate) fn disconnect_with(
         "handshake",
         "Sent disconnect request to MultiLink service.".to_owned(),
     );
+    let window_seconds = guard.analytics_window_seconds;
     let snapshot = guard.service.build_snapshot(
         now,
         discovery,
@@ -742,7 +778,7 @@ pub(crate) fn disconnect_with(
         guard.events.iter().cloned().collect(),
         guard.instance_id.clone(),
         seq,
-        60,
+        window_seconds,
     );
     Ok((snapshot, lifecycle_evt, log))
 }
@@ -768,7 +804,8 @@ pub(crate) fn poll_tick_with(
     let should_discover = {
         let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.last_discovery.as_ref().is_none_or(|(_, captured)| {
-            now.saturating_duration_since(*captured) >= DISCOVERY_CACHE_TTL
+            guard.preferences.auto_refresh_discovery
+                && now.saturating_duration_since(*captured) >= DISCOVERY_CACHE_TTL
         })
     };
     let discovery = if should_discover {
@@ -794,6 +831,7 @@ pub(crate) fn poll_tick_with(
     }
     let seq = guard.next_sequence();
     let lifecycle = changed.map(|next| build_lifecycle_event(&guard, next, None, utc, seq));
+    let window_seconds = guard.analytics_window_seconds;
     let snapshot = discovery.map(|disc| {
         guard.service.build_snapshot(
             now,
@@ -803,7 +841,7 @@ pub(crate) fn poll_tick_with(
             guard.events.iter().cloned().collect(),
             guard.instance_id.clone(),
             seq,
-            60,
+            window_seconds,
         )
     });
     PollTickOutcome {
@@ -811,6 +849,180 @@ pub(crate) fn poll_tick_with(
         lifecycle,
         log,
     }
+}
+
+pub(crate) fn get_settings_with(
+    state: &Mutex<BackendState>,
+) -> Result<AppSettingsView, ContractError> {
+    let dir = {
+        state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .prefs_dir
+            .clone()
+    };
+    let prefs = load_preferences(dir.as_deref())?;
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.preferences = prefs.clone();
+    Ok(build_settings_view(prefs))
+}
+
+pub(crate) fn update_settings_with(
+    state: &Mutex<BackendState>,
+    patch: ipc::SettingsPatch,
+) -> Result<(AppSettingsView, DiagnosticEvent), ContractError> {
+    validate_args(&patch)?;
+    if patch.touches_backend_settings() {
+        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = guard.push_event(
+            "warn",
+            "ipc",
+            "Rejected backend configuration change: multilink-control supports only Status, Plan, Connect, and Disconnect."
+                .into(),
+        );
+        return Err(ContractError {
+            code: "NOT_IMPLEMENTED",
+            message: "The MultiLink service pipe (multilink-control) deliberately exposes only Status, Plan, Connect, and Disconnect and cannot change server, key, tunnel, scheduling, MTU, or adapter override settings."
+                .into(),
+            action_hint: Some(
+                "Edit client.toml / DPAPI key files directly until a backend settings IPC decision is implemented (see CONTRACT_MISMATCHES.md)."
+                    .into(),
+            ),
+            retryable: false,
+        });
+    }
+
+    let dir = {
+        state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .prefs_dir
+            .clone()
+    };
+    let current = load_preferences(dir.as_deref())?;
+    let next = apply_preferences_patch(&current, patch.preferences.as_ref());
+    if patch.preferences.is_some() {
+        save_preferences(dir.as_deref(), &next)?;
+    }
+
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.preferences = next.clone();
+    let event = guard.push_event(
+        "info",
+        "system",
+        format!(
+            "Saved local desktop preferences (theme={:?}, refresh_interval_ms={}).",
+            next.theme, next.refresh_interval_ms
+        ),
+    );
+    Ok((build_settings_view(next), event))
+}
+
+pub(crate) fn set_path_preference_with(
+    state: &Mutex<BackendState>,
+    patch: ipc::PathPreferencePatch,
+) -> Result<DashboardSnapshot, ContractError> {
+    validate_args(&patch)?;
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = guard.push_event(
+        "warn",
+        "ipc",
+        "Rejected per-path setting update: multilink-control does not expose path configuration."
+            .into(),
+    );
+    Err(ContractError {
+        code: "NOT_IMPLEMENTED",
+        message: "Per-path priority, backup, enable, and data-cap settings cannot be changed over the multilink-control named pipe."
+            .into(),
+        action_hint: Some(
+            "Configure [[path]] entries in client.toml until backend path-preference IPC is approved (see CONTRACT_MISMATCHES.md)."
+                .into(),
+        ),
+        retryable: false,
+    })
+}
+
+pub(crate) fn export_diagnostics_preview_with(
+    state: &Mutex<BackendState>,
+    #[cfg(windows)] provider: &dyn ReadOnlyProvider,
+    now: Instant,
+    utc: &str,
+) -> Result<(DiagnosticBundlePreview, DiagnosticEvent), ContractError> {
+    #[cfg(windows)]
+    let _ = resolve_discovery(state, provider, false, now);
+
+    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(windows)]
+    let caps = guard.service.capabilities();
+    #[cfg(not(windows))]
+    let caps = capabilities();
+
+    #[cfg(windows)]
+    let (discovery_ref, snapshot_summary) = {
+        let discovery = guard.last_discovery.as_ref().map(|(d, _)| d.clone());
+        let summary = match &discovery {
+            Some(disc) => {
+                let seq = guard.sequence;
+                let events = guard.events.iter().cloned().collect();
+                let snap = guard.service.build_snapshot(
+                    now,
+                    disc.clone(),
+                    guard.last_doctor.clone(),
+                    guard.last_probes.clone(),
+                    events,
+                    guard.instance_id.clone(),
+                    seq,
+                    guard.analytics_window_seconds,
+                );
+                serde_json::json!({
+                    "evidence_source": snap.evidence_source,
+                    "freshness": snap.freshness,
+                    "connection": snap.connection,
+                    "server": snap.server,
+                    "aggregate": snap.aggregate,
+                    "path_count": snap.paths.len(),
+                })
+            }
+            None => serde_json::json!({
+                "evidence_source": caps.evidence_source,
+                "lifecycle": "unavailable",
+                "note": "No discovery snapshot collected yet.",
+            }),
+        };
+        (discovery, summary)
+    };
+    #[cfg(not(windows))]
+    let (discovery_ref, snapshot_summary): (Option<DiscoverySnapshot>, serde_json::Value) = (
+        None,
+        serde_json::json!({
+            "evidence_source": caps.evidence_source,
+            "lifecycle": "unavailable",
+        }),
+    );
+
+    let events: Vec<DiagnosticEvent> = guard.events.iter().cloned().collect();
+    let preview = {
+        let input = DiagnosticExportInput {
+            exported_at_utc: utc,
+            capabilities: &caps,
+            snapshot_summary: &snapshot_summary,
+            discovery: discovery_ref.as_ref(),
+            doctor: guard.last_doctor.as_ref(),
+            probes: guard.last_probes.as_ref(),
+            events: &events,
+            preferences: &guard.preferences,
+        };
+        build_diagnostic_preview(utc, &input)
+    };
+    let event = guard.push_event(
+        "info",
+        "system",
+        format!(
+            "Generated redacted diagnostic bundle preview ({} redaction categories).",
+            preview.redacted_fields.len()
+        ),
+    );
+    Ok((preview, event))
 }
 
 #[cfg(windows)]
@@ -1042,6 +1254,7 @@ mod tests {
 
         struct FakeProvider {
             adapter_count: usize,
+            discover_calls: AtomicUsize,
             probe_calls: AtomicUsize,
             fail_discover: bool,
         }
@@ -1102,6 +1315,7 @@ mod tests {
 
         impl ReadOnlyProvider for FakeProvider {
             fn discover(&self, _options: &DiscoveryOptions) -> Result<DiscoverySnapshot, String> {
+                self.discover_calls.fetch_add(1, Ordering::Relaxed);
                 if self.fail_discover {
                     return Err("win32 failure".into());
                 }
@@ -1153,6 +1367,7 @@ mod tests {
             let state = Mutex::new(BackendState::default());
             let provider = FakeProvider {
                 adapter_count: 12, // More than 8 to verify no fixed device cap.
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: false,
             };
@@ -1195,6 +1410,7 @@ mod tests {
             let state = Mutex::new(BackendState::default());
             let provider = FakeProvider {
                 adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: false,
             };
@@ -1237,6 +1453,7 @@ mod tests {
             let state = Mutex::new(BackendState::default());
             let provider = FakeProvider {
                 adapter_count: 1,
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: true,
             };
@@ -1342,6 +1559,12 @@ mod tests {
                         "plan already used",
                     ))),
                     Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Disconnected,
+                        simulated: true,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    Ok(ControlResponse::Status(ControlStatus {
                         state: ControlState::Connecting,
                         simulated: true,
                         tunnel: None,
@@ -1360,6 +1583,7 @@ mod tests {
             };
             let provider = FakeProvider {
                 adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 fail_discover: false,
             };
@@ -1391,6 +1615,21 @@ mod tests {
             .unwrap_err();
             assert_eq!(refused.code, "VALIDATION_ERROR");
 
+            // First select a 5m analytics window and verify connect/disconnect preserve it.
+            let (win_snap, _, _) = query_snapshot_with(
+                &state,
+                &provider,
+                &pipe,
+                ipc::SnapshotRequest {
+                    window_seconds: Some(300),
+                },
+                false,
+                t0,
+                "2026-12-31T12:00:00.500Z",
+            )
+            .unwrap();
+            assert_eq!(win_snap.analytics.window_seconds, 300);
+
             // Valid confirm transitions to handshaking (`Connecting`).
             let (snap_conn, lc_conn, _) = connect_with(
                 &state,
@@ -1405,6 +1644,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(snap_conn.connection.lifecycle, "handshaking");
+            assert_eq!(snap_conn.analytics.window_seconds, 300);
             assert_eq!(lc_conn.unwrap().lifecycle, "handshaking");
 
             // Poll ticks collect 2 real samples and emit snapshot/lifecycle.
@@ -1440,6 +1680,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(disc_snap.connection.lifecycle, "disconnected");
+            assert_eq!(disc_snap.analytics.window_seconds, 300);
             assert_eq!(lc_disc.unwrap().lifecycle, "disconnected");
             assert!(
                 pipe.sent_modes
@@ -1448,6 +1689,391 @@ mod tests {
                     .iter()
                     .all(|m| *m == PipeMode::Simulation)
             );
+        }
+
+        #[test]
+        fn settings_persists_only_local_preferences_and_refuses_backend_mutations() {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "multilink-readonly-prefs-{}-{nanos}",
+                std::process::id()
+            ));
+            let state = Mutex::new(BackendState::new(PipeMode::Service));
+            assert!(
+                state
+                    .lock()
+                    .unwrap()
+                    .init_preferences(Some(dir.clone()))
+                    .is_none()
+            );
+
+            let initial = get_settings_with(&state).unwrap();
+            assert!(initial.local_preferences_only);
+            assert!(initial.backend_config_reason.is_some());
+            assert_eq!(initial.configured_inner_mtu, None);
+            assert_eq!(initial.server.host, None);
+            assert_eq!(initial.preferences.refresh_interval_ms, 1000);
+
+            // Saving local UI preferences persists on disk cleanly.
+            let patch: ipc::SettingsPatch = serde_json::from_value(serde_json::json!({
+                "preferences": {
+                    "theme": "light",
+                    "refresh_interval_ms": 2500,
+                    "minimize_to_tray": true,
+                    "auto_refresh_discovery": false
+                }
+            }))
+            .unwrap();
+            let (updated, _) = update_settings_with(&state, patch).unwrap();
+            assert_eq!(updated.preferences.theme, ipc::Theme::Light);
+            assert_eq!(updated.preferences.refresh_interval_ms, 2500);
+
+            // Reloading in a fresh state retrieves persisted UI preferences.
+            let reloaded_state = Mutex::new(BackendState::new(PipeMode::Service));
+            assert!(
+                reloaded_state
+                    .lock()
+                    .unwrap()
+                    .init_preferences(Some(dir.clone()))
+                    .is_none()
+            );
+            let reloaded = get_settings_with(&reloaded_state).unwrap();
+            assert_eq!(reloaded.preferences, updated.preferences);
+
+            // Attempting to alter server/MTU/policy fails cleanly with NOT_IMPLEMENTED
+            // without overwriting saved preferences.
+            let mixed: ipc::SettingsPatch = serde_json::from_value(serde_json::json!({
+                "configured_inner_mtu": 1300,
+                "preferences": { "refresh_interval_ms": 5000 }
+            }))
+            .unwrap();
+            let err = update_settings_with(&state, mixed).unwrap_err();
+            assert_eq!(err.code, "NOT_IMPLEMENTED");
+            assert_eq!(
+                get_settings_with(&state)
+                    .unwrap()
+                    .preferences
+                    .refresh_interval_ms,
+                2500
+            );
+
+            let path_err = set_path_preference_with(
+                &state,
+                ipc::PathPreferencePatch {
+                    selector: "Wi-Fi".into(),
+                    enabled: Some(true),
+                    priority: Some(1),
+                    backup: Some(false),
+                    data_limit_gb: Some(Some(100)),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(path_err.code, "NOT_IMPLEMENTED");
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn diagnostic_export_preview_scrubs_secrets_macs_ips_and_user_paths() {
+            let fake_key = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+            let state = Mutex::new(BackendState::new(PipeMode::Service));
+            {
+                let mut guard = state.lock().unwrap();
+                guard.push_event(
+                    "warn",
+                    "ipc",
+                    format!(
+                        "Leaked test psk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= key={fake_key} mac=aa:bb:cc:dd:ee:ff peer=203.0.113.77:51820 path=C:\\Users\\AliceHidden\\keys"
+                    ),
+                );
+            }
+            let provider = FakeProvider {
+                adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+
+            let (preview, _) = export_diagnostics_preview_with(
+                &state,
+                &provider,
+                Instant::now(),
+                "2026-12-31T14:05:00Z",
+            )
+            .unwrap();
+            for needle in [
+                fake_key,
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "aa:bb:cc:dd:ee:ff",
+                "203.0.113.77",
+                "192.0.2.",
+                "AliceHidden",
+            ] {
+                assert!(
+                    !preview.json_preview.contains(needle),
+                    "exported preview retained `{needle}`:\n{}",
+                    preview.json_preview
+                );
+            }
+            assert!(preview.redacted_fields.iter().any(|f| f == "mac_addresses"));
+            assert!(preview.redacted_fields.iter().any(|f| f == "ip_addresses"));
+            assert!(
+                preview
+                    .redacted_fields
+                    .iter()
+                    .any(|f| f == "secrets_and_keys")
+            );
+        }
+
+        #[test]
+        fn empty_adapters_rejected_plan_reconnecting_and_service_disappearance_handled() {
+            use std::collections::VecDeque;
+
+            use crate::control::{
+                ControlErrorCode, ControlRefusal, ControlStatus, ControlTunnel, map_pipe_io_error,
+            };
+
+            struct EdgePipe {
+                replies: Mutex<VecDeque<Result<ControlResponse, ContractError>>>,
+            }
+
+            impl PipeTransport for EdgePipe {
+                fn send(
+                    &self,
+                    _mode: PipeMode,
+                    _request: &ControlRequest,
+                ) -> Result<ControlResponse, ContractError> {
+                    self.replies.lock().unwrap().pop_front().unwrap()
+                }
+            }
+
+            let empty_provider = FakeProvider {
+                adapter_count: 0,
+                discover_calls: AtomicUsize::new(0),
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+            let state = Mutex::new(BackendState::new(PipeMode::Service));
+            let t0 = Instant::now();
+
+            // Missing/empty adapter discovery returns 0 adapters and 0 paths cleanly.
+            let empty_snap = snapshot_with_provider(
+                &state,
+                &empty_provider,
+                ipc::SnapshotRequest {
+                    window_seconds: Some(60),
+                },
+            )
+            .unwrap();
+            assert_eq!(empty_snap.aggregate.total_adapters, 0);
+            assert!(empty_snap.paths.is_empty());
+
+            // Rejected plan, malformed/unexpected response, WaitingForNetwork -> Disconnect, Reconnecting, Disconnecting, and disappearance.
+            let pipe = EdgePipe {
+                replies: Mutex::new(VecDeque::from([
+                    Ok(ControlResponse::Refused(ControlRefusal::new(
+                        ControlErrorCode::ConfigError,
+                        "no networks active",
+                    ))),
+                    // Unexpected response variant (`Status` when `Plan` was requested).
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Disconnected,
+                        simulated: false,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    // Transition to WaitingForNetwork (`discovering`) then Disconnect while waiting.
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::WaitingForNetwork,
+                        simulated: false,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Disconnecting,
+                        simulated: false,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    // Active Connected -> Reconnecting -> sudden pipe loss (stale=true).
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Connected,
+                        simulated: false,
+                        tunnel: Some(ControlTunnel {
+                            server: "198.51.100.10:51820".parse().unwrap(),
+                            address: "10.77.0.2".parse().unwrap(),
+                            dns: "9.9.9.9".parse().unwrap(),
+                            mtu: 1400,
+                            sent_bytes: 500,
+                            received_bytes: 900,
+                            paths: Vec::new(),
+                            last_problem: None,
+                        }),
+                        last_error: None,
+                    })),
+                    Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Reconnecting,
+                        simulated: false,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    Err(map_pipe_io_error(
+                        PipeMode::Service,
+                        &std::io::Error::from(std::io::ErrorKind::InvalidData),
+                    )),
+                ])),
+            };
+
+            let plan_refused = plan_connect_with(&state, &empty_provider, &pipe, t0).unwrap_err();
+            assert_eq!(plan_refused.code, "CONFIG_ERROR");
+
+            let unexpected = plan_connect_with(&state, &empty_provider, &pipe, t0).unwrap_err();
+            assert_eq!(unexpected.code, "INTERNAL_ERROR");
+
+            let t_wait = t0 + Duration::from_secs(1);
+            let wait_tick = poll_tick_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t_wait,
+                "2026-12-31T15:00:01Z",
+            );
+            assert_eq!(wait_tick.lifecycle.unwrap().lifecycle, "discovering");
+
+            let (disc_snap, disc_lc, _) = disconnect_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t0 + Duration::from_secs(2),
+                "2026-12-31T15:00:02Z",
+            )
+            .unwrap();
+            assert_eq!(disc_snap.connection.lifecycle, "disconnecting");
+            assert_eq!(disc_lc.unwrap().lifecycle, "disconnecting");
+
+            let conn_tick = poll_tick_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t0 + Duration::from_secs(3),
+                "2026-12-31T15:00:03Z",
+            );
+            assert_eq!(conn_tick.lifecycle.unwrap().lifecycle, "connected");
+            assert_eq!(conn_tick.snapshot.unwrap().evidence_source, "field");
+
+            let reconn_tick = poll_tick_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t0 + Duration::from_secs(4),
+                "2026-12-31T15:00:04Z",
+            );
+            assert_eq!(reconn_tick.lifecycle.unwrap().lifecycle, "reconnecting");
+
+            // Malformed / vanished pipe while Reconnecting stays stale rather than pretending Disconnected.
+            let lost_tick = poll_tick_with(
+                &state,
+                &empty_provider,
+                &pipe,
+                t0 + Duration::from_secs(6),
+                "2026-12-31T15:00:06Z",
+            );
+            let stale_snap = lost_tick.snapshot.unwrap();
+            assert!(stale_snap.freshness.stale);
+            assert_eq!(stale_snap.connection.lifecycle, "reconnecting");
+            assert_eq!(
+                stale_snap.connection.last_error.unwrap().code,
+                "INTERNAL_ERROR"
+            );
+        }
+
+        #[test]
+        fn auto_refresh_discovery_controls_background_polling_but_not_manual_refresh() {
+            struct StaticPipe;
+
+            impl PipeTransport for StaticPipe {
+                fn send(
+                    &self,
+                    _mode: PipeMode,
+                    _request: &ControlRequest,
+                ) -> Result<ControlResponse, ContractError> {
+                    Ok(ControlResponse::Status(crate::control::ControlStatus {
+                        state: ControlState::Disconnected,
+                        simulated: true,
+                        tunnel: None,
+                        last_error: None,
+                    }))
+                }
+            }
+
+            let pipe = StaticPipe;
+            let t0 = Instant::now();
+            let off = Mutex::new(BackendState::new(PipeMode::Simulation));
+            off.lock().unwrap().preferences.auto_refresh_discovery = false;
+            let provider_off = FakeProvider {
+                adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+            let _ = poll_tick_with(&off, &provider_off, &pipe, t0, "2026-12-31T16:00:00.000Z");
+            assert_eq!(provider_off.discover_calls.load(Ordering::Relaxed), 1);
+            let _ = poll_tick_with(
+                &off,
+                &provider_off,
+                &pipe,
+                t0 + Duration::from_secs(30),
+                "2026-12-31T16:00:30.000Z",
+            );
+            assert_eq!(
+                provider_off.discover_calls.load(Ordering::Relaxed),
+                1,
+                "disabled auto-refresh must not re-run background discovery"
+            );
+
+            let (snap, _, _) = query_snapshot_with(
+                &off,
+                &provider_off,
+                &pipe,
+                ipc::SnapshotRequest {
+                    window_seconds: Some(60),
+                },
+                true,
+                t0 + Duration::from_secs(31),
+                "2026-12-31T16:00:31.000Z",
+            )
+            .unwrap();
+            assert_eq!(provider_off.discover_calls.load(Ordering::Relaxed), 2);
+            assert_eq!(snap.paths.len(), 2);
+
+            let on = Mutex::new(BackendState::new(PipeMode::Simulation));
+            let provider_on = FakeProvider {
+                adapter_count: 2,
+                discover_calls: AtomicUsize::new(0),
+                probe_calls: AtomicUsize::new(0),
+                fail_discover: false,
+            };
+            let _ = poll_tick_with(&on, &provider_on, &pipe, t0, "2026-12-31T16:00:00.000Z");
+            assert_eq!(provider_on.discover_calls.load(Ordering::Relaxed), 1);
+            let _ = poll_tick_with(
+                &on,
+                &provider_on,
+                &pipe,
+                t0 + Duration::from_secs(2),
+                "2026-12-31T16:00:02.000Z",
+            );
+            assert_eq!(provider_on.discover_calls.load(Ordering::Relaxed), 1);
+            let _ = poll_tick_with(
+                &on,
+                &provider_on,
+                &pipe,
+                t0 + Duration::from_secs(6),
+                "2026-12-31T16:00:06.000Z",
+            );
+            assert_eq!(provider_on.discover_calls.load(Ordering::Relaxed), 2);
         }
     }
 }

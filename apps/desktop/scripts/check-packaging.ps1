@@ -55,7 +55,7 @@ foreach ($icon in $requiredIcons) {
 Check-Item -Name 'NSIS (makensis)' -Present ([bool]$makensis -or $nsisCached) -Detail ($(if ($makensis) { $makensis.Source } elseif ($nsisCached) { 'Cached under %LOCALAPPDATA%\tauri\NSIS' } else { 'Not installed locally; Tauri downloads or requires NSIS for .exe installer' }))
 Check-Item -Name 'WiX Toolset' -Present ([bool]($wix -or $candle) -or $wixCached) -Detail ($(if ($wix) { $wix.Source } elseif ($candle) { $candle.Source } elseif ($wixCached) { 'Cached under %LOCALAPPDATA%\tauri\WixTools*' } else { 'Not installed locally; Tauri downloads or requires WiX for .msi installer' }))
 Check-Item -Name 'src-tauri Cargo.lock' -Present (Test-Path (Join-Path $srcTauri 'Cargo.lock')) -Detail 'Committed; every build and license check uses --locked'
-Check-Item -Name 'OpenCode Rust IPC' -Present $false -Detail 'Unavailable until OpenCode publishes stable IPC v1 and wires src-tauri/src/lib.rs'
+Check-Item -Name 'Tauri Host IPC (PR 1-3)' -Present $true -Detail 'src-tauri links multilink-core and multilink-control; daemon settings/path IPC (CM-013) and G3 service remain pending'
 Check-Item -Name 'Code Signing Cert (G5)' -Present $false -Detail 'Pending G5 release approval; no certificateThumbprint configured in tauri.conf.json'
 
 Write-Output ""

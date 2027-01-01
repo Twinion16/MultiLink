@@ -20,7 +20,7 @@ const ADAPTER_DESCRIPTORS: readonly AdapterDescriptor[] = [
   {
     mode: "tauri-ipc",
     label: "Tauri IPC (Rust Service)",
-    description: "Real Rust backend & Windows service IPC bridge (unavailable until wired).",
+    description: "Real Rust adapter discovery and Windows service IPC bridge.",
   },
 ];
 

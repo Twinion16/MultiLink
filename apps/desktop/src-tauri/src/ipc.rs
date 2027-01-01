@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::net::{SocketAddrV4, SocketAddrV6};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,12 +45,42 @@ pub enum Ipv6Policy {
     AllowWithWarning,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
     Dark,
     Light,
     System,
+}
+
+pub const MIN_REFRESH_INTERVAL_MS: u32 = 500;
+pub const MAX_REFRESH_INTERVAL_MS: u32 = 30_000;
+
+impl PreferencesPatch {
+    pub fn validate(&self) -> Result<(), String> {
+        in_range(
+            "refresh_interval_ms",
+            self.refresh_interval_ms,
+            MIN_REFRESH_INTERVAL_MS,
+            MAX_REFRESH_INTERVAL_MS,
+        )
+    }
+}
+
+impl SettingsPatch {
+    /// True when the patch tries to change any daemon/tunnel/server/path/override setting
+    /// rather than only local UI preferences.
+    pub fn touches_backend_settings(&self) -> bool {
+        self.bonding_mode.is_some()
+            || self.policy.is_some()
+            || self.redundant_copies.is_some()
+            || self.reorder_timeout_ms.is_some()
+            || self.configured_inner_mtu.is_some()
+            || self.fallback_inner_mtu.is_some()
+            || self.ipv6_policy.is_some()
+            || self.server.is_some()
+            || self.adapter_overrides.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -206,6 +236,9 @@ impl Validate for SettingsPatch {
         in_range("reorder_timeout_ms", self.reorder_timeout_ms, 0, 64)?;
         in_range("configured_inner_mtu", self.configured_inner_mtu, 576, 1400)?;
         in_range("fallback_inner_mtu", self.fallback_inner_mtu, 576, 1400)?;
+        if let Some(prefs) = &self.preferences {
+            prefs.validate()?;
+        }
         let Some(server) = &self.server else {
             return Ok(());
         };
@@ -315,11 +348,43 @@ mod tests {
         assert_refused::<SettingsPatch>(json!({ "configured_inner_mtu": 575 }), "inner_mtu");
         assert_refused::<SettingsPatch>(json!({ "fallback_inner_mtu": 1401 }), "inner_mtu");
         assert_refused::<SettingsPatch>(json!({ "server": { "port": 0 } }), "port");
+        assert_refused::<SettingsPatch>(
+            json!({ "preferences": { "refresh_interval_ms": 499 } }),
+            "refresh_interval_ms",
+        );
+        assert_refused::<SettingsPatch>(
+            json!({ "preferences": { "refresh_interval_ms": 30001 } }),
+            "refresh_interval_ms",
+        );
+        assert!(
+            check::<SettingsPatch>(json!({ "preferences": { "refresh_interval_ms": 500 } }))
+                .is_ok()
+        );
+        assert!(
+            check::<SettingsPatch>(json!({ "preferences": { "refresh_interval_ms": 30000 } }))
+                .is_ok()
+        );
         assert_refused::<PathPreferencePatch>(
             json!({ "selector": "x", "data_limit_gb": 0 }),
             "data_limit_gb",
         );
         assert_refused::<PathPreferencePatch>(json!({ "selector": " " }), "selector");
+    }
+
+    #[test]
+    fn detects_backend_versus_preference_only_patches() {
+        let prefs_only: SettingsPatch = check(json!({
+            "preferences": { "theme": "light", "refresh_interval_ms": 2000 }
+        }))
+        .unwrap();
+        assert!(!prefs_only.touches_backend_settings());
+
+        let with_backend: SettingsPatch = check(json!({
+            "configured_inner_mtu": 1300,
+            "preferences": { "theme": "light" }
+        }))
+        .unwrap();
+        assert!(with_backend.touches_backend_settings());
     }
 
     #[test]

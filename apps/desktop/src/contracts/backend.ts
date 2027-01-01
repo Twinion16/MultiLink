@@ -249,6 +249,7 @@ export interface BackendCapabilities {
     secret_storage: boolean;
     live_analytics: boolean;
     diagnostic_export: boolean;
+    local_preferences?: boolean;
   };
   unavailable_reason: string | null;
 }
@@ -408,18 +409,21 @@ export interface PathPreference {
 }
 
 export interface AppSettings {
-  bonding_mode: "automatic" | "manual";
-  policy: SchedulingPolicy;
-  redundant_copies: number;
-  reorder_timeout_ms: number;
-  configured_inner_mtu: number;
-  fallback_inner_mtu: number;
-  ipv6_policy: "block_v1" | "allow_with_warning";
+  /** True when backend/daemon config is absent over pipe and only UI `preferences` persist locally. */
+  local_preferences_only?: boolean;
+  backend_config_reason?: string | null;
+  bonding_mode: "automatic" | "manual" | null;
+  policy: SchedulingPolicy | null;
+  redundant_copies: number | null;
+  reorder_timeout_ms: number | null;
+  configured_inner_mtu: number | null;
+  fallback_inner_mtu: number | null;
+  ipv6_policy: "block_v1" | "allow_with_warning" | null;
   server: {
-    host: string;
-    port: number;
-    server_public_key: string;
-    psk_configured: boolean;
+    host: string | null;
+    port: number | null;
+    server_public_key: string | null;
+    psk_configured: boolean | null;
   };
   adapter_overrides: Record<string, AdapterClass>;
   path_preferences: Record<string, PathPreference>;

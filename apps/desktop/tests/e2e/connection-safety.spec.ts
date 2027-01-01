@@ -85,10 +85,12 @@ test.describe("connection safety", () => {
     await page.clock.runFor(30_000);
     await expect(banner(page)).toContainText("LIVE FIELD (STALE)");
     await expect(header(page)).toContainText("Last known");
+    await expect(page.getByText("Telemetry stale — showing last known connection state")).toBeVisible();
     await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
 
     await backend.push("connected");
     await expect(banner(page)).toContainText("LIVE FIELD:");
+    await expect(page.getByText("Telemetry stale — showing last known connection state")).toHaveCount(0);
     await expect(page.getByTestId("combined-download-speed")).toHaveText("72.0");
   });
 

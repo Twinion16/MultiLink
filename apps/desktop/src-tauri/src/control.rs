@@ -2,7 +2,7 @@
 //! pipe owner verification, clear error classification, counter-rate math, and state joining.
 
 #[cfg(windows)]
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 #[cfg(windows)]
 use std::io::{self, ErrorKind};
 #[cfg(windows)]
@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use crate::model::{
-    AdapterClass, AggregateMetrics, AnalyticsSeries, BackendCapabilities, BackendFeatureFlags,
-    BondedPathView, ConnectDryRunPlan, ConnectionState, ContractError, DashboardSnapshot,
-    DiagnosticEvent, DiscoverySnapshot, DoctorReport, FreshnessMeta, InterfaceStatus, PathLabel,
-    PlannedAction, ProbeReport, SelectedPath, ServerStatus,
+    AdapterClass, AggregateMetrics, AnalyticsPathSample, AnalyticsSample, AnalyticsSeries,
+    BackendCapabilities, BackendFeatureFlags, BondedPathView, ConnectDryRunPlan, ConnectionState,
+    ContractError, DashboardSnapshot, DiagnosticEvent, DiscoverySnapshot, DoctorReport,
+    FreshnessMeta, InterfaceStatus, PathLabel, PlannedAction, ProbeReport, SelectedPath,
+    ServerStatus,
 };
 
 #[cfg(windows)]
@@ -29,6 +30,8 @@ pub use multilink_control::messages::{
 const HANDSHAKE_PROTOCOL: &str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 #[cfg(windows)]
 const MIN_RATE_SAMPLE_WINDOW: Duration = Duration::from_millis(50);
+#[cfg(windows)]
+const MAX_ANALYTICS_SAMPLES: usize = 960;
 #[cfg(windows)]
 const ERROR_PIPE_BUSY_RAW: i32 = 231;
 
@@ -317,6 +320,25 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         && !ip.is_multicast()
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone)]
+struct RecordedPathSample {
+    index: usize,
+    interface: Option<u32>,
+    name: String,
+    sample: AnalyticsPathSample,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone)]
+struct RecordedSample {
+    captured_at: Instant,
+    timestamp_utc: String,
+    aggregate_download_bps: Option<u64>,
+    aggregate_upload_bps: Option<u64>,
+    paths: Vec<RecordedPathSample>,
+}
+
 /// Tracks service contact, counter baselines for rate calculations, uptime, and stale detection.
 #[cfg(windows)]
 pub(crate) struct ServiceTracker {
@@ -327,8 +349,10 @@ pub(crate) struct ServiceTracker {
     last_error: Option<ContractError>,
     last_lifecycle: Option<&'static str>,
     connected_since: Option<(Instant, String)>,
+    reconnect_attempts: u32,
     counter_baseline: Option<CounterBaseline>,
     last_rates: Option<ComputedRates>,
+    analytics_samples: VecDeque<RecordedSample>,
 }
 
 #[cfg(windows)]
@@ -342,8 +366,140 @@ impl ServiceTracker {
             last_error: None,
             last_lifecycle: None,
             connected_since: None,
+            reconnect_attempts: 0,
             counter_baseline: None,
             last_rates: None,
+            analytics_samples: VecDeque::with_capacity(MAX_ANALYTICS_SAMPLES),
+        }
+    }
+
+    fn push_analytics_sample(&mut self, sample: RecordedSample) {
+        while self.analytics_samples.len() >= MAX_ANALYTICS_SAMPLES {
+            self.analytics_samples.pop_front();
+        }
+        self.analytics_samples.push_back(sample);
+    }
+
+    fn record_tunnel_analytics(&mut self, status: &ControlStatus, now: Instant, utc: &str) {
+        if let Some(tunnel) = &status.tunnel {
+            let rates = self.last_rates.as_ref();
+            let paths = tunnel
+                .paths
+                .iter()
+                .enumerate()
+                .map(|(idx, service_path)| {
+                    let has_live_health =
+                        service_path.interface.is_some() && service_path.health.is_some();
+                    RecordedPathSample {
+                        index: idx,
+                        interface: service_path.interface,
+                        name: service_path.name.clone(),
+                        sample: AnalyticsPathSample {
+                            throughput_bps: rates.and_then(|r| {
+                                r.path_upload_bps.get(&service_path.name).copied().flatten()
+                            }),
+                            latency_ms: has_live_health
+                                .then(|| service_path.rtt_us as f64 / 1_000.0),
+                            loss_pct: has_live_health
+                                .then(|| f64::from(service_path.loss_ppm) / 10_000.0),
+                            state: map_path_health(service_path),
+                        },
+                    }
+                })
+                .collect();
+            self.push_analytics_sample(RecordedSample {
+                captured_at: now,
+                timestamp_utc: utc.to_owned(),
+                aggregate_download_bps: rates.and_then(|r| r.download_bps),
+                aggregate_upload_bps: rates.and_then(|r| r.upload_bps),
+                paths,
+            });
+        } else if matches!(status.state, ControlState::Disconnected)
+            && self
+                .analytics_samples
+                .back()
+                .is_some_and(|s| !s.paths.is_empty())
+        {
+            self.push_analytics_sample(RecordedSample {
+                captured_at: now,
+                timestamp_utc: utc.to_owned(),
+                aggregate_download_bps: None,
+                aggregate_upload_bps: None,
+                paths: Vec::new(),
+            });
+        }
+    }
+
+    fn resolve_session_luids(&self, discovery: &DiscoverySnapshot) -> BTreeMap<String, String> {
+        let mut remembered = BTreeMap::new();
+        for recorded in &self.analytics_samples {
+            if recorded.paths.is_empty() {
+                remembered.clear();
+                continue;
+            }
+            for rp in &recorded.paths {
+                if let Some(if_idx) = rp.interface
+                    && let Some(adapter) = discovery.adapters.iter().find(|a| a.if_index == if_idx)
+                {
+                    remembered.insert(rp.name.clone(), adapter.luid.clone());
+                }
+            }
+        }
+        remembered
+    }
+
+    fn build_analytics_series(
+        &self,
+        now: Instant,
+        discovery: &DiscoverySnapshot,
+        path_labels: &mut BTreeMap<String, PathLabel>,
+        window_seconds: u32,
+    ) -> AnalyticsSeries {
+        let max_age = Duration::from_secs(u64::from(window_seconds));
+        let mut remembered_luids = BTreeMap::new();
+        let mut samples = Vec::new();
+        for recorded in &self.analytics_samples {
+            if recorded.paths.is_empty() {
+                remembered_luids.clear();
+            }
+            let age = now.saturating_duration_since(recorded.captured_at);
+            let mut per_path = BTreeMap::new();
+            for rp in &recorded.paths {
+                let resolved_luid = rp
+                    .interface
+                    .and_then(|if_idx| discovery.adapters.iter().find(|a| a.if_index == if_idx))
+                    .map(|a| {
+                        remembered_luids.insert(rp.name.clone(), a.luid.clone());
+                        a.luid.clone()
+                    });
+                if age > max_age {
+                    continue;
+                }
+                let key = resolved_luid
+                    .or_else(|| remembered_luids.get(&rp.name).cloned())
+                    .unwrap_or_else(|| format!("service-path-{}", rp.index));
+                path_labels.entry(key.clone()).or_insert_with(|| PathLabel {
+                    name: rp.name.clone(),
+                    adapter_class: AdapterClass::Other,
+                });
+                per_path.insert(key, rp.sample.clone());
+            }
+            if age > max_age {
+                continue;
+            }
+            let offset_s = -i64::try_from(age.as_secs()).unwrap_or(i64::MAX);
+            samples.push(AnalyticsSample {
+                timestamp_utc: recorded.timestamp_utc.clone(),
+                offset_s,
+                aggregate_download_bps: recorded.aggregate_download_bps,
+                aggregate_upload_bps: recorded.aggregate_upload_bps,
+                per_path,
+            });
+        }
+        AnalyticsSeries {
+            window_seconds,
+            path_labels: path_labels.clone(),
+            samples,
         }
     }
 
@@ -375,13 +531,21 @@ impl ServiceTracker {
                 if self.connected_since.is_none() {
                     self.connected_since = Some((now, utc.to_owned()));
                 }
+                self.reconnect_attempts = 0;
             }
-            ControlState::Disconnected
-            | ControlState::WaitingForNetwork
-            | ControlState::Connecting => {
+            ControlState::Disconnected => {
+                self.connected_since = None;
+                self.reconnect_attempts = 0;
+            }
+            ControlState::WaitingForNetwork | ControlState::Connecting => {
                 self.connected_since = None;
             }
-            ControlState::Reconnecting | ControlState::Disconnecting => {}
+            ControlState::Reconnecting => {
+                if self.last_lifecycle != Some("reconnecting") {
+                    self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
+                }
+            }
+            ControlState::Disconnecting => {}
         }
 
         if status.state == ControlState::Disconnected || status.tunnel.is_none() {
@@ -389,6 +553,7 @@ impl ServiceTracker {
         } else if let Some(tunnel) = &status.tunnel {
             self.update_rates(tunnel, now);
         }
+        self.record_tunnel_analytics(&status, now, utc);
 
         self.last_good_status = Some(status);
         self.last_good_at = Some(now);
@@ -475,6 +640,7 @@ impl ServiceTracker {
         &mut self,
         error: ContractError,
         now: Instant,
+        utc: &str,
     ) -> (Option<&'static str>, Option<&'static str>) {
         // Keep last_good_status only when a session was active or in progress so stale data
         // can be displayed honestly; clear everything when disconnected.
@@ -489,10 +655,36 @@ impl ServiceTracker {
             self.last_good_utc = None;
             self.connected_since = None;
             self.reset_rates();
+            if self
+                .analytics_samples
+                .back()
+                .is_some_and(|s| !s.paths.is_empty())
+            {
+                self.push_analytics_sample(RecordedSample {
+                    captured_at: now,
+                    timestamp_utc: utc.to_owned(),
+                    aggregate_download_bps: None,
+                    aggregate_upload_bps: None,
+                    paths: Vec::new(),
+                });
+            }
         } else {
             // Do not display stale throughput as live; reset delta baseline until service resumes.
-            let _ = now;
             self.reset_rates();
+            if self.last_error.is_none()
+                && self
+                    .analytics_samples
+                    .back()
+                    .is_some_and(|s| !s.paths.is_empty())
+            {
+                self.push_analytics_sample(RecordedSample {
+                    captured_at: now,
+                    timestamp_utc: utc.to_owned(),
+                    aggregate_download_bps: None,
+                    aggregate_upload_bps: None,
+                    paths: Vec::new(),
+                });
+            }
         }
 
         self.last_error = Some(error);
@@ -527,8 +719,9 @@ impl ServiceTracker {
                     tunnel_control: reachable,
                     wintun_routing: false,
                     secret_storage: false,
-                    live_analytics: false,
-                    diagnostic_export: false,
+                    live_analytics: reachable,
+                    diagnostic_export: true,
+                    local_preferences: true,
                 },
                 unavailable_reason: if status.simulated {
                     Some(
@@ -554,7 +747,8 @@ impl ServiceTracker {
                         wintun_routing: false,
                         secret_storage: false,
                         live_analytics: false,
-                        diagnostic_export: false,
+                        diagnostic_export: true,
+                        local_preferences: true,
                     },
                     unavailable_reason: Some(
                         err.as_ref()
@@ -581,8 +775,9 @@ impl ServiceTracker {
                         tunnel_control: true,
                         wintun_routing: !simulated,
                         secret_storage: false,
-                        live_analytics: false,
-                        diagnostic_export: false,
+                        live_analytics: true,
+                        diagnostic_export: true,
+                        local_preferences: true,
                     },
                     unavailable_reason: if simulated {
                         Some("Service reported simulated mode.".into())
@@ -607,7 +802,8 @@ impl ServiceTracker {
                         wintun_routing: !status.simulated,
                         secret_storage: false,
                         live_analytics: false,
-                        diagnostic_export: false,
+                        diagnostic_export: true,
+                        local_preferences: true,
                     },
                     unavailable_reason: Some(err.message.clone()),
                 }
@@ -626,7 +822,8 @@ impl ServiceTracker {
                     wintun_routing: false,
                     secret_storage: false,
                     live_analytics: false,
-                    diagnostic_export: false,
+                    diagnostic_export: true,
+                    local_preferences: true,
                 },
                 unavailable_reason: Some(
                     err.as_ref()
@@ -654,6 +851,7 @@ impl ServiceTracker {
     ) -> DashboardSnapshot {
         let Some(status) = &self.last_good_status else {
             return self.build_unavailable_service_snapshot(
+                now,
                 discovery,
                 doctor,
                 probes,
@@ -724,6 +922,7 @@ impl ServiceTracker {
         let mut standby_paths = 0usize;
 
         if let Some(tunnel) = &status.tunnel {
+            let remembered_luids = self.resolve_session_luids(&discovery);
             for (idx, service_path) in tunnel.paths.iter().enumerate() {
                 let adapter = service_path
                     .interface
@@ -741,6 +940,7 @@ impl ServiceTracker {
 
                 let luid = adapter
                     .map(|a| a.luid.clone())
+                    .or_else(|| remembered_luids.get(&service_path.name).cloned())
                     .unwrap_or_else(|| format!("service-path-{idx}"));
                 let adapter_class = adapter
                     .map(|a| a.classification.class)
@@ -938,6 +1138,8 @@ impl ServiceTracker {
             .clone()
             .unwrap_or_else(|| discovery.timestamp_utc.clone());
 
+        let analytics =
+            self.build_analytics_series(now, &discovery, &mut path_labels, window_seconds);
         DashboardSnapshot {
             evidence_source,
             freshness: FreshnessMeta {
@@ -955,7 +1157,7 @@ impl ServiceTracker {
                 session_id: None,
                 connected_since_utc,
                 uptime_seconds,
-                reconnect_attempts: 0,
+                reconnect_attempts: self.reconnect_attempts,
                 last_error,
             },
             server,
@@ -964,11 +1166,7 @@ impl ServiceTracker {
             discovery: Some(discovery),
             doctor,
             probes,
-            analytics: AnalyticsSeries {
-                window_seconds,
-                path_labels,
-                samples: Vec::new(),
-            },
+            analytics,
             events,
         }
     }
@@ -976,6 +1174,7 @@ impl ServiceTracker {
     #[allow(clippy::too_many_arguments)]
     fn build_unavailable_service_snapshot(
         &self,
+        now: Instant,
         discovery: DiscoverySnapshot,
         doctor: Option<DoctorReport>,
         probes: Option<ProbeReport>,
@@ -993,6 +1192,10 @@ impl ServiceTracker {
             sequence,
             window_seconds,
         );
+        if let Some(disc) = &snap.discovery {
+            let mut labels = snap.analytics.path_labels.clone();
+            snap.analytics = self.build_analytics_series(now, disc, &mut labels, window_seconds);
+        }
         if self.mode.is_simulation() {
             snap.evidence_source = "simulated";
             snap.freshness.note = Some(
@@ -1302,6 +1505,19 @@ mod tests {
 
             let mut tracker = ServiceTracker::new(PipeMode::Simulation);
             let t0 = Instant::now();
+            // Startup has zero fabricated analytics history before real samples arrive.
+            let initial_snap = tracker.build_snapshot(
+                t0,
+                fake_discovery(),
+                None,
+                None,
+                Vec::new(),
+                "inst-0".into(),
+                0,
+                60,
+            );
+            assert!(initial_snap.analytics.samples.is_empty());
+
             tracker.record_status(
                 ControlStatus {
                     state: ControlState::Connected,
@@ -1419,6 +1635,21 @@ mod tests {
             assert_eq!(snap2.aggregate.combined_bps, Some(32_000));
             assert_eq!(snap2.paths[0].upload_bps, Some(4_800));
             assert_eq!(snap2.paths[0].download_bps, None);
+            assert!(tracker.capabilities().features.live_analytics);
+            assert_eq!(snap2.analytics.samples.len(), 2);
+            assert_eq!(snap2.analytics.samples[0].aggregate_upload_bps, None);
+            assert_eq!(snap2.analytics.samples[1].aggregate_upload_bps, Some(8_000));
+            assert_eq!(
+                snap2.analytics.samples[1].aggregate_download_bps,
+                Some(24_000)
+            );
+            let path_sample = snap2.analytics.samples[1]
+                .per_path
+                .get("0x000000000000000C")
+                .expect("sample mapped to adapter_luid");
+            assert_eq!(path_sample.throughput_bps, Some(4_800));
+            assert_eq!(path_sample.latency_ms, Some(30.0));
+            assert_eq!(path_sample.state, "ready");
 
             // Counter reset (< prev bytes) must emit None instead of overflow/spike.
             let t2 = t1 + Duration::from_secs(1);
@@ -1462,6 +1693,8 @@ mod tests {
             assert_eq!(snap3.aggregate.upload_bps, None);
             assert_eq!(snap3.aggregate.download_bps, None);
             assert_eq!(snap3.paths[0].upload_bps, None);
+            assert_eq!(snap3.analytics.samples[2].aggregate_upload_bps, None);
+            assert_eq!(snap3.analytics.samples[2].aggregate_download_bps, None);
 
             // Service outage while active marks last data stale and hides live rates.
             let t3 = t2 + Duration::from_millis(2500);
@@ -1471,6 +1704,7 @@ mod tests {
                     &io::Error::from(ErrorKind::BrokenPipe),
                 ),
                 t3,
+                "2026-12-31T12:00:04.500Z",
             );
             let stale_snap = tracker.build_snapshot(
                 t3,
@@ -1487,6 +1721,213 @@ mod tests {
             assert_eq!(stale_snap.aggregate.upload_bps, None);
             assert_eq!(stale_snap.paths[0].srtt_ms, None);
             assert!(!tracker.capabilities().features.tunnel_control);
+            assert!(!tracker.capabilities().features.live_analytics);
+            // 3 status samples + 1 gap sample; narrow 2s window retains only t2 & t3.
+            assert_eq!(stale_snap.analytics.samples.len(), 4);
+            let gap = stale_snap.analytics.samples.last().unwrap();
+            assert_eq!(gap.aggregate_upload_bps, None);
+            assert!(gap.per_path.is_empty());
+            let narrow = tracker.build_snapshot(
+                t3,
+                fake_discovery(),
+                None,
+                None,
+                Vec::new(),
+                "inst-1".into(),
+                5,
+                2,
+            );
+            assert_eq!(narrow.analytics.samples.len(), 1);
+
+            // Simulated disconnect inserts a null-rate gap boundary, and restart begins empty.
+            let t4 = t3 + Duration::from_secs(1);
+            tracker.record_status(
+                ControlStatus {
+                    state: ControlState::Disconnected,
+                    simulated: true,
+                    tunnel: Some(ControlTunnel {
+                        server: "127.0.0.1:51820".parse().unwrap(),
+                        address: "10.77.0.2".parse().unwrap(),
+                        dns: "9.9.9.9".parse().unwrap(),
+                        mtu: 1400,
+                        sent_bytes: 50,
+                        received_bytes: 100,
+                        paths: Vec::new(),
+                        last_problem: None,
+                    }),
+                    last_error: None,
+                },
+                t4,
+                "2026-12-31T12:00:05.500Z",
+            );
+            let t5 = t4 + Duration::from_secs(1);
+            tracker.record_status(
+                ControlStatus {
+                    state: ControlState::Disconnected,
+                    simulated: true,
+                    tunnel: None,
+                    last_error: None,
+                },
+                t5,
+                "2026-12-31T12:00:06.500Z",
+            );
+            let after_disc = tracker.build_snapshot(
+                t5,
+                fake_discovery(),
+                None,
+                None,
+                Vec::new(),
+                "inst-1".into(),
+                6,
+                60,
+            );
+            assert_eq!(after_disc.connection.lifecycle, "disconnected");
+            assert_eq!(after_disc.evidence_source, "simulated");
+            let restarted = ServiceTracker::new(PipeMode::Simulation);
+            assert!(
+                restarted
+                    .build_snapshot(
+                        t5,
+                        fake_discovery(),
+                        None,
+                        None,
+                        Vec::new(),
+                        "inst-2".into(),
+                        1,
+                        60
+                    )
+                    .analytics
+                    .samples
+                    .is_empty()
+            );
+
+            // Reconnect attempts increment on entering Reconnecting and reset on Connected/Disconnected,
+            // and temporary unplug (interface: None) retains adapter LUID continuity in analytics.
+            let mut active = ServiceTracker::new(PipeMode::Service);
+            let s0 = Instant::now();
+            active.record_status(
+                ControlStatus {
+                    state: ControlState::Connected,
+                    simulated: false,
+                    tunnel: Some(ControlTunnel {
+                        server: "203.0.113.20:51820".parse().unwrap(),
+                        address: "10.77.0.2".parse().unwrap(),
+                        dns: "9.9.9.9".parse().unwrap(),
+                        mtu: 1400,
+                        sent_bytes: 5_000,
+                        received_bytes: 10_000,
+                        paths: vec![ControlPath {
+                            name: "Phone 1".into(),
+                            backup: false,
+                            interface: Some(12),
+                            health: Some("ready".into()),
+                            rtt_us: 15_000,
+                            loss_ppm: 0,
+                            sent_bytes: 5_000,
+                        }],
+                        last_problem: None,
+                    }),
+                    last_error: None,
+                },
+                s0,
+                "2027-01-01T10:00:00.000Z",
+            );
+            let s1 = s0 + Duration::from_secs(1);
+            active.record_status(
+                ControlStatus {
+                    state: ControlState::Reconnecting,
+                    simulated: false,
+                    tunnel: Some(ControlTunnel {
+                        server: "203.0.113.20:51820".parse().unwrap(),
+                        address: "10.77.0.2".parse().unwrap(),
+                        dns: "9.9.9.9".parse().unwrap(),
+                        mtu: 1400,
+                        sent_bytes: 200, // Counter reset during reconnect!
+                        received_bytes: 100,
+                        paths: vec![ControlPath {
+                            name: "Phone 1".into(),
+                            backup: false,
+                            interface: None, // Unplugged temporarily
+                            health: None,
+                            rtt_us: 0,
+                            loss_ppm: 0,
+                            sent_bytes: 200,
+                        }],
+                        last_problem: None,
+                    }),
+                    last_error: None,
+                },
+                s1,
+                "2027-01-01T10:00:01.000Z",
+            );
+            let rec_snap = active.build_snapshot(
+                s1,
+                fake_discovery(),
+                None,
+                None,
+                Vec::new(),
+                "inst-rec".into(),
+                2,
+                60,
+            );
+            assert_eq!(rec_snap.evidence_source, "field");
+            assert_eq!(rec_snap.connection.lifecycle, "reconnecting");
+            assert_eq!(rec_snap.connection.reconnect_attempts, 1);
+            assert_eq!(rec_snap.aggregate.upload_bps, None);
+            assert_eq!(rec_snap.aggregate.download_bps, None);
+            assert_eq!(rec_snap.paths[0].adapter_luid, "0x000000000000000C");
+            assert!(
+                rec_snap
+                    .analytics
+                    .samples
+                    .iter()
+                    .all(|sample| sample.per_path.contains_key("0x000000000000000C")),
+                "temporary interface drop should preserve adapter LUID key in analytics"
+            );
+
+            // Second sample after counter reset measures delta from 200/100 rather than spiking.
+            let s2 = s1 + Duration::from_secs(1);
+            active.record_status(
+                ControlStatus {
+                    state: ControlState::Connected,
+                    simulated: false,
+                    tunnel: Some(ControlTunnel {
+                        server: "203.0.113.20:51820".parse().unwrap(),
+                        address: "10.77.0.2".parse().unwrap(),
+                        dns: "9.9.9.9".parse().unwrap(),
+                        mtu: 1400,
+                        sent_bytes: 1_200,
+                        received_bytes: 2_100,
+                        paths: vec![ControlPath {
+                            name: "Phone 1".into(),
+                            backup: false,
+                            interface: Some(12),
+                            health: Some("ready".into()),
+                            rtt_us: 14_000,
+                            loss_ppm: 0,
+                            sent_bytes: 1_200,
+                        }],
+                        last_problem: None,
+                    }),
+                    last_error: None,
+                },
+                s2,
+                "2027-01-01T10:00:02.000Z",
+            );
+            let recovered_snap = active.build_snapshot(
+                s2,
+                fake_discovery(),
+                None,
+                None,
+                Vec::new(),
+                "inst-rec".into(),
+                3,
+                60,
+            );
+            assert_eq!(recovered_snap.connection.lifecycle, "connected");
+            assert_eq!(recovered_snap.connection.reconnect_attempts, 0);
+            assert_eq!(recovered_snap.aggregate.upload_bps, Some(8_000));
+            assert_eq!(recovered_snap.aggregate.download_bps, Some(16_000));
         }
 
         #[test]

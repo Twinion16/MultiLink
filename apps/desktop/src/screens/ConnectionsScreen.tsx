@@ -55,15 +55,14 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
 
   const paths = snapshot?.paths ?? [];
   const wanPaths = paths.filter((p) => p.bonding_state !== "excluded");
+  const localPrefsOnly = Boolean(settings?.local_preferences_only);
   const discoveryUnavailable =
     snapshot?.evidence_source === "unavailable" || !capabilities?.features.discovery;
   const tunnelUnavailable = snapshot?.connection.lifecycle === "unavailable";
   const isDisconnected = snapshot?.connection.lifecycle === "disconnected";
   const canDiscovery = Boolean(capabilities?.features.discovery) && !discoveryUnavailable;
-  const canModifyPaths =
-    Boolean(capabilities?.features.tunnel_control) &&
-    !discoveryUnavailable &&
-    !tunnelUnavailable;
+  const tunnelControl = Boolean(capabilities?.features.tunnel_control) && !tunnelUnavailable;
+  const canModifyPaths = !localPrefsOnly && tunnelControl && !discoveryUnavailable;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -189,6 +188,17 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
           busy={loading}
           onRecheck={() => void recheckBackend()}
         />
+      ) : paths.length === 0 ? (
+        <Panel>
+          <PanelBody className="py-10 text-center space-y-3">
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              No network interfaces discovered
+            </p>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Connect Wi-Fi, Ethernet, or USB tethering and click Refresh Discovery.
+            </p>
+          </PanelBody>
+        </Panel>
       ) : filtered.length === 0 ? (
         <Panel>
           <PanelBody className="py-10 text-center space-y-3">
@@ -236,7 +246,19 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
               role="status"
               className="rounded-lg border border-[color-mix(in_srgb,var(--status-warn)_40%,transparent)] bg-[var(--status-warn-soft)] px-4 py-2.5 text-xs text-[var(--text-primary)]"
             >
-              <strong>Read-only paths:</strong> Active backend lacks tunnel control capability — path toggles, backup mode, and priority edits are disabled.
+              {tunnelControl && localPrefsOnly ? (
+                <>
+                  <strong>Path edits unavailable via service pipe:</strong>{" "}
+                  The MultiLink service pipe exposes <span className="font-mono">Status</span>,{" "}
+                  <span className="font-mono">Plan</span>, <span className="font-mono">Connect</span>, and{" "}
+                  <span className="font-mono">Disconnect</span> only — path selection, backup flags, and priority ranks must be configured in{" "}
+                  <span className="font-mono">client.toml</span> (<span className="font-mono">CM-013</span>).
+                </>
+              ) : (
+                <>
+                  <strong>Read-only paths:</strong> Active backend lacks tunnel control capability — path toggles, backup mode, and priority edits are disabled.
+                </>
+              )}
             </div>
           ) : null}
           {wanPaths.length === 0 ? (
@@ -442,7 +464,9 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
                         <TooltipContent>
                           {canModifyPaths
                             ? "Backup paths stay idle until all primary paths are unavailable."
-                            : "Backup selection disabled until backend supports tunnel control."}
+                            : localPrefsOnly
+                              ? "Per-path backup configuration is managed in client.toml (unavailable via pipe)."
+                              : "Backup selection disabled until backend supports tunnel control."}
                         </TooltipContent>
                       </Tooltip>
                     </div>

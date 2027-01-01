@@ -56,6 +56,7 @@ export function DiagnosticsScreen() {
         ["Secret Storage", capabilities.features.secret_storage],
         ["Live Analytics", capabilities.features.live_analytics],
         ["Bundle Export", capabilities.features.diagnostic_export],
+        ["Local Preferences", Boolean(capabilities.features.local_preferences)],
       ] as const)
     : [];
 
@@ -335,6 +336,10 @@ export function DiagnosticsScreen() {
           {!snapshot.discovery ? (
             <div className="p-6 text-center text-xs text-[var(--text-muted)]">
               Discovery results unavailable.
+            </div>
+          ) : snapshot.discovery.adapters.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+              No Windows adapters reported in discovery snapshot.
             </div>
           ) : (
             <div className="overflow-x-auto">

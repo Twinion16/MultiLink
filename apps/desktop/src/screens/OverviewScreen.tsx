@@ -46,6 +46,7 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
   });
 
   const isUnavailable = connection.lifecycle === "unavailable";
+  const isStale = !isUnavailable && freshness.stale;
   const isError = connection.lifecycle === "error";
   const isZeroWan = !isUnavailable && !isError && visiblePaths.length === 0;
   const isDisconnected = connection.lifecycle === "disconnected";
@@ -74,6 +75,18 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
             </span>
           </PanelHeader>
           <PanelBody className="space-y-5">
+            {isStale ? (
+              <StateNotice
+                tone="warn"
+                role="status"
+                title="Telemetry stale — showing last known connection state"
+                detail={
+                  freshness.note ??
+                  "Live updates from the MultiLink service stopped arriving. Speeds and RTT are withheld (—) until fresh metrics arrive."
+                }
+              />
+            ) : null}
+
             {isUnavailable ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[color-mix(in_srgb,var(--status-error)_35%,transparent)] bg-[var(--status-error-soft)] p-4 text-sm">
                 <div>

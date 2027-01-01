@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
     }
   },
   "bundle": {
@@ -33,7 +33,7 @@
     "license": "MIT OR Apache-2.0",
     "category": "Utility",
     "shortDescription": "Windows 11 multi-WAN internet bonding desktop shell",
-    "longDescription": "MultiLink desktop application shell for monitoring and configuring multi-WAN internet bonding once paired with OpenCode's Rust networking backend.",
+    "longDescription": "MultiLink desktop application for inspecting adapters, diagnostics, and controlling multi-WAN internet bonding over the Windows service.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

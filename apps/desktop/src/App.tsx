@@ -98,6 +98,7 @@ const NAV_ITEMS: Array<{
 
 function DesktopShell() {
   const [activeScreen, setActiveScreen] = useState<ScreenId>("overview");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const {
     adapterMode,
     adapterDescriptors,
@@ -165,8 +166,24 @@ function DesktopShell() {
     const a = document.createElement("a");
     a.href = url;
     a.download = diagnosticsPreview.filename;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleCopyDiagnostics = async () => {
+    if (!diagnosticsPreview) return;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(diagnosticsPreview.json_preview);
+      setCopyStatus("copied");
+      window.setTimeout(() => setCopyStatus("idle"), 2500);
+    } catch {
+      setCopyStatus("failed");
+    }
   };
 
   const bannerClasses =
@@ -506,6 +523,15 @@ function DesktopShell() {
 
           {connectPlan ? (
             <div className="space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={connectPlan.simulated_only ? "warn" : "info"}>
+                  {connectPlan.simulated_only
+                    ? "Simulation Only (No Windows Changes)"
+                    : connectPlan.requires_elevation
+                      ? "Privileged Windows Service Plan"
+                      : "Dry-Run Plan"}
+                </Badge>
+              </div>
               {connectPlan.warnings.map((w, idx) => (
                 <div
                   key={idx}
@@ -573,7 +599,12 @@ function DesktopShell() {
       {/* Redacted Diagnostic Bundle Preview Modal (FR-072) */}
       <Dialog
         open={Boolean(diagnosticsPreview)}
-        onOpenChange={(open) => !open && closeDiagnosticsPreview()}
+        onOpenChange={(open) => {
+          if (!open) {
+            setCopyStatus("idle");
+            closeDiagnosticsPreview();
+          }
+        }}
       >
         <DialogContent className="w-[min(94vw,680px)]">
           <DialogHeader>
@@ -601,18 +632,23 @@ function DesktopShell() {
             </div>
           ) : null}
 
-          <DialogFooter>
+          <DialogFooter className="items-center">
+            {copyStatus === "copied" ? (
+              <span role="status" className="mr-auto text-xs text-[var(--status-ok)]">
+                Copied redacted JSON to clipboard.
+              </span>
+            ) : copyStatus === "failed" ? (
+              <span role="status" className="mr-auto text-xs text-[var(--status-warn)]">
+                Clipboard blocked — use Download JSON instead.
+              </span>
+            ) : null}
             <Button
               variant="outline"
               size="sm"
-              onClick={() => {
-                if (diagnosticsPreview) {
-                  void navigator.clipboard?.writeText(diagnosticsPreview.json_preview);
-                }
-              }}
+              onClick={() => void handleCopyDiagnostics()}
             >
               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Copy JSON</span>
+              <span>{copyStatus === "copied" ? "Copied JSON" : "Copy JSON"}</span>
             </Button>
             <Button size="sm" onClick={handleDownloadDiagnostics}>
               <Download className="h-3.5 w-3.5" aria-hidden="true" />

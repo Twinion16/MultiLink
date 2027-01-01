@@ -1,7 +1,7 @@
 # MILESTONES — MultiLink
 
-**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code and deterministic simulation implemented and locally verified, M2 review/fuzz-smoke gaps open
-**Last updated:** 2026-12-29
+**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code and deterministic simulation implemented and locally verified, M2 review/fuzz-smoke gaps open; M3 local Linux integration met locally; M4 code written and simulated (never run on Windows, needs G3); M5 deployment and test plan drafted (needs G4); M6 desktop application v0.9 unprivileged integration and hardening in PR #39 draft — **NOT COMPLETE** (exit criteria 1–4 partly met, criterion 5 blocked on G3/G4, criterion 6 met)
+**Last updated:** 2027-01-01
 **Purpose:** Define what each milestone delivers, how it is verified, and what is explicitly out of scope.
 
 A milestone is complete only when its exit criteria are met and the evidence is recorded. Compiling code is not a milestone.
@@ -29,7 +29,7 @@ A milestone is complete only when its exit criteria are met and the evidence is 
 | **M3** | v0.1 | Local Linux server integration | 8–12 d | — | Exit criteria met locally; in review |
 | **M4** | v0.2-alpha | Wintun, routes, DNS, Windows service | 10–16 d | G3 | Code written and simulated; never run on Windows, needs G3 |
 | **M5** | v0.2 | VPS and two-phone field validation | 6–10 d | G4 | Not started |
-| **M6** | v0.9 | Desktop application | 8–14 d | — | In progress: UI merged; not connected to the engine |
+| **M6** | v0.9 | Desktop application | 8–14 d | G3, G4 (exit) | **In progress (NOT COMPLETE):** Unprivileged Tauri 2 host wired to `multilink-core` + `multilink-control` (`Status`/`Plan`/`Connect`/`Disconnect`), local prefs & redacted diagnostics (PR #39 draft); §9.2 criteria 1–4 partly met, 5 blocked (G3/G4), 6 met |
 | **M7** | v1.0 | Hardening, installer, release | 8–12 d | **G5** | Not started |
 
 Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 15–20% contingency and post-release hardening.
@@ -326,19 +326,21 @@ Total: **58–92 engineer-days** (≈3–4.5 months solo full-time), excluding 1
 
 ### 9.2 Exit criteria
 
-- [ ] User can connect/disconnect from the UI.
-- [ ] Live stats match service metrics; stale/simulated data is labeled.
-- [ ] Privileged changes show a summary and require confirmation.
-- [ ] Secrets never appear in logs, UI, or diagnostic bundles.
-- [ ] A new user can go from "phones connected" to "bonded" in under two minutes after setup.
-- [ ] No fake speed/security claims.
+> **M6 Acceptance Status (2027-01-01, PR #39 draft — NOT COMPLETE):** Unprivileged desktop integration, local preferences, runtime analytics, pipe ownership/lifecycle mapping, redacted diagnostics preview, navigation/CSP hardening, and simulation verification are implemented and verified locally/CI; Criteria 1–4 are **PARTLY MET** (live service/Wintun/field execution awaits G3/G4), Criterion 5 is **BLOCKED** (requires G3 + two phones/G4), and Criterion 6 is **MET**.
+
+- [ ] User can connect/disconnect from the UI. *(PARTLY MET: `ml_plan_connect`/`ml_connect`/`ml_disconnect` wired to `multilink-control` and verified via fake transport, real `multilink_control::pipe::Server`, Playwright mocked IPC, and `multilinkd simulate`; real service tunnel connection blocked on G3/G4 and `CM-015` loopback plan refusal.)*
+- [ ] Live stats match service metrics; stale/simulated data is labeled. *(PARTLY MET: unit conversions, reset-safe delta throughput, `reconnect_attempts`, runtime-only analytics, stale `Last known` / `OverviewScreen` warnings, and `SIMULATED`/`LOCAL (READ-ONLY)`/`LOCAL (SHARED UPLINK)`/`LIVE FIELD` labels verified locally; real field stats & `CM-014` per-path RX/`session_id`/server RTT/overhead ratios remain `null`/blocked on G3/G4 & OpenCode pipe v2.)*
+- [ ] Privileged changes show a summary and require confirmation. *(PARTLY MET: fresh `ml_plan_connect` dry-run modal with single-use `plan_id`, path list, planned actions, rollback summary, and explicit Cancel safety verified locally and in `--simulation`; executing privileged Wintun/route actions in `multilinkd` blocked on G3.)*
+- [ ] Secrets never appear in logs, UI, or diagnostic bundles. *(PARTLY MET: unprivileged UI/IPC/logs/exports never transport raw PSKs/keys and `redact.rs` scrubs keys, PSKs, `server_public_key`, tokens, auth headers, MACs, IPs, LUIDs, `{GUID}`s, PnP identifiers, SSIDs, personal names, secret paths, and malformed inputs cleanly; verifying live privileged daemon/G3 tunnel logs waits for G3.)*
+- [ ] A new user can go from "phones connected" to "bonded" in under two minutes after setup. *(BLOCKED on G3 Wintun/service install and G4 physical two-phone + VPS deployment.)*
+- [x] No fake speed/security claims. *(MET: production builds exclude demo data via `import.meta.env.DEV` verified by `bundle.spec.ts`; unmeasured metrics render `null`/`—`; unavailable pipe settings & per-path controls stay disabled and refuse with `NOT_IMPLEMENTED`; mode banners remain honest.)*
 
 ### 9.3 Evidence
 
-- UI screenshots with real (not fabricated) data.
-- Usability notes.
-- Diagnostic bundle sample (redacted).
-- Test output.
+- UI screenshots with synthetic/redacted/simulated labels only (`apps/desktop/docs/screenshots/`).
+- Usability notes ([`apps/desktop/README.md`](apps/desktop/README.md)), reconciled test matrix ([`apps/desktop/docs/INTEGRATION_TEST_PLAN.md`](apps/desktop/docs/INTEGRATION_TEST_PLAN.md)), contract & mismatch register ([`docs/UI_BACKEND_CONTRACT.md`](docs/UI_BACKEND_CONTRACT.md), [`apps/desktop/docs/CONTRACT_MISMATCHES.md`](apps/desktop/docs/CONTRACT_MISMATCHES.md)).
+- Diagnostic bundle sample & adversarial redaction tests (`apps/desktop/src-tauri/src/redact.rs`, `tests/smoke/host.spec.ts`).
+- Desktop unit, Playwright, Tauri Rust host, and `--simulation` test outputs (G3/G4 real-world tests blocked).
 
 ### 9.4 Non-goals
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_DEMO_SETTINGS } from "@/adapters/demo-data";
+import { resolveThemePreference } from "@/context/AppStateContext";
 import { applySettingsPatch, diffSettings, validateSettingsPatch } from "@/lib/settings";
 
 const base = DEFAULT_DEMO_SETTINGS;
@@ -58,5 +59,54 @@ describe("settings validation", () => {
 
   it("does not block an unrelated edit because of a key that was already stored", () => {
     expect(check({ configured_inner_mtu: 1300 })).toBeNull();
+  });
+
+  it("allows local preference edits when daemon/server fields are null", () => {
+    const localOnlyBase = {
+      ...base,
+      local_preferences_only: true,
+      backend_config_reason: "Pipe exposes only Status, Plan, Connect, Disconnect.",
+      bonding_mode: null,
+      policy: null,
+      redundant_copies: null,
+      reorder_timeout_ms: null,
+      configured_inner_mtu: null,
+      fallback_inner_mtu: null,
+      ipv6_policy: null,
+      server: { host: null, port: null, server_public_key: null, psk_configured: null },
+      adapter_overrides: {},
+      path_preferences: {},
+    };
+    const next = {
+      ...localOnlyBase,
+      preferences: { ...localOnlyBase.preferences, theme: "light" as const, refresh_interval_ms: 2500 },
+    };
+    const patch = diffSettings(localOnlyBase, next);
+    expect(patch).toEqual({
+      preferences: { theme: "light", refresh_interval_ms: 2500 },
+    });
+    expect(validateSettingsPatch(patch, applySettingsPatch(localOnlyBase, patch))).toBeNull();
+
+    const invalidInterval = {
+      ...localOnlyBase,
+      preferences: { ...localOnlyBase.preferences, refresh_interval_ms: 250 },
+    };
+    expect(
+      validateSettingsPatch(diffSettings(localOnlyBase, invalidInterval), invalidInterval),
+    ).toMatch(/500 and 30000/);
+
+    const sysTheme = {
+      ...localOnlyBase,
+      preferences: { ...localOnlyBase.preferences, theme: "system" as const },
+    };
+    const sysPatch = diffSettings(localOnlyBase, sysTheme);
+    expect(sysPatch).toEqual({ preferences: { theme: "system" } });
+    expect(validateSettingsPatch(sysPatch, sysTheme)).toBeNull();
+  });
+
+  it("resolves system theme preference safely with fallback", () => {
+    expect(resolveThemePreference("dark")).toBe("dark");
+    expect(resolveThemePreference("light")).toBe("light");
+    expect(resolveThemePreference("system")).toBe("dark");
   });
 });
