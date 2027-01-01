@@ -4,6 +4,14 @@ One place to see what works, what is broken and what comes next. Update it after
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
+## Windows client to Linux server — local Kali WSL2 transport integration (draft PR)
+
+- **GitHub Actions Linux server artifact:** Added [`.github/workflows/linux-server-binary.yml`](.github/workflows/linux-server-binary.yml) (`ubuntu-latest`, Rust 1.100.0, `cargo build --locked --release -p multilink-server`) to produce the Linux x86_64 ELF binary without installing a Rust toolchain inside Kali WSL2 (`ldd` Debian GLIBC 2.42 runs the Ubuntu 24.04 binary directly).
+- **Real cross-platform UDP + TUN verification ([`crates/multilink-client/tests/windows_linux_wsl.rs`](crates/multilink-client/tests/windows_linux_wsl.rs)):**
+  - **Windows `multilink-client` crate -> Kali `multilink-server`:** Using Windows DPAPI secrets, `Settings::load`, real `Adapters` discovery (`vEthernet (WSL)`), and Win32 `IP_UNICAST_IF` / `SO_RCVBUF` sockets, the Windows client connected over the private Hyper-V WSL switch (`172.21.80.1` -> `172.21.85.57:51820`), completed Noise `IKpsk2` + `PATH_ACK`, sent encrypted IPv4 ICMP Echo Requests into Kali's real `/dev/net/tun` interface (`mlwin0`, `10.77.0.1/24`), received 6/6 Linux-kernel ICMP Echo Replies back on Windows, and cleaned up on `SESSION_CLOSE` (**local**, single PC, `FakeDevice` on Windows).
+  - **Two separately bound Windows sockets (`UdpClient::from_sockets`) -> Kali `multilink-server`:** Two distinct local UDP ports on `172.21.80.1` split 10 encrypted ICMP Echo Requests 5/5 across both sockets, verified replay protection (`replayed_packets >= 1` in Kali `status.json`), survived blackholing one UDP port to `Dead` and recovered it back to `Ready` (resuming traffic across both paths after exhausting the remaining WDRR deficit quantum), and automatically reconnected with fresh sessions across both graceful `SIGTERM` and abrupt `SIGKILL` server restarts (**local**, two logical UDP sockets on the same virtual switch; not two independent physical uplinks).
+- Checked only by its author; PR #43 remains separate on `feat/m3-server-integration`. G3, G4 and G5 are not approved.
+
 ## M4 — the journal can always record a refusal (draft PR)
 
 On Windows the journal sometimes could not replace an intent with a refusal: error 5, access denied. One test failed in 4 to 12 of 100 runs because of it.
