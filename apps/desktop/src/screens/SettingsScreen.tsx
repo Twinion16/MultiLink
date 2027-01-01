@@ -770,19 +770,13 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                     Minimize to Windows system tray
                   </div>
                   <div className="text-[var(--text-secondary)]">
-                    Keep tunnel monitored when window closes
+                    Keep tunnel monitored when window closes — Not available yet
                   </div>
                 </div>
                 <Switch
                   checked={draft.preferences.minimize_to_tray}
-                  disabled={!canEditPreferences}
+                  disabled
                   aria-label="Minimize to tray"
-                  onCheckedChange={(checked) =>
-                    setDraft({
-                      ...draft,
-                      preferences: { ...draft.preferences, minimize_to_tray: checked },
-                    })
-                  }
                 />
               </div>
             </div>
