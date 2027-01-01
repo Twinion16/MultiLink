@@ -16,8 +16,8 @@ fuzz_target!(|data: &[u8]| {
     let server = generate_static_keypair().unwrap();
     let psk = Psk::from_bytes([0x42u8; 32]);
 
-    let initiator = InitiatorConfig::new(&client, server.public, psk.clone());
-    let responder = ResponderConfig::new(&server, vec![client.public], psk);
+    let initiator = InitiatorConfig::new(&client.client, server.server, psk.clone());
+    let responder = ResponderConfig::new(&server.server, vec![client.client.public], psk);
 
     let payload = multilink_proto::codec::InitPayload {
         timestamp_us: 0,
@@ -73,7 +73,7 @@ fuzz_target!(|data: &[u8]| {
                 // Feed the client's encrypted datagram back into the server session.
                 let _ = server_session.receive(&datagram);
             }
-            Err(_) => break, // Session exhausted (seq >= 2^32).
+            Err(_) => break,
         }
 
         i += len;

@@ -19,8 +19,8 @@ fuzz_target!(|data: &[u8]| {
     let psk = Psk::from_bytes([0x42u8; 32]);
 
     // Create matching configs for both sides.
-    let initiator = InitiatorConfig::new(&client, server.public, psk.clone());
-    let responder_config = ResponderConfig::new(&server, vec![client.public], psk);
+    let initiator = InitiatorConfig::new(&client.client, server.server, psk.clone());
+    let responder_config = ResponderConfig::new(&server.server, vec![client.client.public], psk);
 
     // Build a valid client HANDSHAKE_INIT payload.
     let payload = multilink_proto::codec::InitPayload {
