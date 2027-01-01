@@ -4,6 +4,16 @@ One place to see what works, what is broken and what comes next. Update it after
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
+## M3 — UDP poll ordering fix and server integration verification (draft PR)
+
+- **Cause:** `UdpClient::poll` and `UdpServer::poll` in `crates/multilink-engine/src/udp.rs` executed `engine.tick(now_us)` before `drain_incoming(now_us, ...)`. When an incoming `PONG` or gap-filling `DATA` packet was already sitting in the OS UDP socket buffer as a heartbeat or reorder deadline elapsed, `tick` ran first — wiping `heartbeat_successes` via a spurious missed heartbeat or skipping a reorder gap and dropping the buffered packet as `Late`.
+- **Fix:** Drain nonblocking UDP sockets (`drain_incoming`) before evaluating `engine.tick(now_us)` in both `UdpClient::poll` and `UdpServer::poll`, matching `WaitableDevice` timer-after-activity ordering.
+- **Verification:**
+  - Added two real-UDP loopback regression tests in `crates/multilink-engine/tests/udp_loopback.rs` (both fail before the fix and pass after).
+  - Added four real-UDP loopback acceptance tests in `crates/multilink-server/tests/udp_acceptance.rs` exercising CLI key/PSK generation (`new-key`, `new-psk`, `check`), `Settings::load`, `Service::turn`/`shutdown`, multi-client IPv4 source checks and return routing, AEAD bit-flip tamper rejection, replay rejection, multipath out-of-order reassembly, blackhole failover (`Dead`) and `PING`/`PONG` recovery (`Ready`), NAT rebind, `PATH_CLOSE`, and redacted JSON logging (**local**, in-memory `PacketDevice` on Windows).
+  - Exercised `multilink-server.exe` CLI subcommands (`new-key`, `new-psk`, `check`, `run` refusal on Windows). Note: local Kali WSL2 has `ip`/`nft`/`tc`/`tcpdump` and `/dev/net/tun` without `rustc`/`cargo`/`cc`, so live Linux `tests/netns` execution on this change relies on Linux CI (`ubuntu-latest`); previously all 10 `netns` tests passed on `main` (`c3865ca`, GitHub run [53129337974](https://github.com/Twinion16/MultiLink/actions/runs/53129337974)).
+- Checked only by its author. G3, G4 and G5 are not approved.
+
 ## M4 — the journal can always record a refusal (draft PR)
 
 On Windows the journal sometimes could not replace an intent with a refusal: error 5, access denied. One test failed in 4 to 12 of 100 runs because of it.

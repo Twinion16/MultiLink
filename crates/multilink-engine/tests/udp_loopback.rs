@@ -248,3 +248,180 @@ fn udp_client_rejects_missing_or_duplicate_path_sockets() {
     let server = UdpServer::from_socket(server_engine, server_socket).expect("udp server");
     assert!(server.local_addr().expect("addr").ip().is_loopback());
 }
+
+#[test]
+fn udp_client_poll_reads_buffered_pong_before_evaluating_heartbeat_deadline() {
+    let (client_config, server_config) = test_configs(1);
+    let mut server =
+        UdpServer::bind_loopback(ServerEngine::new(server_config).expect("server")).expect("bind");
+    let server_addr = server.local_addr().expect("server addr");
+    let mut client = UdpClient::bind_loopback(
+        ClientEngine::new(client_config).expect("client"),
+        server_addr,
+    )
+    .expect("bind client");
+
+    let mut now = 0u64;
+    client.start(now).expect("start");
+    for _ in 0..16 {
+        server.poll(now).expect("server poll");
+        client.poll(now).expect("client poll");
+        if client.connection_state() == ConnectionState::Connected
+            && client
+                .metrics(now)
+                .path_acks_received
+                .get(&0)
+                .copied()
+                .unwrap_or(0)
+                >= 1
+            && client
+                .metrics(now)
+                .paths
+                .first()
+                .is_some_and(|p| p.heartbeat_successes >= 1)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(client.connection_state(), ConnectionState::Connected);
+    let successes_before = client.metrics(now).paths[0].heartbeat_successes;
+    assert!(successes_before >= 1);
+
+    // At 100ms heartbeat: client sends PING, server sends PONG back into client's UDP socket.
+    now = 100_000;
+    client.poll(now).expect("client sends ping");
+    for _ in 0..8 {
+        server.poll(now).expect("server answers pong");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let (_, sock) = client.sockets().next().expect("client path socket");
+    let mut peek_buf = [0u8; 2048];
+    for _ in 0..20 {
+        if sock.peek(&mut peek_buf).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        sock.peek(&mut peek_buf).is_ok(),
+        "PONG should be waiting in client UDP socket buffer"
+    );
+
+    // Next heartbeat deadline fires while PONG is already waiting in the OS UDP receive buffer.
+    // A false heartbeat miss before drain_incoming would wipe heartbeat_successes to 0 before
+    // incrementing it back to 1 instead of advancing to successes_before + 1.
+    now = 200_000;
+    client.poll(now).expect("client poll at deadline");
+    let path = &client.metrics(now).paths[0];
+    assert_eq!(path.heartbeat_misses, 0);
+    assert!(
+        path.heartbeat_successes > successes_before,
+        "buffered PONG must advance heartbeat_successes ({successes_before} -> {}) instead of resetting via spurious miss",
+        path.heartbeat_successes
+    );
+}
+
+#[test]
+fn udp_server_poll_reads_buffered_gap_packet_before_expiring_reorder_timer() {
+    let (client_config, server_config) = test_configs(1);
+    let mut server =
+        UdpServer::bind_loopback(ServerEngine::new(server_config).expect("server")).expect("bind");
+    let server_addr = server.local_addr().expect("server addr");
+
+    let relay = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind relay");
+    relay.set_nonblocking(true).expect("relay nonblocking");
+    let relay_addr = relay.local_addr().expect("relay addr");
+    let relay_upstream =
+        std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind upstream");
+    relay_upstream
+        .set_nonblocking(true)
+        .expect("upstream nonblocking");
+
+    let mut client = UdpClient::bind_loopback(
+        ClientEngine::new(client_config).expect("client"),
+        relay_addr,
+    )
+    .expect("bind client");
+    let client_addr = client.local_addrs()[&0];
+
+    let pump_relay = |hold_data: bool, held: &mut Vec<Vec<u8>>| {
+        let mut buf = [0u8; 65_536];
+        while let Ok((len, _)) = relay.recv_from(&mut buf) {
+            let pkt = buf[..len].to_vec();
+            let is_data = pkt.len() >= 4 && pkt[0] == b'M' && pkt[1] == b'L' && pkt[3] == 4;
+            if hold_data && is_data {
+                held.push(pkt);
+            } else {
+                relay_upstream.send_to(&pkt, server_addr).unwrap();
+            }
+        }
+        while let Ok((len, _)) = relay_upstream.recv_from(&mut buf) {
+            relay.send_to(&buf[..len], client_addr).unwrap();
+        }
+    };
+
+    let mut now = 0u64;
+    let mut held = Vec::new();
+    client.start(now).expect("start");
+    for _ in 0..24 {
+        pump_relay(false, &mut held);
+        server.poll(now).unwrap();
+        pump_relay(false, &mut held);
+        client.poll(now).unwrap();
+        if client.connection_state() == ConnectionState::Connected
+            && client
+                .metrics(now)
+                .path_acks_received
+                .get(&0)
+                .copied()
+                .unwrap_or(0)
+                >= 1
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(client.connection_state(), ConnectionState::Connected);
+
+    // Deliver warmup packet 0 so server ReorderBuffer initializes.
+    now = 10_000;
+    client.send_data(vec![0xAA; 64], now).unwrap();
+    pump_relay(false, &mut held);
+    assert_eq!(server.poll(now).unwrap().delivered.len(), 1);
+
+    // Hold packets 1 and 2, then forward packet 2 first to open gap 1 at now = 10_000.
+    client.send_data(vec![0xBB; 64], now).unwrap();
+    client.send_data(vec![0xCC; 64], now).unwrap();
+    pump_relay(true, &mut held);
+    assert_eq!(held.len(), 2);
+    let pkt1 = held.remove(0);
+    let pkt2 = held.remove(0);
+
+    relay_upstream.send_to(&pkt2, server_addr).unwrap();
+    assert!(server.poll(now).unwrap().delivered.is_empty());
+
+    // Now send gap-filling pkt1 into server's UDP socket BEFORE advancing past the 5ms timeout.
+    relay_upstream.send_to(&pkt1, server_addr).unwrap();
+    let mut peek_buf = [0u8; 2048];
+    for _ in 0..20 {
+        if server.socket().peek(&mut peek_buf).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        server.socket().peek(&mut peek_buf).is_ok(),
+        "gap-filling packet should wait in server UDP socket buffer"
+    );
+
+    // Poll well past the NEW_PATH_WAIT_US (100ms) reorder timeout; buffered pkt1 must be
+    // drained before expiring the gap.
+    now = 125_000;
+    let poll = server.poll(now).unwrap();
+    let payloads: Vec<Vec<u8>> = poll.delivered.into_iter().map(|d| d.payload).collect();
+    assert_eq!(payloads, vec![vec![0xBB; 64], vec![0xCC; 64]]);
+    let reorder = &server.metrics(now).sessions[0].reorder;
+    assert_eq!(reorder.gaps_skipped, 0);
+    assert_eq!(reorder.late_packets, 0);
+}
