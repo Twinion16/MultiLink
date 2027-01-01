@@ -83,7 +83,13 @@ fn spawn_service_poller(
     let _ = std::thread::Builder::new()
         .name("multilink-service-poll".into())
         .spawn(move || {
-            std::thread::sleep(Duration::from_millis(800));
+            let mut init_slept = Duration::ZERO;
+            while init_slept < Duration::from_millis(800) && !stop.load(Ordering::Relaxed) {
+                let step =
+                    (Duration::from_millis(800) - init_slept).min(Duration::from_millis(100));
+                std::thread::sleep(step);
+                init_slept += step;
+            }
             while !stop.load(Ordering::Relaxed) {
                 let outcome = poll_tick_with(
                     &state,
@@ -98,12 +104,15 @@ fn spawn_service_poller(
                     outcome.lifecycle.as_ref(),
                     outcome.log.as_ref(),
                 );
-                let target_wait = state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .refresh_interval();
                 let mut slept = Duration::ZERO;
-                while slept < target_wait && !stop.load(Ordering::Relaxed) {
+                while !stop.load(Ordering::Relaxed) {
+                    let target_wait = state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .refresh_interval();
+                    if slept >= target_wait {
+                        break;
+                    }
                     let step = (target_wait - slept).min(Duration::from_millis(100));
                     std::thread::sleep(step);
                     slept += step;

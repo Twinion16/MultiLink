@@ -128,9 +128,16 @@ fn is_pnp_or_identity_key(key: &str) -> bool {
     matches!(
         k.as_str(),
         "pnp_instance_id"
+            | "pnp_device_id"
             | "pnp_parent_chain"
             | "device_guid"
             | "adapter_guid"
+            | "interface_guid"
+            | "device_id"
+            | "interface_id"
+            | "luid"
+            | "adapter_luid"
+            | "net_luid"
             | "serial"
             | "serial_number"
             | "ssid"
@@ -141,9 +148,24 @@ fn is_pnp_or_identity_key(key: &str) -> bool {
             | "machine_name"
             | "username"
             | "user"
+            | "personal_name"
+            | "full_name"
+            | "display_name"
             | "account"
             | "owner"
     )
+}
+
+fn sensitive_evidence_kind(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind.to_ascii_lowercase().as_str() {
+        "pnp_parent_chain" | "pnp_instance_id" | "pnp_device_id" | "serial" | "serial_number" => {
+            Some(("device_and_host_identifiers", REDACTED_PNP))
+        }
+        "ssid" | "bssid" | "adapter_guid" | "interface_guid" | "luid" => {
+            Some(("device_and_host_identifiers", REDACTED_ID))
+        }
+        _ => None,
+    }
 }
 
 fn is_ip_key(key: &str) -> bool {
@@ -188,8 +210,19 @@ fn redact_value(value: &mut Value, categories: &mut BTreeSet<&'static str>) {
 }
 
 fn redact_object(map: &mut Map<String, Value>, categories: &mut BTreeSet<&'static str>) {
+    let evidence_redaction = map
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(sensitive_evidence_kind);
     for (key, val) in map.iter_mut() {
         if val.is_null() {
+            continue;
+        }
+        if key == "detail"
+            && let Some((category, marker)) = evidence_redaction
+        {
+            categories.insert(category);
+            *val = Value::String(marker.to_owned());
             continue;
         }
         if is_secret_key(key) {
@@ -302,6 +335,41 @@ fn scrub_user_paths(input: &str, categories: &mut BTreeSet<&'static str>) -> Str
             None
         };
 
+        if lower_match.is_none()
+            && let Some(secret_prefix_len) = [
+                "\\secrets\\",
+                "/secrets/",
+                "\\etc\\multilink\\",
+                "/etc/multilink/",
+            ]
+            .into_iter()
+            .find_map(|prefix| {
+                rest.get(..prefix.len())
+                    .is_some_and(|slice| slice.eq_ignore_ascii_case(prefix))
+                    .then_some(prefix.len())
+            })
+        {
+            let mut target_start = i + secret_prefix_len;
+            while target_start < bytes.len() && matches!(bytes[target_start], b'\\' | b'/') {
+                target_start += 1;
+            }
+            let mut target_end = target_start;
+            while target_end < bytes.len() {
+                let ch = input[target_end..].chars().next().unwrap();
+                if matches!(ch, ' ' | '\t' | '"' | '\'' | '\n' | '\r') {
+                    break;
+                }
+                target_end += ch.len_utf8();
+            }
+            if target_end > target_start {
+                out.push_str(&input[i..target_start]);
+                out.push_str(REDACTED_SECRET);
+                categories.insert("secrets_and_keys");
+                i = target_end;
+                continue;
+            }
+        }
+
         if let Some(prefix_len) = lower_match {
             let mut name_start = i + prefix_len;
             // Escaped Windows paths (`C:\\Users\\Name`) leave an extra separator.
@@ -356,7 +424,20 @@ fn match_key_assignment(input: &str, lower: &str, i: usize) -> Option<(usize, bo
         "token",
         "psk",
     ];
-    const IDENTITY_KEYS: [&str; 4] = ["computer_name", "hostname", "username", "user"];
+    const IDENTITY_KEYS: [&str; 12] = [
+        "computer_name",
+        "personal_name",
+        "display_name",
+        "adapter_luid",
+        "full_name",
+        "hostname",
+        "username",
+        "bssid",
+        "luid",
+        "guid",
+        "ssid",
+        "user",
+    ];
     let (key_len, is_secret) =
         if let Some(key) = SECRET_KEYS.iter().find(|key| rest_lower.starts_with(**key)) {
             (key.len(), true)
@@ -631,6 +712,16 @@ fn redact_token(token: &str, categories: &mut BTreeSet<&'static str>) -> Option<
         return Some(format!("{prefix}{REDACTED_SECRET}{suffix}"));
     }
 
+    if is_braced_guid(core) {
+        categories.insert("device_and_host_identifiers");
+        return Some(format!("{prefix}{REDACTED_ID}{suffix}"));
+    }
+
+    if is_pnp_instance_token(core) {
+        categories.insert("device_and_host_identifiers");
+        return Some(format!("{prefix}{REDACTED_PNP}{suffix}"));
+    }
+
     if let Some((ip_part, rest)) = split_cidr_or_port(core)
         && (ip_part.parse::<Ipv4Addr>().is_ok() || parse_ipv6_candidate(ip_part).is_some())
     {
@@ -730,6 +821,29 @@ fn looks_like_32byte_key(s: &str) -> bool {
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
         && b"AEIMQUYcgkosw048".contains(&bytes[42])
+}
+
+fn is_braced_guid(s: &str) -> bool {
+    let inner = s
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or(s);
+    let hex = inner.as_bytes();
+    hex.len() == 36
+        && hex[8] == b'-'
+        && hex[13] == b'-'
+        && hex[18] == b'-'
+        && hex[23] == b'-'
+        && hex
+            .iter()
+            .enumerate()
+            .all(|(idx, b)| matches!(idx, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
+}
+
+fn is_pnp_instance_token(s: &str) -> bool {
+    let upper = s.to_ascii_uppercase();
+    const BUSES: [&str; 6] = ["PCI\\", "USB\\", "ACPI\\", "BTH\\", "SWD\\", "HID\\"];
+    BUSES.iter().any(|bus| upper.starts_with(bus)) && s.matches('\\').count() >= 2
 }
 
 #[cfg(test)]
@@ -1031,5 +1145,85 @@ mod tests {
                 preview.json_preview
             );
         }
+    }
+
+    #[test]
+    fn redacts_adapter_identifiers_pnp_evidence_guids_secret_paths_and_deep_adversarial_json() {
+        let secret_guid = "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}";
+        let standalone_guid = "{7B9C1122-3344-5566-7788-99AABBCCDDEE}";
+        let input = DiagnosticExportInput {
+            exported_at_utc: "2027-01-01T11:00:00Z",
+            capabilities: &json!({ "adapter_id": "multilinkd-pipe" }),
+            snapshot_summary: &json!({
+                "paths": [{
+                    "name": "Ethernet 2",
+                    "adapter_luid": "0x0047008000000000",
+                    "interface_guid": secret_guid,
+                }]
+            }),
+            discovery: Some(&json!({
+                "adapters": [{
+                    "name": "USB Tether",
+                    "luid": "0x0006008001000000",
+                    "classification": {
+                        "class": "usb_tether",
+                        "confidence": "high",
+                        "evidence": [
+                            { "kind": "pnp_bus", "detail": "USB" },
+                            { "kind": "pnp_service", "detail": "rndismp6" },
+                            { "kind": "pnp_parent_chain", "detail": "USB\\VID_18D1&PID_4EE3\\SERIAL009911" },
+                            { "kind": "ssid", "detail": "HomePrivate5G" }
+                        ]
+                    }
+                }]
+            })),
+            doctor: Some(&json!({
+                "nested": [{
+                    "deep": {
+                        "summary": r"Loaded C:\ProgramData\MultiLink\secrets\psk.bin for personal_name='Arav Test' on BTH\DEV_AABBCCDDEEFF\998877"
+                    }
+                }]
+            })),
+            probes: None::<&Value>,
+            events: &[json!({
+                "message": format!("bad assignment ssid=\"OfficeHiddenNet\" luid=0x0011223344556677 guid={secret_guid} iface={standalone_guid} standalone {standalone_guid} err=\"unterminated\0value")
+            })],
+            preferences: &json!({
+                "theme": "system",
+                "display_name": "Personal Account",
+                "personal_name": "Full Private Name"
+            }),
+        };
+
+        let preview = build_diagnostic_preview("2027-01-01T11:00:00Z", &input);
+        for sensitive in [
+            "0x0047008000000000",
+            "0x0006008001000000",
+            "0x0011223344556677",
+            secret_guid,
+            standalone_guid,
+            "7B9C1122-3344-5566-7788-99AABBCCDDEE",
+            "SERIAL009911",
+            "HomePrivate5G",
+            "psk.bin",
+            "Arav Test",
+            "DEV_AABBCCDDEEFF",
+            "OfficeHiddenNet",
+            "Personal Account",
+            "Full Private Name",
+        ] {
+            assert!(
+                !preview.json_preview.contains(sensitive),
+                "leaked `{sensitive}` in:\n{}",
+                preview.json_preview
+            );
+        }
+
+        // Safe non-identifying classification evidence stays readable for troubleshooting.
+        assert!(preview.json_preview.contains("\"detail\": \"USB\""));
+        assert!(preview.json_preview.contains("\"detail\": \"rndismp6\""));
+        assert!(preview.json_preview.contains("[REDACTED_PNP]"));
+        assert!(preview.json_preview.contains("[REDACTED_ID]"));
+        assert!(preview.json_preview.contains("[REDACTED_SECRET]"));
     }
 }

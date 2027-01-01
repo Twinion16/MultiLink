@@ -244,7 +244,10 @@ Managed by `ml_get_settings` and `ml_update_settings`:
 `ml_update_settings` takes an `AppSettingsPatch`, not a whole `AppSettings`:
 
 - Only changed fields are sent, including inside `server` and `preferences`. The backend keeps every omitted field, so a save cannot undo a change made elsewhere.
-- Under `local_preferences_only === true`, any patch containing non-preference fields (`server`, `policy`, `bonding_mode`, MTU, IPv6, `adapter_overrides`) is rejected with `NOT_IMPLEMENTED` without mutating saved preferences; only `preferences` persist in the user's Tauri app config directory (`preferences.json`).
+- **Note (`theme` resolution):** `'dark' | 'light' | 'system'` are accepted and persisted in `preferences.json`; the UI resolves `'system'` against OS `prefers-color-scheme: light` dynamically and preserves quick manual dark/light toggling.
+- Under `local_preferences_only === true`:
+  - Any patch containing non-preference fields (`server`, `policy`, `bonding_mode`, MTU, IPv6, `adapter_overrides`) is rejected with `NOT_IMPLEMENTED` without mutating saved preferences; only `preferences` persist in the user's Tauri app config directory (`preferences.json`).
+  - `ConnectionsScreen` keeps per-path mutation controls (`Use path`, `Backup`, `Priority`) disabled and explains that the v1 pipe does not support path configuration (`CM-013`).
 - In `adapter_overrides`, a class sets one override and `null` removes it. Unlisted adapters keep theirs.
 - `path_preferences` and `server.psk_configured` are not part of the patch and are refused. Path preferences change only through `ml_set_path_preference`.
 - Limits: `host` is non-empty without spaces or `/`; `port` is `1..=65535`; `server_public_key` is 32 bytes as padded base64 or 64 hex digits; `refresh_interval_ms` is `500..=30000`.
@@ -300,7 +303,7 @@ The frontend also checks what it receives. A snapshot with a missing field, a wr
 | `ml_get_settings` | `void` | `AppSettings` | Wired (PR 3: returns local `preferences.json` + `local_preferences_only: true` with `null` daemon fields) |
 | `ml_update_settings` | `{ patch: AppSettingsPatch }` (§4.4) | `AppSettings` | Wired for UI preferences only (PR 3); daemon/server/key/MTU/override patches return `NOT_IMPLEMENTED` |
 | `ml_set_path_preference` | `{ patch: { selector: string; enabled?: boolean; priority?: number; backup?: boolean; data_limit_gb?: number \| null } }` (omitted keeps the cap, `null` removes it, `1..=8388607`) | `DashboardSnapshot` | Refuses with `NOT_IMPLEMENTED` (pipe protocol lacks path-preference mutation) |
-| `ml_export_diagnostics_preview` | `void` | `{ filename: string; redacted_fields: string[]; json_preview: string }` | Wired (PR 3: builds JSON bundle from live/cached state and scrubs keys, PSKs, tokens including quoted assignments, embedded MACs/IPs, PnP serials, and user paths safely on multi-byte text) |
+| `ml_export_diagnostics_preview` | `void` | `{ filename: string; redacted_fields: string[]; json_preview: string }` | Wired (PR 3: builds JSON bundle from live/cached state and scrubs keys, PSKs, tokens, auth headers, URL creds, MACs, IPs, LUIDs, `{GUID}`s, PnP identifiers/parent chains, SSIDs, personal names, and user/secret paths safely on Unicode and malformed text) |
 
 ### 5.2 Events (Backend → UI)
 

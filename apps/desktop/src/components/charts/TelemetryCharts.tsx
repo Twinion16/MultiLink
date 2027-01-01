@@ -350,7 +350,7 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
         ) : null}
 
         {samples.map((s, i) => (
-          <g key={s.offset_s}>
+          <g key={`${s.timestamp_utc}-${i}`}>
             <rect
               x={xFor(i) - innerW / samples.length / 2}
               y={padT}
@@ -589,7 +589,7 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
         ) : null}
         {samples.map((s, i) => (
           <rect
-            key={`hit-${s.offset_s}`}
+            key={`hit-${s.timestamp_utc}-${i}`}
             x={xFor(i) - innerW / samples.length / 2}
             y={padT}
             width={innerW / samples.length}
@@ -602,7 +602,7 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
         {samples.map((s, i) =>
           (i % 7 === 0 && i < samples.length - 3) || i === samples.length - 1 ? (
             <text
-              key={s.offset_s}
+              key={`tick-${s.timestamp_utc}-${i}`}
               x={xFor(i)}
               y={height - 6}
               textAnchor="middle"
@@ -673,7 +673,7 @@ export const AvailabilityTimeline = memo(function AvailabilityTimeline({
                 samples[samples.length - 1].per_path[key]?.state ?? "standby"
               }`}
             >
-              {samples.map((sample) => {
+              {samples.map((sample, idx) => {
                 const state = sample.per_path[key]?.state ?? "standby";
                 const bg =
                   state === "ready"
@@ -687,7 +687,7 @@ export const AvailabilityTimeline = memo(function AvailabilityTimeline({
                           : "bg-[var(--border-subtle)]";
                 return (
                   <div
-                    key={sample.offset_s}
+                    key={`${sample.timestamp_utc}-${idx}`}
                     className={`h-3 rounded-[2px] ${bg}`}
                     title={`${pathLabels[key].name} at ${sample.offset_s}s: ${state}`}
                   />

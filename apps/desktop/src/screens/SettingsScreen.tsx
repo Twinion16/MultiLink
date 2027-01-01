@@ -545,7 +545,9 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
         <Panel>
           <PanelHeader>
             <PanelTitle>Connection Priorities &amp; Data Limits</PanelTitle>
-            <span className="text-xs text-[var(--text-muted)]">Per-interface controls</span>
+            <span className="text-xs text-[var(--text-muted)]">
+              {localPrefsOnly ? "Unavailable via pipe (client.toml)" : "Per-interface controls"}
+            </span>
           </PanelHeader>
           <PanelBody className="space-y-3 text-xs">
             {wanPaths.length === 0 ? (
@@ -701,13 +703,12 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                       ...draft,
                       preferences: { ...draft.preferences, theme: next },
                     });
-                    if (next === "dark" || next === "light") {
-                      setTheme(next);
-                    }
+                    setTheme(next);
                   }}
                 >
                   <option value="dark">Dark</option>
                   <option value="light">Light</option>
+                  <option value="system">System default</option>
                 </SelectField>
               </div>
 

@@ -336,6 +336,10 @@ export function DiagnosticsScreen() {
             <div className="p-6 text-center text-xs text-[var(--text-muted)]">
               Discovery results unavailable.
             </div>
+          ) : snapshot.discovery.adapters.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+              No Windows adapters reported in discovery snapshot.
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">

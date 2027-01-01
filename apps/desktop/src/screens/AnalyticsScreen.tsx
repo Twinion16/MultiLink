@@ -56,7 +56,9 @@ export function AnalyticsScreen() {
               ? "Synthetic time-series history for layout verification"
               : evidence_source === "simulated"
                 ? "Virtual-clock simulated telemetry history"
-                : "Measured tunnel telemetry"}
+                : evidence_source === "local"
+                  ? "Local M3 host/loopback telemetry (shared uplink)"
+                  : "Measured tunnel telemetry"}
           </span>
         </div>
 

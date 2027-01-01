@@ -718,6 +718,7 @@ pub(crate) fn connect_with(
         "handshake",
         "Confirmed connection plan; service started tunnel attempt.".to_owned(),
     );
+    let window_seconds = guard.analytics_window_seconds;
     let snapshot = guard.service.build_snapshot(
         now,
         discovery,
@@ -726,7 +727,7 @@ pub(crate) fn connect_with(
         guard.events.iter().cloned().collect(),
         guard.instance_id.clone(),
         seq,
-        60,
+        window_seconds,
     );
     Ok((snapshot, lifecycle_evt, log))
 }
@@ -768,6 +769,7 @@ pub(crate) fn disconnect_with(
         "handshake",
         "Sent disconnect request to MultiLink service.".to_owned(),
     );
+    let window_seconds = guard.analytics_window_seconds;
     let snapshot = guard.service.build_snapshot(
         now,
         discovery,
@@ -776,7 +778,7 @@ pub(crate) fn disconnect_with(
         guard.events.iter().cloned().collect(),
         guard.instance_id.clone(),
         seq,
-        60,
+        window_seconds,
     );
     Ok((snapshot, lifecycle_evt, log))
 }
@@ -1557,6 +1559,12 @@ mod tests {
                         "plan already used",
                     ))),
                     Ok(ControlResponse::Status(ControlStatus {
+                        state: ControlState::Disconnected,
+                        simulated: true,
+                        tunnel: None,
+                        last_error: None,
+                    })),
+                    Ok(ControlResponse::Status(ControlStatus {
                         state: ControlState::Connecting,
                         simulated: true,
                         tunnel: None,
@@ -1607,6 +1615,21 @@ mod tests {
             .unwrap_err();
             assert_eq!(refused.code, "VALIDATION_ERROR");
 
+            // First select a 5m analytics window and verify connect/disconnect preserve it.
+            let (win_snap, _, _) = query_snapshot_with(
+                &state,
+                &provider,
+                &pipe,
+                ipc::SnapshotRequest {
+                    window_seconds: Some(300),
+                },
+                false,
+                t0,
+                "2026-12-31T12:00:00.500Z",
+            )
+            .unwrap();
+            assert_eq!(win_snap.analytics.window_seconds, 300);
+
             // Valid confirm transitions to handshaking (`Connecting`).
             let (snap_conn, lc_conn, _) = connect_with(
                 &state,
@@ -1621,6 +1644,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(snap_conn.connection.lifecycle, "handshaking");
+            assert_eq!(snap_conn.analytics.window_seconds, 300);
             assert_eq!(lc_conn.unwrap().lifecycle, "handshaking");
 
             // Poll ticks collect 2 real samples and emit snapshot/lifecycle.
@@ -1656,6 +1680,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(disc_snap.connection.lifecycle, "disconnected");
+            assert_eq!(disc_snap.analytics.window_seconds, 300);
             assert_eq!(lc_disc.unwrap().lifecycle, "disconnected");
             assert!(
                 pipe.sent_modes

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_DEMO_SETTINGS } from "@/adapters/demo-data";
+import { resolveThemePreference } from "@/context/AppStateContext";
 import { applySettingsPatch, diffSettings, validateSettingsPatch } from "@/lib/settings";
 
 const base = DEFAULT_DEMO_SETTINGS;
@@ -93,5 +94,19 @@ describe("settings validation", () => {
     expect(
       validateSettingsPatch(diffSettings(localOnlyBase, invalidInterval), invalidInterval),
     ).toMatch(/500 and 30000/);
+
+    const sysTheme = {
+      ...localOnlyBase,
+      preferences: { ...localOnlyBase.preferences, theme: "system" as const },
+    };
+    const sysPatch = diffSettings(localOnlyBase, sysTheme);
+    expect(sysPatch).toEqual({ preferences: { theme: "system" } });
+    expect(validateSettingsPatch(sysPatch, sysTheme)).toBeNull();
+  });
+
+  it("resolves system theme preference safely with fallback", () => {
+    expect(resolveThemePreference("dark")).toBe("dark");
+    expect(resolveThemePreference("light")).toBe("light");
+    expect(resolveThemePreference("system")).toBe("dark");
   });
 });
