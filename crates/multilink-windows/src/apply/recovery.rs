@@ -77,6 +77,30 @@ fn failed_save_prevents_write_and_corrupt_input_prevents_replay() {
 }
 
 #[test]
+fn a_refusal_can_always_replace_its_intent() {
+    // Windows refused about 1 in 100 when intents were published through a
+    // hard link. One attempt proves nothing.
+    let (_, plan) = fixture();
+    let dir = Temp::new();
+    let (journal, _) = Journal::load(&dir.0).unwrap();
+    let refused: Vec<_> = (1..=600)
+        .filter_map(|owner| {
+            let mut entry = Entry {
+                foreign: false,
+                change: plan.steps()[0].clone(),
+                prior_owner: None,
+                owner,
+                origin: Origin::default(),
+            };
+            journal.save(&entry).unwrap();
+            entry.foreign = true;
+            journal.reject(&entry).err()
+        })
+        .collect();
+    assert_eq!(refused, []);
+}
+
+#[test]
 fn failed_recovery_is_retryable_across_restarts() {
     let (initial, plan) = fixture();
     let dir = Temp::new();
