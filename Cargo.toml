@@ -46,7 +46,6 @@ snow = { version = "0.10.3", default-features = false, features = [
 ] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
-libfuzzer-sys = { version = "0.9", workspace = false }
 windows-sys = { version = "0.61", features = [
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Foundation",
