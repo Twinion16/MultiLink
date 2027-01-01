@@ -4,6 +4,16 @@ One place to see what works, what is broken and what comes next. Update it after
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
+## M4 — the journal can always record a refusal (draft PR)
+
+On Windows the journal sometimes could not replace an intent with a refusal: error 5, access denied. One test failed in 4 to 12 of 100 runs because of it.
+
+- **Cause:** an intent was published through a hard link, and the staging name was then deleted. For about a second Windows sometimes refuses to replace such a file. No program had it open: exclusive opening and deleting still worked. Only the Windows kernel (PID 4) was listed as its user. Which part of the kernel is not known; finding out needs administrator rights.
+- **Effect:** the connection stopped with a journal error and was rolled back. After a crash or a failed rollback the disk held only the original intent, the case in which recovery can delete another program's route (ADR-0053, proposed amendment).
+- **Fix:** one atomic move that never overwrites. The journal format and the order of steps are unchanged.
+- **Local, one PC, temporary folders and simulated network settings:** the test passed 300 of 300 runs. The old build failed 6 of 100 at the same time. A new test replaces 600 intents.
+- Checked only by its author. The crash window of ADR-0053 stays. G3 and G4 are not approved.
+
 ## M5 — a link keeps its speed when its delay jumps (draft PR #36)
 
 When the RTT of a link jumped by 0.2 to 0.8 s, only about 0.1 of 1 Mbps arrived. The longer route looked like a queue, and the speed estimate was cut again and again. The scheduler now tells the two apart. The rule is **ADR-0058, proposed: both owners decide.**
