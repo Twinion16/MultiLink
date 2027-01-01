@@ -362,8 +362,17 @@ fn read_secret_32(path: &Path) -> [u8; 32] {
 }
 
 fn write_secret_32(path: &Path, bytes: &[u8; 32]) {
+    use std::io::Write;
     let encoded = encode_key(bytes);
-    fs::write(path, format!("{}\n", *encoded)).expect("write secret file");
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path).expect("open secret file");
+    writeln!(file, "{}", *encoded).expect("write secret file");
 }
 
 fn run_cli_new_key(path: &Path) -> String {
