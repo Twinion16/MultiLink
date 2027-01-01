@@ -128,6 +128,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const analyticsWindowRef = useRef<number>(analyticsWindowSeconds);
   analyticsWindowRef.current = analyticsWindowSeconds;
   const loadSeqRef = useRef<number>(0);
+  const capsSeqRef = useRef<number>(0);
   const lastRetryFnRef = useRef<(() => Promise<void>) | null>(null);
   const pushedLogsRef = useRef<DiagnosticEvent[]>([]);
   const snapshotRef = useRef<DashboardSnapshot | null>(null);
@@ -191,13 +192,37 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return normalized;
   }, []);
 
-  const storeSnapshot = useCallback((next: DashboardSnapshot | null) => {
-    snapshotRef.current = next;
-    setRawSnapshot(next);
-    if (next) {
-      setSessionPossible((prev) => sessionMayExist(prev, next.connection.lifecycle));
+  const refreshCapabilities = useCallback(async (adapter: BackendAdapter) => {
+    const seq = ++capsSeqRef.current;
+    try {
+      const nextCaps = await adapter.getCapabilities();
+      if (adapterRef.current !== adapter || seq !== capsSeqRef.current) return;
+      setCapabilities(nextCaps);
+    } catch {
+      // Retain prior capabilities until the next transition or manual Recheck.
     }
   }, []);
+
+  const storeSnapshot = useCallback(
+    (next: DashboardSnapshot | null) => {
+      const prev = snapshotRef.current;
+      snapshotRef.current = next;
+      setRawSnapshot(next);
+      if (!next) return;
+      setSessionPossible((sessionUp) => sessionMayExist(sessionUp, next.connection.lifecycle));
+      if (prev) {
+        const availabilityChanged =
+          (prev.connection.lifecycle === "unavailable") !==
+            (next.connection.lifecycle === "unavailable") ||
+          Boolean(prev.freshness.stale) !== Boolean(next.freshness.stale) ||
+          prev.evidence_source !== next.evidence_source;
+        if (availabilityChanged) {
+          void refreshCapabilities(adapterRef.current);
+        }
+      }
+    },
+    [refreshCapabilities],
+  );
 
   const commitSnapshot = useCallback(
     (incoming: DashboardSnapshot) => {
@@ -261,8 +286,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const tunnelControl = Boolean(capabilities?.features.tunnel_control);
   const canConnect =
     !loading && tunnelControl && lifecycle === "disconnected" && !connecting && !sessionPossible;
-  // Lost contact also clears the capabilities, but Disconnect must stay available then.
-  const contactLost = !capabilities || capabilities.evidence_source === "unavailable";
+  // Lost contact clears capabilities or marks the snapshot stale/unavailable; keep Disconnect available.
+  const contactLost =
+    !capabilities ||
+    capabilities.evidence_source === "unavailable" ||
+    lifecycle === "unavailable" ||
+    silent ||
+    Boolean(rawSnapshot?.freshness.stale);
   const canDisconnect =
     (connecting || sessionPossible) &&
     (tunnelControl || contactLost) &&
@@ -281,6 +311,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const loadAdapter = useCallback(
     async (adapter: BackendAdapter) => {
       const seq = ++loadSeqRef.current;
+      const capsSeqAtStart = ++capsSeqRef.current;
       setLoading(true);
       clearError();
       setDemoScenarios(adapter.getDemoScenarios?.() ?? []);
@@ -296,8 +327,19 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         if (seq !== loadSeqRef.current) return;
 
         if (capsRes.status === "fulfilled") {
-          setCapabilities(capsRes.value);
-        } else {
+          if (capsSeqRef.current === capsSeqAtStart) {
+            setCapabilities(capsRes.value);
+            const liveSnap = snapshotRef.current;
+            if (
+              !capsRes.value.features.tunnel_control &&
+              liveSnap &&
+              liveSnap.connection.lifecycle !== "unavailable" &&
+              !liveSnap.freshness.stale
+            ) {
+              void refreshCapabilities(adapter);
+            }
+          }
+        } else if (capsSeqRef.current === capsSeqAtStart) {
           setCapabilities(null);
           recordActionError(capsRes.reason, () => loadAdapter(adapter));
         }
@@ -324,7 +366,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [clearError, pullSnapshot, recordActionError, storeSnapshot],
+    [clearError, pullSnapshot, recordActionError, refreshCapabilities, storeSnapshot],
   );
 
   useEffect(() => {
@@ -373,6 +415,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     async (mode: AdapterMode) => {
       // Leaving the real adapter would hide a tunnel that is still routing traffic.
       if (guardsRef.current.sessionLocked) return;
+      capsSeqRef.current += 1;
       setConnectPlan(null);
       setDiagnosticsPreview(null);
       pushedLogsRef.current = [];
