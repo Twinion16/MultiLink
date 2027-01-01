@@ -1,0 +1,41 @@
+name: Build Linux Server Binary
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/windows-linux-transport-integration]
+    paths:
+      - crates/multilink-server/**
+      - crates/multilink-engine/**
+      - crates/multilink-proto/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/linux-server-binary.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-server:
+    name: Build Linux x86_64 multilink-server binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+      - name: Build multilink-server release binary
+        run: |
+          cargo build --locked --release -p multilink-server
+          ls -lh target/release/multilink-server
+          sha256sum target/release/multilink-server
+      - name: Upload Linux server binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: multilink-server-linux-x86_64
+          path: target/release/multilink-server
+          if-no-files-found: error
+          retention-days: 7
