@@ -7,13 +7,16 @@ pub mod redact;
 
 use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(windows)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
 use control::PipeMode;
 use model::{
     AppSettingsView, BackendCapabilities, ConnectDryRunPlan, ContractError, DashboardSnapshot,
     DiagnosticBundlePreview, DiscoverySnapshot, DoctorReport, ProbeReport,
 };
+#[cfg(not(windows))]
+use readonly::validate_args;
 use readonly::{
     BackendState, export_diagnostics_preview_with, get_settings_with, set_path_preference_with,
     update_settings_with, utc_now_rfc3339,

@@ -37,7 +37,7 @@ export function AnalyticsScreen() {
     return (
       <UnavailableStatePanel
         title="Analytics unavailable without an active telemetry stream"
-        detail="Connect the Rust telemetry backend via Tauri IPC to inspect charts."
+        detail="Start the MultiLink service (or simulation pipe) to collect runtime tunnel analytics."
         busy={loading}
         onRecheck={() => void recheckBackend()}
       />
@@ -96,7 +96,11 @@ export function AnalyticsScreen() {
         <Panel>
           <PanelHeader>
             <PanelTitle>Per-Network Throughput</PanelTitle>
-            <span className="text-xs text-[var(--text-muted)]">Combined ingress + egress</span>
+            <span className="text-xs text-[var(--text-muted)]">
+              {evidence_source === "demo"
+                ? "Combined ingress + egress"
+                : "Upload (egress) only — per-path RX unavailable"}
+            </span>
           </PanelHeader>
           <PanelBody>
             <PerPathMetricChart
@@ -192,11 +196,11 @@ export function AnalyticsScreen() {
                           )}
                         </td>
                         <td className="pl-3 py-2 text-right tabular-nums text-[var(--text-secondary)]">
-                          {formatMbps(
-                            p.download_bps !== null && p.upload_bps !== null
-                              ? p.download_bps + p.upload_bps
-                              : null,
-                          )}
+                          {p.download_bps !== null && p.upload_bps !== null
+                            ? formatMbps(p.download_bps + p.upload_bps)
+                            : p.download_bps === null && p.upload_bps !== null
+                              ? `${formatMbps(p.upload_bps)} (UL)`
+                              : "—"}
                         </td>
                       </tr>
                     ))}

@@ -43,9 +43,9 @@ The UI maps `multilink_control::State` 1:1 without inventing active connectivity
 ## Diagnostic Redaction & Security Posture
 
 `ml_export_diagnostics_preview` scrubs sensitive fields before display or download:
-- Cryptographic material: private keys, PSKs, `server_public_key`, tokens, `Authorization` headers (`Bearer`/`Basic`), `X-Api-Key`, URL credentials, 32-byte hex/base64 literals, `\secrets\...` paths.
+- Cryptographic material: private keys, PSKs, `server_public_key`, tokens, `Authorization` headers (`Bearer`/`Basic`), `X-Api-Key`, URL userinfo and sensitive query/fragment parameters (`?token=`, `?access_token=`, `#refresh_token=`), 32-byte hex/base64 literals, `\secrets\` and `\keys\` paths.
 - Network & device identifiers: MAC addresses, IPv4/IPv6/IPv4-mapped IPv6 literals, raw adapter `luid`/`adapter_luid`/braced `{GUID}` identifiers, PnP instance IDs (`PCI\...`, `USB\...`, `BTH\...`, `pnp_parent_chain` details), and `ssid`/`bssid` values (while keeping safe diagnostic labels like `pnp_bus`, `pnp_service`, semver, and probe latency readable).
-- Personal identifiers & host paths: `username`, `personal_name`, `display_name`, `hostname`, `C:\Users\<name>` / `/home/<name>` (including spaces, escaped backslashes, Unicode, and malformed JSON strings).
+- Personal identifiers & host paths: `username`, `personal_name`, `display_name`, `hostname`, `C:\Users\<name>` / `/home/<name>` (including spaces, escaped backslashes, escaped-quote JSON errors, compound `key=val` assignments, Unicode, and malformed JSON strings).
 
 ## Pre-Bonding Requirements, Limitations & Safe Troubleshooting
 

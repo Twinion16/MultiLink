@@ -56,6 +56,7 @@ export function DiagnosticsScreen() {
         ["Secret Storage", capabilities.features.secret_storage],
         ["Live Analytics", capabilities.features.live_analytics],
         ["Bundle Export", capabilities.features.diagnostic_export],
+        ["Local Preferences", Boolean(capabilities.features.local_preferences)],
       ] as const)
     : [];
 

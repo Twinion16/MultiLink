@@ -45,7 +45,7 @@ function normalizeContractError(err: unknown, fallbackMessage: string): Contract
     code: "BACKEND_NOT_CONNECTED",
     message: err instanceof Error ? err.message : fallbackMessage,
     action_hint:
-      "Start the MultiLink desktop via Tauri with OpenCode's backend wired.",
+      "Start the MultiLink desktop application with an attached Tauri host runtime.",
     retryable: false,
   };
 }
@@ -109,7 +109,7 @@ export function buildUnavailableSnapshot(reason: string, error?: ContractError):
           code: "BACKEND_NOT_CONNECTED",
           message: reason,
           action_hint:
-            "Wire multilink-core and multilinkd IPC in apps/desktop/src-tauri.",
+            "Start the MultiLink Tauri desktop app or ensure the service pipe is reachable.",
           retryable: false,
         },
     },
@@ -222,7 +222,7 @@ export class TauriIpcAdapter implements BackendAdapter {
     if (!isTauriRuntime() || caps.evidence_source === "unavailable") {
       return buildUnavailableSnapshot(
         caps.unavailable_reason ??
-          "Tauri IPC host is present, but OpenCode's Rust networking backend is not connected yet.",
+          "MultiLink service and discovery backend are unavailable.",
       );
     }
     try {

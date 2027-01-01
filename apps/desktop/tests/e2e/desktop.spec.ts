@@ -637,4 +637,66 @@ test.describe("MultiLink Desktop UI", () => {
       "{\"redacted\":true}",
     );
   });
+
+  test("labels upload-only service telemetry honestly (CM-014) and exposes Local Preferences capability", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: true,
+      failSettings: false,
+    });
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+        };
+      };
+      const orig = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        const res = await orig(cmd, args);
+        if (cmd === "ml_get_capabilities") {
+          const caps = res as { features: Record<string, boolean> };
+          return {
+            ...caps,
+            features: {
+              ...caps.features,
+              local_preferences: true,
+            },
+          };
+        }
+        if (cmd === "ml_get_snapshot") {
+          const snap = res as {
+            paths: Array<Record<string, unknown>>;
+          };
+          return {
+            ...snap,
+            paths: snap.paths.map((p) => ({
+              ...p,
+              weight_share_pct: null,
+              download_bps: null,
+              rx_bytes: null,
+            })),
+          };
+        }
+        return res;
+      };
+    });
+
+    await page.goto("/");
+
+    // Overview contribution bar explicitly indicates upload-only share instead of dividing UL by aggregate DL+UL.
+    await expect(page.getByText("11.0 Mbps UL (58%)")).toBeVisible();
+    await expect(page.getByText("8.0 Mbps UL (42%)")).toBeVisible();
+
+    // Analytics labels Per-Network Throughput accurately as upload-only and preserves measured UL rate in Usage table.
+    await page.getByRole("button", { name: "Analytics" }).click();
+    await expect(page.getByText("Upload (egress) only — per-path RX unavailable")).toBeVisible();
+    const table = page.getByRole("table");
+    await expect(table).toContainText("11.0 Mbps (UL)");
+    await expect(table).toContainText("8.0 Mbps (UL)");
+
+    // Diagnostics exposes Local Preferences capability status.
+    await page.getByRole("button", { name: "Diagnostics" }).click();
+    await expect(page.getByText("Local Preferences: On")).toBeVisible();
+  });
 });

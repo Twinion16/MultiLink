@@ -227,7 +227,7 @@ pub fn capabilities() -> BackendCapabilities {
                 local_preferences: true,
             },
             unavailable_reason: Some(
-                "Read-only Windows discovery is active via multilink-core; background service IPC is not connected yet."
+                "Read-only Windows discovery is active via multilink-core; background service pipe is not running or unreachable."
                     .into(),
             ),
         }

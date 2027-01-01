@@ -303,16 +303,65 @@ fn scrub_url_credentials(input: &str, categories: &mut BTreeSet<&'static str>) -
         let auth_end = after
             .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
             .unwrap_or(after.len());
-        if let Some(at_pos) = after[..auth_end].rfind('@') {
+        let after_user = if let Some(at_pos) = after[..auth_end].rfind('@') {
             out.push_str(REDACTED_SECRET);
             out.push('@');
             categories.insert("secrets_and_keys");
-            i = scheme_end + at_pos + 1;
+            scheme_end + at_pos + 1
         } else {
-            i = scheme_end;
+            scheme_end
+        };
+        let url_tail = &input[after_user..];
+        let url_end = url_tail
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '>' | ')'))
+            .unwrap_or(url_tail.len());
+        let url_body = &url_tail[..url_end];
+        if let Some(q_pos) = url_body.find(['?', '#']) {
+            out.push_str(&url_body[..=q_pos]);
+            out.push_str(&scrub_url_params(&url_body[q_pos + 1..], categories));
+        } else {
+            out.push_str(url_body);
         }
+        i = after_user + url_end;
     }
     out.push_str(&input[i..]);
+    out
+}
+
+fn scrub_url_params(query: &str, categories: &mut BTreeSet<&'static str>) -> String {
+    let mut out = String::with_capacity(query.len());
+    let mut pos = 0;
+    while pos < query.len() {
+        let rest = &query[pos..];
+        let next_sep = rest.find(['&', '#']).unwrap_or(rest.len());
+        let segment = &rest[..next_sep];
+        if let Some((k, _v)) = segment.split_once('=') {
+            let lower_k = k.to_ascii_lowercase();
+            let is_sensitive = is_secret_key(&lower_k)
+                || lower_k.contains("token")
+                || lower_k.contains("secret")
+                || lower_k.contains("pass")
+                || lower_k.contains("psk")
+                || lower_k.contains("auth")
+                || lower_k.contains("key");
+            if is_sensitive {
+                categories.insert("secrets_and_keys");
+                out.push_str(k);
+                out.push('=');
+                out.push_str(REDACTED_SECRET);
+            } else {
+                out.push_str(segment);
+            }
+        } else {
+            out.push_str(segment);
+        }
+        if next_sep < rest.len() {
+            out.push_str(&rest[next_sep..=next_sep]);
+            pos += next_sep + 1;
+        } else {
+            break;
+        }
+    }
     out
 }
 
@@ -339,6 +388,8 @@ fn scrub_user_paths(input: &str, categories: &mut BTreeSet<&'static str>) -> Str
             && let Some(secret_prefix_len) = [
                 "\\secrets\\",
                 "/secrets/",
+                "\\keys\\",
+                "/keys/",
                 "\\etc\\multilink\\",
                 "/etc/multilink/",
             ]
@@ -402,37 +453,70 @@ fn scrub_user_paths(input: &str, categories: &mut BTreeSet<&'static str>) -> Str
 fn match_key_assignment(input: &str, lower: &str, i: usize) -> Option<(usize, bool)> {
     let bytes = input.as_bytes();
     let mut pos = i;
-    let quote = match bytes.get(pos).copied() {
-        Some(b'"') => {
-            pos += 1;
-            Some(b'"')
+    let mut escaped_quote = false;
+    let quote = if bytes.get(pos) == Some(&b'\\')
+        && matches!(bytes.get(pos + 1).copied(), Some(b'"' | b'\''))
+    {
+        escaped_quote = true;
+        let q = bytes[pos + 1];
+        pos += 2;
+        Some(q)
+    } else {
+        match bytes.get(pos).copied() {
+            Some(q @ (b'"' | b'\'')) => {
+                pos += 1;
+                Some(q)
+            }
+            _ => None,
         }
-        Some(b'\'') => {
-            pos += 1;
-            Some(b'\'')
-        }
-        _ => None,
     };
     let rest_lower = lower.get(pos..)?;
-    const SECRET_KEYS: [&str; 8] = [
+    const SECRET_KEYS: [&str; 24] = [
+        "authorization_header",
+        "private_key_file",
+        "client_secret",
+        "session_token",
+        "refresh_token",
+        "access_token",
+        "bearer_token",
+        "psk_material",
         "private_key",
-        "password",
-        "authorization",
+        "credentials",
+        "passphrase",
+        "auth_header",
+        "auth_token",
+        "secret_key",
+        "credential",
         "x-api-key",
+        "x_api_key",
+        "password",
+        "psk_file",
+        "ssh_key",
         "api_key",
         "secret",
         "token",
         "psk",
     ];
-    const IDENTITY_KEYS: [&str; 12] = [
+    const IDENTITY_KEYS: [&str; 23] = [
+        "pnp_instance_id",
+        "pnp_device_id",
+        "interface_guid",
+        "adapter_guid",
+        "device_guid",
+        "serial_number",
+        "machine_name",
         "computer_name",
         "personal_name",
         "display_name",
         "adapter_luid",
+        "device_name",
         "full_name",
         "hostname",
         "username",
+        "net_luid",
+        "account",
         "bssid",
+        "owner",
         "luid",
         "guid",
         "ssid",
@@ -449,10 +533,17 @@ fn match_key_assignment(input: &str, lower: &str, i: usize) -> Option<(usize, bo
         };
     let mut after_key = pos + key_len;
     if let Some(q) = quote {
-        if bytes.get(after_key) != Some(&q) {
-            return None;
+        if escaped_quote {
+            if bytes.get(after_key) != Some(&b'\\') || bytes.get(after_key + 1) != Some(&q) {
+                return None;
+            }
+            after_key += 2;
+        } else {
+            if bytes.get(after_key) != Some(&q) {
+                return None;
+            }
+            after_key += 1;
         }
-        after_key += 1;
     }
     let mut sep = after_key;
     while sep < bytes.len() && matches!(bytes[sep], b' ' | b'\t') {
@@ -486,6 +577,32 @@ fn match_key_assignment(input: &str, lower: &str, i: usize) -> Option<(usize, bo
 
 fn redact_value_at(input: &str, start: usize, token: &str) -> (usize, String) {
     let bytes = input.as_bytes();
+    if bytes.get(start) == Some(&b'\\')
+        && matches!(bytes.get(start + 1).copied(), Some(b'"' | b'\''))
+    {
+        let quote = bytes[start + 1];
+        let delim = format!("\\{}", quote as char);
+        let mut j = start + 2;
+        let mut escaped = false;
+        loop {
+            if j >= input.len() {
+                return (j, format!("{delim}{token}{delim}"));
+            }
+            let ch = input[j..].chars().next().unwrap();
+            let len = ch.len_utf8();
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                if bytes.get(j + 1) == Some(&quote) {
+                    return (j + 2, format!("{delim}{token}{delim}"));
+                }
+                escaped = true;
+            } else if ch == '\n' || ch == '\r' || bytes[j] == quote {
+                return (j, format!("{delim}{token}{delim}"));
+            }
+            j += len;
+        }
+    }
     if start < bytes.len() && matches!(bytes[start], b'"' | b'\'') {
         let quote = bytes[start] as char;
         let mut j = start + 1;
@@ -512,7 +629,7 @@ fn redact_value_at(input: &str, start: usize, token: &str) -> (usize, String) {
     while end < bytes.len()
         && !matches!(
             bytes[end],
-            b' ' | b'\t' | b'\r' | b'\n' | b',' | b';' | b'"' | b'\'' | b'}'
+            b' ' | b'\t' | b'\r' | b'\n' | b',' | b';' | b'"' | b'\'' | b'}' | b')' | b']'
         )
     {
         end += 1;
@@ -527,8 +644,9 @@ fn scrub_key_assignments(input: &str, categories: &mut BTreeSet<&'static str>) -
     let bytes = input.as_bytes();
 
     while i < input.len() {
-        let boundary_ok =
-            i == 0 || !bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i], b'"' | b'\'');
+        let boundary_ok = i == 0
+            || !bytes[i - 1].is_ascii_alphanumeric()
+            || matches!(bytes[i], b'"' | b'\'' | b'\\');
         if boundary_ok {
             if let Some((value_start, is_secret)) = match_key_assignment(input, &lower, i) {
                 out.push_str(&input[i..value_start]);
@@ -1225,5 +1343,32 @@ mod tests {
         assert!(preview.json_preview.contains("[REDACTED_PNP]"));
         assert!(preview.json_preview.contains("[REDACTED_ID]"));
         assert!(preview.json_preview.contains("[REDACTED_SECRET]"));
+    }
+
+    #[test]
+    fn redacts_escaped_json_compound_keys_url_query_secrets_and_key_paths() {
+        let escaped_msg = r#"parse failure near {\"token\":\"escaped_jwt_tok_88\",\"ssid\":\"HomeHidden6\",\"psk\":\"escaped_psk_val\"} while fetching https://auth.example.invalid/cb?access_token=q_secret_1&passphrase=q_pass_2#refresh_token=frag_3 and reading secret_key=raw_secret_4 passphrase='quoted phrase secret' pnp_instance_id=USB\VID_18D1&PID_4EE3\SERIAL778899 from C:\ProgramData\MultiLink\keys\server.key"#;
+        let preview = export_event_messages(&[escaped_msg]);
+
+        for sensitive in [
+            "escaped_jwt_tok_88",
+            "HomeHidden6",
+            "escaped_psk_val",
+            "q_secret_1",
+            "q_pass_2",
+            "frag_3",
+            "raw_secret_4",
+            "quoted phrase secret",
+            "SERIAL778899",
+            "PID_4EE3",
+            "server.key",
+        ] {
+            assert!(
+                !preview.json_preview.contains(sensitive),
+                "leaked `{sensitive}` in:\n{}",
+                preview.json_preview
+            );
+        }
+        assert!(preview.json_preview.contains("parse failure near"));
     }
 }
