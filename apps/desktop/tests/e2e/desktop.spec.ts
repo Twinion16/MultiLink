@@ -811,4 +811,31 @@ test.describe("MultiLink Desktop UI", () => {
     });
     await expect(connectBtn).toBeEnabled();
   });
+
+  test("preserves full-height desktop navigation rail, legible packet-loss Y-scale, prominent local preferences, and non-wrapping probe table", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    const sidebarBox = await page.getByLabel("Primary navigation").boundingBox();
+    const viewport = page.viewportSize();
+    expect(sidebarBox?.y).toBe(0);
+    expect(sidebarBox?.height).toBe(viewport?.height);
+
+    await page.getByRole("button", { name: "Analytics", exact: true }).click();
+    const lossSlider = page.getByRole("slider", { name: "Per-path packet loss history" });
+    await expect(lossSlider).not.toContainText("6.0%");
+
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const prefsHeading = page.getByRole("heading", { level: 2, name: "Desktop Preferences" });
+    const schedulerHeading = page.getByRole("heading", { level: 2, name: "Bonding & Scheduler" });
+    const prefsBox = await prefsHeading.boundingBox();
+    const schedBox = await schedulerHeading.boundingBox();
+    expect(prefsBox!.y).toBeLessThan(schedBox!.y);
+
+    await page.getByRole("button", { name: "Diagnostics", exact: true }).click();
+    const probeCell = page.locator("table").first().getByText("USB Tether A").first();
+    const cellBox = await probeCell.boundingBox();
+    expect(cellBox!.height).toBeLessThan(40);
+  });
 });

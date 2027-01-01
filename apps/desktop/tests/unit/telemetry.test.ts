@@ -12,6 +12,7 @@ import { IPC_EVENT_NAMES, type LifecycleEvent } from "@/contracts/backend";
 import {
   appendDiagnosticLog,
   applyLifecycleEvent,
+  computeMetricCeiling,
   extractContiguousSegments,
   getSecurityPostureItems,
   getTruthBannerState,
@@ -345,5 +346,13 @@ describe("Adapter factory registry and security posture metadata", () => {
     const items = getSecurityPostureItems(snap, await resolved.getCapabilities());
     const zeroize = items.find((item) => item.id === "zeroize-boundary");
     expect(zeroize?.detail).toContain("snow 0.10.3");
+  });
+
+  it("scales packet-loss Y-axis cleanly without squashing sub-1% loss", () => {
+    expect(computeMetricCeiling("loss_pct", 0.46)).toBe(1.3);
+    expect(computeMetricCeiling("loss_pct", 24)).toBe(30);
+    expect(computeMetricCeiling("loss_pct", 95)).toBe(100);
+    expect(computeMetricCeiling("latency_ms", 20)).toBe(46);
+    expect(computeMetricCeiling("throughput_bps", 5_000_000)).toBe(11_500_000);
   });
 });

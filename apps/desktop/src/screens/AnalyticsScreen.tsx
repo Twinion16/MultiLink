@@ -47,9 +47,9 @@ export function AnalyticsScreen() {
   const wanPaths = paths.filter((p) => p.bonding_state !== "excluded");
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 shadow-[var(--shadow-panel)]">
+        <div className="flex items-center gap-2.5">
           <EvidenceSourceBadge source={evidence_source} />
           <span className="text-xs text-[var(--text-secondary)]">
             {evidence_source === "demo"
@@ -72,7 +72,7 @@ export function AnalyticsScreen() {
       </div>
 
       {isDisconnected || !liveAnalyticsSupported ? (
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-3 text-xs text-[var(--text-secondary)]">
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-2.5 text-xs text-[var(--text-secondary)]">
           <strong className="text-[var(--text-primary)]">
             {isDisconnected ? "Session disconnected:" : "Telemetry stream inactive:"}
           </strong>{" "}
@@ -80,21 +80,21 @@ export function AnalyticsScreen() {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
         <Panel>
-          <PanelHeader>
+          <PanelHeader className="min-h-[40px] py-2">
             <PanelTitle>Aggregate Bandwidth History</PanelTitle>
-            <span className="text-xs text-[var(--text-muted)] tabular-nums">
+            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] tabular-nums">
               Window: {Number(windowChoice) / 60}m
             </span>
           </PanelHeader>
-          <PanelBody>
+          <PanelBody className="p-3.5">
             <AggregateBandwidthChart samples={analytics.samples} />
           </PanelBody>
         </Panel>
 
         <Panel>
-          <PanelHeader>
+          <PanelHeader className="min-h-[40px] py-2">
             <PanelTitle>Per-Network Throughput</PanelTitle>
             <span className="text-xs text-[var(--text-muted)]">
               {evidence_source === "demo"
@@ -102,7 +102,7 @@ export function AnalyticsScreen() {
                 : "Upload (egress) only — per-path RX unavailable"}
             </span>
           </PanelHeader>
-          <PanelBody>
+          <PanelBody className="p-3.5">
             <PerPathMetricChart
               samples={analytics.samples}
               pathLabels={analytics.path_labels}
@@ -112,11 +112,11 @@ export function AnalyticsScreen() {
         </Panel>
 
         <Panel>
-          <PanelHeader>
+          <PanelHeader className="min-h-[40px] py-2">
             <PanelTitle>Latency History (SRTT)</PanelTitle>
             <span className="text-xs text-[var(--text-muted)]">Lower is better</span>
           </PanelHeader>
-          <PanelBody>
+          <PanelBody className="p-3.5">
             <PerPathMetricChart
               samples={analytics.samples}
               pathLabels={analytics.path_labels}
@@ -126,11 +126,11 @@ export function AnalyticsScreen() {
         </Panel>
 
         <Panel>
-          <PanelHeader>
+          <PanelHeader className="min-h-[40px] py-2">
             <PanelTitle>Packet-Loss History</PanelTitle>
             <span className="text-xs text-[var(--text-muted)]">Degraded threshold: 20%</span>
           </PanelHeader>
-          <PanelBody>
+          <PanelBody className="p-3.5">
             <PerPathMetricChart
               samples={analytics.samples}
               pathLabels={analytics.path_labels}
@@ -141,13 +141,13 @@ export function AnalyticsScreen() {
         </Panel>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
         <Panel className="lg:col-span-5">
-          <PanelHeader>
+          <PanelHeader className="min-h-[40px] py-2">
             <PanelTitle>Connection Availability</PanelTitle>
             <span className="text-xs text-[var(--text-muted)]">Health state spans</span>
           </PanelHeader>
-          <PanelBody>
+          <PanelBody className="p-3.5">
             <AvailabilityTimeline
               samples={analytics.samples}
               pathLabels={analytics.path_labels}
@@ -156,16 +156,16 @@ export function AnalyticsScreen() {
         </Panel>
 
         <Panel className="lg:col-span-7">
-          <PanelHeader>
+          <PanelHeader className="min-h-[40px] py-2">
             <PanelTitle>Usage &amp; Reorder Statistics</PanelTitle>
             <span className="text-xs text-[var(--text-muted)] tabular-nums">
               Overhead: {aggregate.protocol_overhead_ppm !== null ? `${(aggregate.protocol_overhead_ppm / 10_000).toFixed(2)}% proto` : "—"}
               {aggregate.wire_overhead_ppm !== null ? ` / ${(aggregate.wire_overhead_ppm / 10_000).toFixed(2)}% wire` : ""}
             </span>
           </PanelHeader>
-          <PanelBody className="space-y-4">
+          <PanelBody className="space-y-3 p-3.5">
             {wanPaths.length === 0 ? (
-              <div className="rounded border border-dashed border-[var(--border-subtle)] p-5 text-center text-xs text-[var(--text-muted)]">
+              <div className="rounded-lg border border-dashed border-[var(--border-subtle)] p-5 text-center text-xs text-[var(--text-muted)]">
                 No eligible WAN adapters discovered in this snapshot — per-adapter byte counters and link rates will appear once interfaces are active.
               </div>
             ) : (
@@ -173,11 +173,11 @@ export function AnalyticsScreen() {
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
                     <tr>
-                      <th className="py-2 pr-3 font-medium">Adapter</th>
-                      <th className="px-3 py-2 font-medium text-right">RX</th>
-                      <th className="px-3 py-2 font-medium text-right">TX</th>
-                      <th className="px-3 py-2 font-medium text-right">Total</th>
-                      <th className="pl-3 py-2 font-medium text-right">Current Rate</th>
+                      <th className="py-1.5 pr-3 font-medium">Adapter</th>
+                      <th className="px-3 py-1.5 font-medium text-right">RX</th>
+                      <th className="px-3 py-1.5 font-medium text-right">TX</th>
+                      <th className="px-3 py-1.5 font-medium text-right">Total</th>
+                      <th className="pl-3 py-1.5 font-medium text-right">Current Rate</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -211,33 +211,33 @@ export function AnalyticsScreen() {
 
             {aggregate.reorder ? (
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5">
-                  <div className="text-[var(--text-muted)]">Delivered Packets</div>
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5">
+                  <div className="text-[11px] text-[var(--text-muted)]">Delivered Packets</div>
                   <div className="mt-0.5 font-semibold tabular-nums text-[var(--text-primary)]">
                     {aggregate.reorder.data_delivered.toLocaleString()}
                   </div>
                 </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5">
-                  <div className="text-[var(--text-muted)]">Timeout / Gap Skips</div>
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5">
+                  <div className="text-[11px] text-[var(--text-muted)]">Timeout / Gap Skips</div>
                   <div className="mt-0.5 font-semibold tabular-nums text-[var(--text-primary)]">
                     {aggregate.reorder.timeout_skips} / {aggregate.reorder.gaps_skipped}
                   </div>
                 </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5">
-                  <div className="text-[var(--text-muted)]">Late Drops</div>
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5">
+                  <div className="text-[11px] text-[var(--text-muted)]">Late Drops</div>
                   <div className="mt-0.5 font-semibold tabular-nums text-[var(--text-primary)]">
                     {aggregate.reorder.late_packets}
                   </div>
                 </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5">
-                  <div className="text-[var(--text-muted)]">Reorder Buffer Peak</div>
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5">
+                  <div className="text-[11px] text-[var(--text-muted)]">Reorder Buffer Peak</div>
                   <div className="mt-0.5 font-semibold tabular-nums text-[var(--text-primary)]">
                     {aggregate.reorder.peak_buffered_packets} pkt
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 text-xs text-[var(--text-muted)]">
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 text-xs text-[var(--text-muted)]">
                 Reorder buffer counters remain unmeasured (—) until an active tunnel session receives packets.
               </div>
             )}

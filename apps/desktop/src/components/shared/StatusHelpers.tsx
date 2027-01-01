@@ -14,6 +14,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelBody } from "@/components/ui/panel";
+import { Status, StatusIndicator, StatusLabel } from "@/components/ui/status";
 import type {
   AdapterClass,
   BondingPathState,
@@ -61,7 +62,12 @@ export function PathStateBadge({ state }: { state: BondingPathState }) {
           : state === "backup"
             ? "accent"
             : "muted";
-  return <Badge tone={tone}>{bondingStateLabel(state)}</Badge>;
+  return (
+    <Status tone={tone}>
+      <StatusIndicator />
+      <StatusLabel>{bondingStateLabel(state)}</StatusLabel>
+    </Status>
+  );
 }
 
 export function LifecycleBadge({ state }: { state: ConnectionLifecycleState }) {
@@ -84,12 +90,10 @@ export function LifecycleBadge({ state }: { state: ConnectionLifecycleState }) {
     state === "reconnecting" ||
     state === "disconnecting";
   return (
-    <Badge tone={tone}>
-      {isTransitioning ? (
-        <span className="h-1.5 w-1.5 rounded-full bg-current status-pulse" aria-hidden="true" />
-      ) : null}
-      <span>{lifecycleLabel(state)}</span>
-    </Badge>
+    <Status tone={tone}>
+      <StatusIndicator pulse={isTransitioning} />
+      <StatusLabel>{lifecycleLabel(state)}</StatusLabel>
+    </Status>
   );
 }
 

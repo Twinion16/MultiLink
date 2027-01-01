@@ -157,6 +157,24 @@ export function extractContiguousSegments<T>(
 }
 
 /**
+ * Compute chart Y-axis upper bound without crushing small packet-loss readings
+ * (e.g. 0.1%–0.5%) against a 0–6% floor while keeping throughput/latency headroom.
+ */
+export function computeMetricCeiling(
+  metric: "throughput_bps" | "latency_ms" | "loss_pct",
+  peakObserved: number,
+): number {
+  const safePeak = Number.isFinite(peakObserved) ? Math.max(0, peakObserved) : 0;
+  if (metric === "throughput_bps") {
+    return Math.ceil(Math.max(10_000_000, safePeak) * 1.15);
+  }
+  if (metric === "latency_ms") {
+    return Math.ceil(Math.max(40, safePeak) * 1.15);
+  }
+  return Math.min(100, Number((Math.max(1, safePeak) * 1.25).toFixed(1)));
+}
+
+/**
  * Apply an asynchronous `multilink://lifecycle` event to the active snapshot.
  * Disconnected/unavailable transitions clear session throughput to `null` rather
  * than leaving stale active speeds visible.
