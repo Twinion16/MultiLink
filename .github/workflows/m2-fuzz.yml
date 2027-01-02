@@ -34,6 +34,8 @@ jobs:
 
       - name: Run fuzz smoke tests
         run: |
-          for target in fuzz_packet_codec fuzz_handshake fuzz_transport fuzz_replay fuzz_reorder fuzz_scheduler; do
-            cargo +nightly-2026-12-30 fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=30 -max_len=4096
+          mkdir -p fuzz/corpus/fuzz_config
+          cp crates/multilink-client/client.example.toml fuzz/corpus/fuzz_config/
+          for target in fuzz_packet_codec fuzz_handshake fuzz_control fuzz_config fuzz_transport fuzz_replay fuzz_reorder fuzz_scheduler; do
+            cargo +nightly-2026-12-30 fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=60 -max_len=4096
           done

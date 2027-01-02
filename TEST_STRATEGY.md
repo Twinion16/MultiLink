@@ -368,20 +368,44 @@ Results on the merged code. Nothing here is a field result.
 | PROP-SCHED-002 | No path exceeds its in-flight cap | `proptest` | 1 test: all five policies, static `Ready` paths, submit/poll/release trace |
 | PROP-CONFIG-001 | Valid configs round-trip; invalid configs never panic | `proptest` | 2 tests: valid config round-trip/canonical override; arbitrary text/selectors never panic |
 
-Property tests use bounded input sizes so CI stays fast (protocol property suite runs in under a second on the 2-core laptop). `PROP-SCHED-001` is restricted to policies that are expected to distribute across all ready paths; deterministic unit tests cover `Latency`/`Failover`/`Redundant` preference behavior. Property tests are sampled, not exhaustive proofs and not a substitute for fuzzing (§6; still pending).
+Property tests use bounded input sizes so CI stays fast (protocol property suite runs in under a second on the 2-core laptop). `PROP-SCHED-001` is restricted to policies that are expected to distribute across all ready paths; deterministic unit tests cover `Latency`/`Failover`/`Redundant` preference behavior. Property tests are sampled, not exhaustive proofs and not a substitute for fuzzing (§6).
 
 ---
 
 ## 6. Fuzzing
 
-**Status (2026-12-26):** **not implemented/executed.** No fuzz targets or corpus exist; `cargo-fuzz` has not been run. The M2 malformed-input unit tests cover representative truncation/length/type/enum cases but are not a substitute for the smoke/nightly runs below.
+**M2 evidence (2027-01-02).** [Hosted run on `18da222`](https://github.com/Twinion16/MultiLink/actions/runs/53286365943) completed all six original smoke targets without a crash. Each had a 30-second budget and a 4096-byte input limit. The [Linux and Windows jobs](https://github.com/Twinion16/MultiLink/actions/runs/53286366106) also passed.
+
+**[Extended PR run](https://github.com/Twinion16/MultiLink/actions/runs/53288242394) on `dedf14b`.** All eight targets completed the 60-second budget without crashes. The runner reported 61 seconds per target. The input limit was 4096 bytes. These counts include repeated inputs.
+
+| Target | Executions |
+|---|---:|
+| `fuzz_packet_codec` | 16,275,340 |
+| `fuzz_handshake` | 22,967 |
+| `fuzz_control` | 22,969,498 |
+| `fuzz_config` | 587,760 |
+| `fuzz_transport` | 16,548 |
+| `fuzz_replay` | 17,618,911 |
+| `fuzz_reorder` | 187,748 |
+| `fuzz_scheduler` | 147,792 |
+
+**Reproduce on Windows** from the repository root with the pinned toolchain.
+
+```powershell
+cargo test --locked -p multilink-proto -p multilink-sim
+cargo run --locked --quiet -p multilink-sim -- run-all
+```
+
+On Windows 11 x64, `cargo test --locked --workspace` passed 637 tests with opt-in lab cases excluded. The protocol tests passed (103 unit, 15 property, one published Noise vector and three fixed v1 payload layouts). The simulator passed 9 CLI and 11 integration tests. The default seed passed 92/92 checks across all 12 named scenarios. These are **simulated** results. The additional integration test runs three and four paths twice each with the same seed. Path 0 carries data before it fails at 3 seconds. From 6.5 to 7.5 seconds the failed path delivers zero bytes and each survivor delivers data. Both reports repeat exactly, with zero ordering and invariant violations.
+
+**Coverage.** See [the workflow](.github/workflows/m2-fuzz.yml) for the toolchain, build and run commands. The config target parses UTF-8 client TOML in memory, starting with the checked-in example. It never loads key files or opens sockets. The control target reads the first byte as the inner type and passes the remaining bytes to the body decoder. Longer nightly campaigns and CLI parsing are outside this smoke run. A green run only covers the inputs actually exercised.
 
 | ID | Target | Corpus | Budget |
 |---|---|---|---|
-| FUZZ-PKT-001 | Packet parser (all types, lengths, versions) | Valid packets + mutations | 60 s PR smoke; 1 h nightly |
-| FUZZ-HS-001 | Handshake payload parser | Handshake messages | 60 s PR smoke; 1 h nightly |
-| FUZZ-CTRL-001 | Control message parser | PING/PONG/PATH_*/ERROR | 60 s PR smoke |
-| FUZZ-CFG-001 | TOML config parser | Example configs | 60 s PR smoke |
+| FUZZ-PKT-001 | `fuzz_packet_codec` | Generated frames | 60 s PR smoke; 1 h nightly planned |
+| FUZZ-HS-001 | `fuzz_handshake` | Generated payloads and local handshake | 60 s PR smoke; 1 h nightly planned |
+| FUZZ-CTRL-001 | `fuzz_control` | Control type and payload bytes | 60 s PR smoke |
+| FUZZ-CFG-001 | `fuzz_config` | `client.example.toml` | 60 s PR smoke |
 | FUZZ-CLI-001 | CLI argument parser | Argument combinations | Optional |
 
 Rules:
@@ -588,7 +612,7 @@ Usability tests are manual and recorded with notes/screenshots. Screenshots must
 | `test-windows` | Windows | Non-privileged tests; build check for `cfg(windows)` |
 | `deny` | Ubuntu | `cargo deny check` |
 | `audit` | Ubuntu | `cargo audit` |
-| `fuzz-smoke` | Ubuntu nightly | Short fuzz runs |
+| `fuzz-smoke` | Ubuntu, pinned nightly Rust | Eight 60-second smoke budgets on PRs to main and pushes to main |
 | `coverage` | Ubuntu | `cargo llvm-cov` (non-blocking initially) |
 
 ### 14.2 Not in CI
@@ -703,7 +727,7 @@ Before v1.0:
 - M1 classifier tests cover PnP enumerator/service/parent evidence, description heuristics, generic USB Ethernet non-tether behavior and manual override parsing/precedence/warnings; real two-phone USB-tether classification and field behavior are still pending.
 - External probe results depend on network conditions: a single IPv6 probe timed out at 1000 ms and succeeded on retry, so probe failures must be interpreted with retries and network evidence.
 - M2 protocol/simulator evidence is **simulated only** (virtual clock and seeded path models); no real UDP, TUN, client/server engine, Wintun or internet path was exercised, and simulator throughput/overhead numbers are not field measurements.
-- M2 property tests are implemented (17 tests, bounded defaults; §0.1.1) but are sampled, not exhaustive; fuzz targets and smoke runs are not implemented yet, so M2 fuzz-smoke exit criterion is unmet.
+- M2 property tests use bounded inputs. See §6 for smoke coverage and exact run budgets.
 - Secret handling is only **partially** zeroized (ADR-0040): our `PrivateKey`/`Psk`/config types wipe via `zeroize` on drop, but `snow 0.10.3` internal handshake/transport state is not zeroized and there is no mlock/crash-dump protection or DPAPI/Linux secret storage; no security audit has occurred. Do not describe the crypto/key handling as production-hardened or fully zeroized.
 - M3 first-slice evidence is **local loopback only** (kernel `127.0.0.1` UDP sockets in tests; virtual timestamps): no WSL2/TUN/nftables aggregation, no Wintun/route/DNS/firewall, no interface-bound sockets, no independent internet paths, and no field throughput/failover claim. Platform environment plans (WSL2 Kali toolchain, nightly/cargo-fuzz) are unexecuted pending approval (`docs/APPROVAL_PLANS.md`).
 - The independent Noise vector verifies the `snow` cipher-suite configuration only; no independent MultiLink protocol/wire implementation interoperability test exists yet (ADR-0043).

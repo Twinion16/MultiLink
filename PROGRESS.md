@@ -4,7 +4,13 @@ One place to see what works, what is broken and what comes next. Update it after
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
-## Windows client to Linux server — local Kali WSL2 transport integration (draft PR)
+## M2 exit review
+
+[PR #47](https://github.com/Twinion16/MultiLink/pull/47) passed [eight 60-second smoke runs](https://github.com/Twinion16/MultiLink/actions/runs/53288242394) and added three fixed wire examples and repeatable outage tests for three and four paths. The Windows workspace passed 637 tests. The simulator passed 92 of 92 checks in 12 named scenarios. [Evidence and limits](TEST_STRATEGY.md#6-fuzzing).
+
+The two manual tests on `b1fff75` used Windows and Debian WSL2 on one computer. Both passed with a fake Windows packet device and real Linux TUN. The temporary harness selected `multilink-dev` and used `awk` for address discovery. PR #46 subsequently changed Windows socket reuse. G3 still requires a separate Windows VM run and service review.
+
+## Windows client to Linux server — local Kali WSL2 transport integration (PR #44, merged)
 
 - **GitHub Actions Linux server artifact:** Added [`.github/workflows/linux-server-binary.yml`](.github/workflows/linux-server-binary.yml) (`ubuntu-latest`, Rust 1.100.0, `cargo build --locked --release -p multilink-server`) to produce the Linux x86_64 ELF binary without installing a Rust toolchain inside Kali WSL2 (`ldd` Debian GLIBC 2.42 runs the Ubuntu 24.04 binary directly).
 - **Real cross-platform UDP + TUN verification ([`crates/multilink-client/tests/windows_linux_wsl.rs`](crates/multilink-client/tests/windows_linux_wsl.rs)):**
@@ -98,7 +104,7 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 |---|---|
 | M0 Research and architecture | Done |
 | M1 Discovery tool | Code done; two-phone test pending |
-| M2 Protocol core and simulator | Code done; fuzz tests pending |
+| M2 Protocol core and simulator | Technical exit tests passed. Owner review pending under MILESTONES.md §13. |
 | M3 Real networking | Linux server merged; tested locally only |
 | M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service and its commands written and simulated, never installed; G3 test program and plan written, never run; needs approval gate G3 |
 | M5 Server and phone field tests | Failover pause shortened, address validation added, deployment files and test plan written; no real server or phone yet; needs approval gate G4 |

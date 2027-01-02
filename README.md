@@ -91,9 +91,9 @@ MultiLink is developed against explicit approval gates:
 |---|---|
 | **M0** Research and architecture | Approved at G0. |
 | **M1** Discovery CLI | Implementation complete and locally verified (read-only discovery, `doctor`, interface-bound probes, PnP evidence, overrides). Two-phone USB-tether characterization is still pending. |
-| **M2** Protocol core and simulator | Wire codec, Noise `IKpsk2` handshake, replay protection, bounded reorder, WDRR scheduler, deterministic simulator, property tests, Noise test vector and fuzz smoke tests in CI. Partial secret zeroization; full independent MultiLink wire interoperability and complete `snow` state wiping remain open. |
+| **M2** Protocol core and simulator | Codec, handshake, replay protection, reordering and scheduling passed all eight [exit criteria](MILESTONES.md#52-exit-criteria). Owner review is pending. Full internal key wiping and an independently implemented MultiLink peer remain open. |
 | **M3** Real networking | Linux TUN/NAT server and portable client/server session engine implemented and verified **local** (real UDP loopback, WSL2 Windows↔Linux integration, Linux network namespaces with emulated links). No real VPS yet. |
-| **M4** Windows integration | Wintun wrapper, protected journal, plan/apply/rollback, routes/DNS/filter code, service and G3 test harness are written, compiled and simulated; **never run on real Windows** (needs G3). |
+| **M4** Windows integration | The client exchanged traffic with WSL2 using a fake Windows packet device. Live Wintun, routes, DNS, crash recovery and service permissions still need [G3 validation](docs/G3_TEST_PLAN.md). |
 | **M5** Deployment and field validation | Failover shortcuts, path-address validation, delay-jump handling, systemd deployment files, server guide and G4 test plan exist; results are **simulated** or **local**. No real server or phone test yet (needs G4). |
 | **M6** Desktop application | Tauri 2 + React UI wired to read-only discovery/probes and the local control pipe, with explicit simulation mode, local preferences, runtime analytics and redacted diagnostics export. Real privileged connect waits on G3/G4; M6 is **not formally closed**. |
 | **M7** Hardening, installer and release | Not started (needs G5). |
@@ -107,7 +107,7 @@ Current status, fixed bugs and known limits are tracked in [PROGRESS.md](PROGRES
 - **`multilink-proto`** (`crates/multilink-proto`) — protocol v1 wire codec; Noise `IKpsk2_25519_ChaChaPoly_BLAKE2s` handshake via `snow` 0.10.3 with mandatory 32-byte PSK; AEAD session transport; 4096-bit replay window committed only after successful decryption; bounded reorder buffer (5 ms default gap timeout, 64 ms maximum, 200 ms maximum hold, 4096 packets / 32 MB limits); WDRR scheduler with `balanced`, `throughput`, `latency`, `failover` and `redundant` policies; partial zeroization for MultiLink's own secret types. Includes deterministic unit tests, property tests (fixed seed `0x4D756C74694C696E`, 64 cases by default), Criterion benchmarks and an independent published Noise cipher-suite vector test.
 - **`multilink-sim`** (`crates/multilink-sim`) — seeded virtual-clock simulator with virtual delay, loss, bandwidth, reordering and outages. Twelve scenarios (`SIM-001`–`SIM-012`) pass all 92 checks with the default seed. Every report is explicitly labeled **simulated**.
 - **`multilink-engine`** (`crates/multilink-engine`) — portable client/server session state machines: handshake orchestration, multi-path registration (`PATH_HELLO`/`PATH_ACK`/`PATH_CLOSE`), heartbeats and PONG feedback, path liveness and failover, path-address validation, reconnect, rate limits, redundant copies, and nonblocking real-UDP wrappers (`UdpClient`/`UdpServer`). Verified with real UDP loopback tests and local integration tests.
-- **`fuzz`** (`fuzz/`) — six `cargo-fuzz` targets (`fuzz_packet_codec`, `fuzz_handshake`, `fuzz_transport`, `fuzz_replay`, `fuzz_reorder`, `fuzz_scheduler`) run for 30 seconds each in CI.
+- **`fuzz`** (`fuzz/`) contains eight smoke targets, including control messages and client TOML. Each gets 60 seconds in CI.
 
 ### Server, client and Windows integration
 
@@ -121,7 +121,7 @@ Current status, fixed bugs and known limits are tracked in [PROGRESS.md](PROGRES
 ### Desktop application and fuzzing
 
 - **`apps/desktop`** — Tauri 2 + React 19 + TypeScript + Vite + Tailwind CSS v4 desktop application with five screens: Overview, Connections, Analytics, Settings and Diagnostics. In production it reads local Windows adapters safely and shows `LOCAL (READ-ONLY)` when no MultiLink service is running; `--simulation` attaches explicitly to `multilinkd simulate` with a persistent `SIMULATED` banner; the browser dev preview uses synthetic `DEMO DATA` that is stripped from release builds. Local UI preferences are stored in `%APPDATA%\org.multilink.desktop\preferences.json`; diagnostics export is redacted and previewed before download. Real tunnel control, daemon config/secret IPC and several live metrics remain unavailable pending G3/G4 and contract work (`CM-013`–`CM-015`); see [apps/desktop/README.md](apps/desktop/README.md) and [docs/UI_BACKEND_CONTRACT.md](docs/UI_BACKEND_CONTRACT.md).
-- **Fuzzing** — the `M2 Protocol Fuzzing` workflow builds and runs six protocol fuzz targets on Ubuntu with pinned nightly Rust and `cargo-fuzz`. This is short smoke coverage, not a long soak or exhaustive audit.
+- **Fuzzing** runs on Ubuntu with pinned nightly Rust and `cargo-fuzz`. Longer campaigns remain open.
 
 ## Quick start
 
@@ -236,7 +236,7 @@ At `main` commit `18da222` (2027-01-02), the three workflows triggered on `main`
   - Linux: Clippy, workspace tests (excluding the Windows-only `multilink-core`/`multilink-cli`), and **10 network-namespace tunnel tests** covering TUN/NAT, emulated links, failover, restart recovery and systemd install/update/rollback; log redaction is covered by separate service tests.
   - License and dependency policy: license/notices audit for Windows and Linux targets plus `cargo-deny`.
   - Desktop UI: typecheck, **74 Vitest unit tests**, production build, **60 Playwright Chromium end-to-end tests**, and **2 CSP bundle smoke tests**; Tauri host: formatting, Clippy, **32 Rust tests** and a smoke test of the built executable; desktop license and dependency policy.
-- **M2 Protocol Fuzzing**: all six fuzz targets run for 30 seconds each on Ubuntu.
+- **M2 Protocol Fuzzing** runs eight targets for 60 seconds each on Ubuntu.
 - **M4 packet layer**: portable tests on Linux and a compile/Clippy-only check of the `wintun` and `network-writer` features on Windows x64 (never executed).
 
 Additional **local** and **simulated** evidence:

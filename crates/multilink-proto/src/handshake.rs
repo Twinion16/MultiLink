@@ -216,12 +216,11 @@ impl StaticKeypair {
             .resolve_dh(&DHChoice::Curve25519)
             .ok_or_else(|| HandshakeError::Noise("X25519 is not available".to_owned()))?;
         dh.set(private.as_bytes());
-        let public = dh
-            .pubkey()
-            .try_into()
-            .map_err(|_| HandshakeError::Noise("unexpected X25519 key length".to_owned()))?;
-        // `snow` does not wipe its copy of the private key.
+        let public = dh.pubkey().try_into();
+        // Replace the resolver's private key before either return path.
         dh.set(&[0; KEY_LEN]);
+        let public =
+            public.map_err(|_| HandshakeError::Noise("unexpected X25519 key length".to_owned()))?;
         Ok(Self {
             private,
             public: PublicKey(public),
@@ -401,7 +400,10 @@ pub fn key_id(public_key: &PublicKey) -> KeyId {
 /// Draw `N` bytes from the operating-system CSPRNG.
 pub fn random_bytes<const N: usize>() -> Result<[u8; N], HandshakeError> {
     let mut out = [0u8; N];
-    getrandom::fill(&mut out).map_err(|err| HandshakeError::RandomSource(err.to_string()))?;
+    if let Err(err) = getrandom::fill(&mut out) {
+        out.zeroize();
+        return Err(HandshakeError::RandomSource(err.to_string()));
+    }
     Ok(out)
 }
 

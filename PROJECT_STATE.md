@@ -1,11 +1,12 @@
 # PROJECT_STATE — MultiLink
 
+
 > **Update 2026-12-30:** all backend and desktop pull requests, including the fixes from the independent review, are merged into `main`. [PROGRESS.md](PROGRESS.md) has the current status, the fixed bugs and the known limits. Older branch names, commits and test counts below are history.
 >
 > **M3 Linux server (2026-12-30):** built and tested in WSL2 (**local**, [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md)). Plan A was carried out with a new Debian 13 distro, `multilink-dev`, stored in `E:\WSL\multilink-dev`, because this machine had only the `docker-desktop` distro and no Kali. Installed inside it: `build-essential pkg-config libssl-dev nftables iproute2 tcpdump iperf3 curl git ca-certificates iputils-ping` and Rust 1.100.0. Docker stays the default distro. No Windows network setting changed. `wsl --unregister multilink-dev` removes everything.
 
-**Status:** **G0 approved**; **G2 complete**; **G1 complete**; M1 non-hardware implementation complete and locally verified (two-phone field characterization pending); M2 protocol core, deterministic simulation and property tests implemented and locally verified; partial secret zeroization added (our secret types wipe; `snow 0.10.3` internal state does not); **M3 first portable engine + real UDP loopback slice implemented and locally verified**; hosted GitHub Actions CI green on `def2ad7` and draft PR #1 (`52a10ed`, run `52535872854`); review gaps: fuzz smoke/Linux/full zeroization, environment approval plans pending
-**Last updated:** 2026-12-29
+**Status:** [M2 technical evidence](TEST_STRATEGY.md#6-fuzzing) is ready for owner review. See [the milestone table](PROGRESS.md#milestones) for the other phases.
+**Last updated:** 2027-01-02
 **Snapshot type:** read-only inspection and non-privileged M1/M2 verification plus private GitHub remote/CI; no local network/system configuration changes
 **Purpose:** Record what is actually verified on this machine, what is only documented, and what remains unknown. If this file disagrees with another document, this file wins for environment facts.
 
@@ -38,7 +39,7 @@ No keys, PSKs, tokens, SSIDs, MAC addresses, packet captures or credentials are 
 - The only active internet path observed during M0/G2, M1 and M2 was Wi-Fi. Both IPv4 and IPv6 were reachable. No phone tethering was available during inspection; two-phone characterization is **pending** (plan: [docs/M1_PHONE_TEST_PLAN.md](docs/M1_PHONE_TEST_PLAN.md)). **[V]**
 - **IPv6 is active and reachable (G2/M1).** An IPv4-only tunnel would leave IPv6 traffic outside the tunnel unless it is explicitly blocked. This confirms a real leak risk; it is not yet a tested tunnel behavior. **[V]**
 - **Remaining M1 gap:** two-phone USB-tether characterization is pending. PnP evidence, read-only config/CLI overrides, CI/license tooling and config/error handling are implemented and locally tested; GitHub Actions CI now runs on push and passes on `def2ad7`, while `cargo-deny` is still not installed locally. Do not claim real USB-tether behavior, internet aggregation, a working tunnel, server, Wintun adapter or service yet. **[V]**
-- **Remaining M2 gaps:** fuzz targets/smoke run are not implemented (M2 exit criterion on fuzz smoke unmet; Plan B in `docs/APPROVAL_PLANS.md` prepared, awaiting approval); secret handling is only **partially** zeroized (our `PrivateKey`/`Psk`/config types wipe on drop via `zeroize`, ADR-0040, but `snow 0.10.3` internal `HandshakeState`/`TransportState` secrets remain in memory and there is no mlock/DPAPI/Linux secret storage); no real client/server feedback loop on independent paths; M2/M3 tests have not run on Linux/WSL2 (Plan A prepared, awaiting approval). **M3 progress:** portable engine + real UDP loopback slice implemented/tested locally (§9.5); Linux TUN/NAT server, Windows Wintun/interface binding, persistent config/JSON metrics and independent-path field tests remain. Property tests are implemented and locally passing (17 tests; §9.4.1), and GitHub Actions CI (including `cargo-deny`) passes on `def2ad7` (§9.4.2). See §9.4–§9.5 and §10.5–§10.6. **[V]**
+- **M2 owner review pending.** [M2 verification](TEST_STRATEGY.md#6-fuzzing) records hosted smoke runs and platform checks. Full internal state wiping and independent peer interoperability remain open.
 
 ---
 
@@ -652,25 +653,22 @@ Everything below is **[U]** until a recorded test says otherwise.
 - Security contact and private disclosure channel.
 - Performance on the 2-core/8 GB development machine.
 
-### 10.5 M2 protocol core and simulation
+### 10.5 M2 verification limits and review
 
-- Any real UDP transport, socket binding, TIMESTAMP/ECN, NAT rebinding, TUN device, client engine, aggregation server, Wintun adapter, service or UI. M2 is a CPU-only protocol library and virtual-clock simulator.
 - Key zeroization on drop: our own `PrivateKey`, `Psk`, `StaticKeypair`, `InitiatorConfig` and `ResponderConfig` wipe on drop via `zeroize` (ADR-0040; 2026-12-29), and temporary keygen/PSK copies we control are wiped. **Not zeroized:** `snow 0.10.3` internal `HandshakeState`/`TransportState` secrets (ephemeral/static copies, PSK copies, derived transport keys) because `snow` has no Drop/zeroize API; those remain in ordinary memory. No mlock/crash-dump protection or DPAPI/secret-file storage or rotation has been implemented or tested.
-- Fuzz targets/smoke runs (`cargo-fuzz`; `FUZZ-PKT-001`, `FUZZ-HS-001`, etc.) are not implemented or executed; the M2 fuzz-smoke exit criterion is unmet. Property tests exist (17 tests, §9.4.1, ADR-0038) but are bounded and sampled, not coverage-guided fuzzing or exhaustive proof.
-- Independent-implementation interoperability and fixed official Noise test vectors; the handshake is only tested against itself with synthetic keys and a test-only fixed-ephemeral helper.
-- Linux/WSL2 compilation and test execution of `multilink-proto`/`multilink-sim`; only Windows was run. The license inventory/script audits the `x86_64-pc-windows-msvc` target graph only, not a Linux dependency graph.
-- Real path feedback: PONG-driven rate/loss/queue-delay handling exists only inside the simulator; no real server echoes counters or queue delay yet, and the scheduler uses synthetic metrics.
+- [M2 smoke evidence](TEST_STRATEGY.md#6-fuzzing) covers bounded runs. Long-duration fuzzing remains open.
+- Independent MultiLink peer interoperability remains unverified. Fixed plaintext examples and the published Noise vector (ADR-0043) cover the codec and cipher suite separately.
+- **Verified locally and in CI.** [Hosted Ubuntu workspace CI](https://github.com/Twinion16/MultiLink/actions/runs/53286366106) covers protocol and simulator tests. Local WSL2 integration uses the Windows client and a Linux server on one machine.
 - Simulator realism and tuning: all throughput/overhead/reorder results are simulated (virtual clock, seeded path models), not internet measurements. Documented caveats: SIM-003 last-PONG-to-Suspect 2,979,222 us exceeds a literal 2 s NFR-004 reading (outage-to-Suspect is exactly 2,000,000 us); SIM-006 protocol overhead is 39,936 ppm while wire overhead including outer IPv4+UDP is 60,937 ppm (>5%; default 1400 payload: 34,482 ppm protocol vs 52,774 ppm wire) pending NFR-003 denominator clarification; SIM-002/SIM-010 throughput ratios slightly exceed 100% because path serialization counts inner payload bytes while overhead is reported separately; SIM-007 reorder hold reaches p95 2,123,152 us and the 4096-packet cap due to sequential gap deadlines under mixed health. NFR-003/004 wording and reorder-timer tuning remain open (ADR-0035/0036).
 - Line-rate/memory targets (PERF-005/006/008) and 200 Mbps-class performance on real paths; the laptop microbenchmarks in §9.4 are primitive-level baselines only and vary under CPU contention.
-- Local `cargo-deny` binary and Linux/WSL2 test run: `cargo-deny check` passed in hosted CI (run `52515115405`), but is not installed locally; `nextest`, coverage, Linux CI job and `cargo audit` are not configured/run.
+- The review of residual risks is pending under MILESTONES.md §13. Keep the limits of ADR-0040 and ADR-0043 visible at release.
 
 ### 10.6 M3 real networking (current slice limits)
 
 - **Update 2026-12-30:** the Linux server, its configuration, logs and status file exist; see [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md). The points below are from 2026-12-29.
-- **Linux aggregation server / TUN / NAT:** no `multilink-server` binary, Linux TUN `multilink0`, forwarding/nftables script or WSL2 integration exists yet; platform-independent engine + UDP loopback are tested on Windows only. WSL2 Kali setup is planned in `docs/APPROVAL_PLANS.md` Plan A and not executed.
-- **Real interface-bound paths:** client paths are separate loopback UDP sockets in tests; Windows/Linux interface binding (`IP_UNICAST_IF`/`IPV6_UNICAST_IF`, `SO_BINDTODEVICE`/bind-to-interface), real multi-adapter routing and Wintun packet I/O do not exist. Wintun/routes/DNS/firewall remain behind G3.
-- **Async/runtime and persistence:** wrappers use nonblocking std UDP sockets driven by callers; no Tokio/async runtime, no persistent config/secret loader, no JSON status/structured logging/UI contract serialization yet (metrics are Rust structs/events only). Engine server scheduler uses configurable default capacity/RTT until real feedback.
-- **M2 closure still open:** fuzz targets/smoke run (Plan B awaiting approval; new dependency `libfuzzer-sys` would require NCSA allowlist review + notices), full `snow 0.10.3` internal-state zeroization, Linux/WSL2 test run, full independent MultiLink protocol interop (Noise cipher-suite vector verified in ADR-0043), and M3/M5 failover/reorder/field measurements following ADR-0042.
+- [M3 results](docs/M3_LOCAL_TEST_REPORT.md) cover Linux TUN and NAT locally. A deployed server with real independent paths requires G4.
+- The Windows client has local WSL2 socket evidence. Independent physical uplinks and real Windows packet capture remain open under G3 and G4.
+- The loopback tests use nonblocking sockets. Installed service persistence and crash recovery still need the Windows VM plan.
 
 ---
 

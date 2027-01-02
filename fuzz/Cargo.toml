@@ -8,10 +8,11 @@ publish = false
 
 [package.metadata]
 cargo-fuzz = true
+
 [dependencies]
+multilink-client = { path = "../crates/multilink-client", version = "0.1.0" }
 multilink-proto = { path = "../crates/multilink-proto", version = "0.1.0" }
 libfuzzer-sys = "0.4"
-
 
 [[bin]]
 name = "fuzz_handshake"
@@ -51,6 +52,20 @@ bench = false
 [[bin]]
 name = "fuzz_transport"
 path = "src/bin/fuzz_transport.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_control"
+path = "src/bin/fuzz_control.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_config"
+path = "src/bin/fuzz_config.rs"
 test = false
 doc = false
 bench = false

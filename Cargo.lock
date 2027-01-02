@@ -756,6 +756,7 @@ name = "multilink-fuzz"
 version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
+ "multilink-client",
  "multilink-proto",
 ]
 
