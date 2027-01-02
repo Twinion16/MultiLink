@@ -1,10 +1,16 @@
 # MultiLink progress
 
-One place to see what works, what is broken and what comes next. Update it after every pull request.
+See [Milestones](#milestones) for the current status and [Next](#next) for the outstanding checks.
 
 Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), **field** (real separate networks). No field result exists yet.
 
-## Windows client to Linux server — local Kali WSL2 transport integration (draft PR)
+## M2 exit review
+
+[PR #47](https://github.com/Twinion16/MultiLink/pull/47) passed [eight 60-second smoke runs](https://github.com/Twinion16/MultiLink/actions/runs/53288242394) and added three fixed wire examples and repeatable outage tests for three and four paths. The Windows workspace passed 637 tests. The simulator passed 92 of 92 checks in 12 named scenarios. [Evidence and limits](TEST_STRATEGY.md#6-fuzzing).
+
+The two manual tests on `b1fff75` used Windows and Debian WSL2 on one computer. Both passed with a fake Windows packet device and real Linux TUN. The temporary harness selected `multilink-dev` and used `awk` for address discovery. PR #46 subsequently changed Windows socket reuse. G3 still requires a separate Windows VM run and service review.
+
+## Windows client to Linux server — local Kali WSL2 transport integration (PR #44, merged)
 
 - **GitHub Actions Linux server artifact:** Added [`.github/workflows/linux-server-binary.yml`](.github/workflows/linux-server-binary.yml) (`ubuntu-latest`, Rust 1.100.0, `cargo build --locked --release -p multilink-server`) to produce the Linux x86_64 ELF binary without installing a Rust toolchain inside Kali WSL2 (`ldd` Debian GLIBC 2.42 runs the Ubuntu 24.04 binary directly).
 - **Real cross-platform UDP + TUN verification ([`crates/multilink-client/tests/windows_linux_wsl.rs`](crates/multilink-client/tests/windows_linux_wsl.rs)):**
@@ -22,7 +28,7 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
   - Exercised `multilink-server.exe` CLI subcommands (`new-key`, `new-psk`, `check`, `run` refusal on Windows). Note: local Kali WSL2 has `ip`/`nft`/`tc`/`tcpdump` and `/dev/net/tun` without `rustc`/`cargo`/`cc`, so live Linux `tests/netns` execution on this change relies on Linux CI (`ubuntu-latest`); previously all 10 `netns` tests passed on `main` (`c3865ca`, GitHub run [53129337974](https://github.com/Twinion16/MultiLink/actions/runs/53129337974)).
 - Checked only by its author. G3, G4 and G5 are not approved.
 
-## M4 — the journal can always record a refusal (draft PR)
+## M4 — the journal can always record a refusal (PR #40, merged)
 
 On Windows the journal sometimes could not replace an intent with a refusal: error 5, access denied. One test failed in 4 to 12 of 100 runs because of it.
 
@@ -32,7 +38,7 @@ On Windows the journal sometimes could not replace an intent with a refusal: err
 - **Local, one PC, temporary folders and simulated network settings:** the test passed 300 of 300 runs. The old build failed 6 of 100 at the same time. A new test replaces 600 intents.
 - Checked only by its author. The crash window of ADR-0053 stays. G3 and G4 are not approved.
 
-## M5 — a link keeps its speed when its delay jumps (draft PR #36)
+## M5 — a link keeps its speed when its delay jumps (PR #36, merged)
 
 When the RTT of a link jumped by 0.2 to 0.8 s, only about 0.1 of 1 Mbps arrived. The longer route looked like a queue, and the speed estimate was cut again and again. The scheduler now tells the two apart. The rule is **ADR-0058, proposed: both owners decide.**
 
@@ -94,16 +100,18 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 
 ## Milestones
 
+**Status after [PR #48](https://github.com/Twinion16/MultiLink/pull/48).** Two of eight milestones have closed. M0 was approved and [M3 passed locally](docs/M3_LOCAL_TEST_REPORT.md). M2 passed all eight engineering checks on [PR #47](https://github.com/Twinion16/MultiLink/pull/47) and awaits owner review and merge. The remaining five require hardware, live Windows, field or release checks.
+
 | Milestone | Status |
 |---|---|
 | M0 Research and architecture | Done |
 | M1 Discovery tool | Code done; two-phone test pending |
-| M2 Protocol core and simulator | Code done; 6 `cargo-fuzz` targets wired in `m2-fuzz.yml` (PR #41) |
+| M2 Protocol core and simulator | Technical exit tests passed. Owner review pending under MILESTONES.md §13. |
 | M3 Real networking | Linux server merged; tested locally only |
-| M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service and its commands written and simulated, never installed; G3 test program and plan written, never run; needs approval gate G3 |
-| M5 Server and phone field tests | Failover pause shortened, address validation added, deployment files and test plan written; no real server or phone yet; needs approval gate G4 |
-| M6 Desktop app | PR 1–3 wired without G3: read-only discovery/doctor/probes (`multilink-core`), named-pipe control (`multilink-control`) + push events + `--simulation`, local UI preferences, live runtime analytics collector, and redacted diagnostic bundle export; real Windows setup/connection and two-phone usability test wait for G3/G4 |
-| M7 Installer and release | Not started; needs approval gate G5 |
+| M4 Wintun, routes, DNS, service | **Awaiting G3.** Windows UDP and Linux TUN passed locally with a fake Windows packet device. Live Wintun, routes, DNS, filters, crash recovery and service permissions still need a Windows VM. |
+| M5 Server and phone field tests | **Prepared for G4.** Deployment files and the field plan are ready. Throughput and recovery on a VPS with two independent phones remain unmeasured. |
+| M6 Desktop app | **Partially verified.** Discovery, local settings, service controls, events and diagnostics are wired. Verify live connection controls, metrics and onboarding after G3 and G4. |
+| M7 Installer and release | **Pending G5.** Release hardening, installer and uninstall checks, signing and release review remain. |
 
 ## Pull requests
 
@@ -144,7 +152,20 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 | #33 | M5 check of a new path address (ADR-0045) | Merged |
 | #34 | M5 quick probes for a silent path (ADR-0057) | Merged |
 | #35 | M5 server deployment files, server guide and G4 test plan | Merged |
-| #36 | M5 a link keeps its speed when its delay jumps (ADR-0058) | Draft |
+| #36 | M5 a link keeps its speed when its delay jumps (ADR-0058) | Merged |
+| #37 | M6 read-only discovery, diagnostics and probes | Merged |
+| #38 | M6 service control, events and simulation | Merged |
+| #39 | M6 preferences, local analytics and redacted diagnostics export | Merged |
+| #40 | M4 Windows journal publication fix | Merged |
+| #41 | M2 six protocol smoke targets and CI | Merged |
+| #42 | Refresh desktop capabilities when the service changes | Merged |
+| #43 | Drain UDP before timers and test server integration | Merged |
+| #44 | Windows client to Linux server over WSL2 | Merged |
+| #45 | Desktop navigation, charts and screen layout | Merged |
+| #46 | Recheck client adapter identity and clear stale desktop metrics | Merged |
+| #47 | M2 wire examples, multipath outages and eight 60-second smoke runs | Open. Checks passed, awaiting review |
+| #48 | README refresh | Merged |
+| #49 | Reduce transport and UDP allocations and simplify diagnostic redaction | Open. See PR checks |
 
 ## Backend bugs
 
@@ -212,12 +233,19 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ## Next
 
-1. Before the two-phone test: merge the RTT-jump speed-estimate fix (PR #36, ADR-0058), decide the open list in `docs/G4_TEST_PLAN.md` (ADR-0044, ADR-0046, ADR-0048), and independently review ADR-0045 + the B4b multi-candidate fix before public exposure.
-2. Desktop/IPC follow-up: decide `CM-013`–`CM-015` (`multilink-control` `RequestV2` settings/per-path RX/loopback plan).
-3. M4: before G3, close W1, W2, W3 and W4 with independent second-reviewer sign-off on `multilink-windows`, `multilinkd`, and `multilink-g3`. Then decide G3.
-4. Two-phone field test, when the phones are available.
+1. Review [M2 evidence](TEST_STRATEGY.md#6-fuzzing) in [#47](https://github.com/Twinion16/MultiLink/pull/47). Six targets from #41 are on main. The two additional targets and the longer test budget are in #47.
+2. Run the [M1 two-phone discovery checks](docs/M1_PHONE_TEST_PLAN.md). Record whether both adapters work at once and whether their gateways or subnets overlap.
+3. Follow the [G3 plan](docs/G3_TEST_PLAN.md). Independently review W1–W4, the Windows API calls and the test harness. Choose a disposable VM and obtain both owners’ written approval. Review and test the service separately.
+4. Before [G4](docs/G4_TEST_PLAN.md), review address validation (B4b, ADR-0045) and deployment. Confirm ADR-0058 and resolve ADR-0044, ADR-0046 and ADR-0048 and obtain approval for the VPS and phones. The delay-jump fix merged in #36.
+5. Verify the desktop app against the live service and compare its counters with the server during the field test.
 
 ## Log
+
+### 2027-01-02
+
+- PRs #43 and #44 merged the UDP timer fix and Windows-to-Linux integration tests. Both manual tests passed locally before #46 changed socket reuse. Rerun them on the updated client before relying on that coverage.
+- PRs #45 and #46 refined the desktop UI, cleared stale connection state and caught duplicate paths. PR #48 refreshed the README.
+- PR #49 reuses UDP buffers, reduces per-packet allocations and simplifies diagnostic redaction. Performance gains still need measurements.
 
 ### 2027-01-01
 
