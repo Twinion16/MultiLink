@@ -1,17 +1,17 @@
-import { memo, type KeyboardEvent, useMemo, useState } from "react";
+import { memo, type KeyboardEvent, useId, useMemo, useState } from "react";
 import type { BondedPathView, TimeSeriesSample } from "@/contracts/backend";
 import { formatLatencyMs, formatMbps, formatPercent } from "@/lib/format";
-import { extractContiguousSegments } from "@/lib/telemetry";
+import { computeMetricCeiling, extractContiguousSegments } from "@/lib/telemetry";
 
 const SERIES_COLORS = [
-  "#2f81f7",
-  "#2ea043",
-  "#d29922",
-  "#a371f7",
-  "#3fb950",
-  "#f0883e",
-  "#79c0ff",
-  "#ff7b72",
+  "#3b82f6",
+  "#22c55e",
+  "#eab308",
+  "#a855f7",
+  "#06b6d4",
+  "#f97316",
+  "#60a5fa",
+  "#f43f5e",
 ];
 
 const timeLabel = (offsetS: number) =>
@@ -111,7 +111,7 @@ export const PathContributionBar = memo(function PathContributionBar({
     return (
       <div className="space-y-2">
         <div
-          className="h-3 w-full rounded bg-[var(--bg-recessed)] border border-[var(--border-subtle)]"
+          className="h-2.5 w-full rounded-full bg-[var(--bg-recessed)] border border-[var(--border-subtle)]"
           aria-hidden="true"
         />
         <p className="text-xs text-[var(--text-muted)]">
@@ -126,9 +126,9 @@ export const PathContributionBar = memo(function PathContributionBar({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
       <div
-        className="flex h-3 w-full overflow-hidden rounded bg-[var(--bg-recessed)] border border-[var(--border-subtle)]"
+        className="flex h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-recessed)] border border-[var(--border-subtle)]"
         role="img"
         aria-label={
           uploadOnlyMode
@@ -151,7 +151,7 @@ export const PathContributionBar = memo(function PathContributionBar({
         })}
       </div>
 
-      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+      <div className="flex flex-wrap gap-2">
         {active.map((path, index) => {
           const total = (path.download_bps ?? 0) + (path.upload_bps ?? 0);
           const pathUploadOnly = path.download_bps === null && path.upload_bps !== null;
@@ -160,11 +160,11 @@ export const PathContributionBar = memo(function PathContributionBar({
           return (
             <div
               key={path.adapter_luid}
-              className="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1.5 text-xs"
+              className="inline-flex min-w-0 flex-1 basis-[220px] items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1.5 text-xs"
             >
-              <span className="flex items-center gap-2 truncate font-medium text-[var(--text-primary)]">
+              <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)] truncate">
                 <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                  className="h-2 w-2 shrink-0 rounded-full"
                   style={{ backgroundColor: color }}
                 />
                 <span className="truncate">{path.name}</span>
@@ -186,6 +186,7 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
 }: {
   samples: TimeSeriesSample[];
 }) {
+  const gradId = useId().replace(/:/g, "");
   const {
     cursor: hoverIdx,
     setCursor: setHoverIdx,
@@ -198,11 +199,11 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
       `download ${formatMbps(s.aggregate_download_bps)}, upload ${formatMbps(s.aggregate_upload_bps)}`,
   );
   const width = 640;
-  const height = 190;
-  const padL = 52;
+  const height = 166;
+  const padL = 50;
   const padR = 14;
-  const padT = 14;
-  const padB = 26;
+  const padT = 12;
+  const padB = 24;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
@@ -244,7 +245,7 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
   if (samples.length < 2 || (!dlSegments.hasAnyValue && !ulSegments.hasAnyValue)) {
     return (
       <div
-        className="flex h-[190px] items-center justify-center rounded border border-dashed border-[var(--border-subtle)] px-4 text-center text-xs text-[var(--text-muted)]"
+        className="flex h-[166px] items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] px-4 text-center text-xs text-[var(--text-muted)]"
         data-testid="aggregate-chart-empty"
       >
         {samples.length === 1
@@ -263,21 +264,21 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-            <span className="h-2 w-3 rounded-xs bg-[#2f81f7]" />
+            <span className="h-2 w-2 rounded-full bg-[#3b82f6]" />
             Download:{" "}
             <strong className="tabular-nums text-[var(--text-primary)]">
               {formatMbps(activeSample.aggregate_download_bps)}
             </strong>
           </span>
           <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-            <span className="h-2 w-3 rounded-xs bg-[#2ea043]" />
+            <span className="h-2 w-2 rounded-full bg-[#22c55e]" />
             Upload:{" "}
             <strong className="tabular-nums text-[var(--text-primary)]">
               {formatMbps(activeSample.aggregate_upload_bps)}
             </strong>
           </span>
         </div>
-        <span className="tabular-nums text-[var(--text-muted)]">
+        <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
           t = {activeSample.offset_s}s
         </span>
       </div>
@@ -287,6 +288,13 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
         className="w-full h-auto select-none"
         {...sliderProps}
       >
+        <defs>
+          <linearGradient id={`dl-grad-${gradId}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+
         {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
           const y = padT + innerH * (1 - frac);
           const label = `${((maxBps * frac) / 1_000_000).toFixed(0)}M`;
@@ -315,32 +323,36 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
         })}
 
         {dlSegments.areaPolygons.map((pts, idx) => (
-          <polygon key={`dl-area-${idx}`} points={pts} fill="rgba(47, 129, 247, 0.14)" />
+          <polygon key={`dl-area-${idx}`} points={pts} fill={`url(#dl-grad-${gradId})`} />
         ))}
         {dlSegments.polylines.map((pts, idx) => (
           <polyline
             key={`dl-line-${idx}`}
             fill="none"
-            stroke="#2f81f7"
+            stroke="#3b82f6"
             strokeWidth="2"
+            strokeLinejoin="round"
+            strokeLinecap="round"
             points={pts}
           />
         ))}
         {dlSegments.isolatedPoints.map((pt, idx) => (
-          <circle key={`dl-pt-${idx}`} cx={pt.x} cy={pt.y} r="3" fill="#2f81f7" />
+          <circle key={`dl-pt-${idx}`} cx={pt.x} cy={pt.y} r="3" fill="#3b82f6" />
         ))}
 
         {ulSegments.polylines.map((pts, idx) => (
           <polyline
             key={`ul-line-${idx}`}
             fill="none"
-            stroke="#2ea043"
+            stroke="#22c55e"
             strokeWidth="1.75"
+            strokeLinejoin="round"
+            strokeLinecap="round"
             points={pts}
           />
         ))}
         {ulSegments.isolatedPoints.map((pt, idx) => (
-          <circle key={`ul-pt-${idx}`} cx={pt.x} cy={pt.y} r="2.75" fill="#2ea043" />
+          <circle key={`ul-pt-${idx}`} cx={pt.x} cy={pt.y} r="2.75" fill="#22c55e" />
         ))}
 
         {hoverIdx !== null ? (
@@ -351,6 +363,7 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
               x2={xFor(hoverIdx)}
               y2={padT + innerH}
               stroke="var(--border-strong)"
+              strokeDasharray="2 2"
               strokeWidth="1"
             />
             {activeSample.aggregate_download_bps !== null ? (
@@ -358,7 +371,7 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
                 cx={xFor(hoverIdx)}
                 cy={yFor(activeSample.aggregate_download_bps)}
                 r="3.5"
-                fill="#2f81f7"
+                fill="#3b82f6"
                 stroke="var(--bg-surface)"
                 strokeWidth="1.5"
               />
@@ -368,7 +381,7 @@ export const AggregateBandwidthChart = memo(function AggregateBandwidthChart({
                 cx={xFor(hoverIdx)}
                 cy={yFor(activeSample.aggregate_upload_bps)}
                 r="3"
-                fill="#2ea043"
+                fill="#22c55e"
                 stroke="var(--bg-surface)"
                 strokeWidth="1.5"
               />
@@ -438,16 +451,16 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
         .join(", "),
   );
   const width = 640;
-  const height = 180;
-  const padL = 52;
+  const height = 160;
+  const padL = 50;
   const padR = 14;
-  const padT = 14;
-  const padB = 26;
+  const padT = 12;
+  const padB = 24;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
   const { maxVal, perPathSegments, hasAnyValue } = useMemo(() => {
-    let peak = metric === "throughput_bps" ? 10_000_000 : metric === "latency_ms" ? 40 : 5;
+    let peak = 0;
     for (const sample of samples) {
       for (const key of pathKeys) {
         const val = sample.per_path[key]?.[metric];
@@ -456,8 +469,7 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
         }
       }
     }
-    const ceiling =
-      metric === "loss_pct" ? Math.min(100, Math.ceil(peak * 1.15)) : Math.ceil(peak * 1.15);
+    const ceiling = computeMetricCeiling(metric, peak);
     const xFor = (i: number) =>
       samples.length <= 1 ? padL : padL + (i / (samples.length - 1)) * innerW;
     const yFor = (val: number) =>
@@ -487,7 +499,7 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
   if (samples.length < 2 || pathKeys.length === 0 || !hasAnyValue) {
     return (
       <div
-        className="flex h-[180px] items-center justify-center rounded border border-dashed border-[var(--border-subtle)] px-4 text-center text-xs text-[var(--text-muted)]"
+        className="flex h-[160px] items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] px-4 text-center text-xs text-[var(--text-muted)]"
         data-testid={`per-path-chart-empty-${metric}`}
       >
         No measured {metric.replace("_", " ")} samples recorded in this window — gaps are never interpolated as zero.
@@ -507,22 +519,26 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-3 text-xs">
-        {pathKeys.map((key, idx) => {
-          const formatted = formatValue(activeSample.per_path[key]?.[metric]);
-          return (
-            <span key={key} className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-              <span
-                className="h-2.5 w-2.5 rounded-xs"
-                style={{ backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }}
-              />
-              <span>{pathLabels[key].name}:</span>
-              <strong className="tabular-nums text-[var(--text-primary)]">{formatted}</strong>
-            </span>
-          );
-        })}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {pathKeys.map((key, idx) => {
+            const formatted = formatValue(activeSample.per_path[key]?.[metric]);
+            return (
+              <span key={key} className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }}
+                />
+                <span>{pathLabels[key].name}:</span>
+                <strong className="tabular-nums text-[var(--text-primary)]">{formatted}</strong>
+              </span>
+            );
+          })}
+        </div>
         {cursor !== null ? (
-          <span className="tabular-nums text-[var(--text-muted)]">t = {activeSample.offset_s}s</span>
+          <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+            t = {activeSample.offset_s}s
+          </span>
         ) : null}
       </div>
 
@@ -589,6 +605,8 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
                   fill="none"
                   stroke={color}
                   strokeWidth="1.75"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
                   points={pts}
                 />
               ))}
@@ -606,14 +624,33 @@ export const PerPathMetricChart = memo(function PerPathMetricChart({
         })}
 
         {cursor !== null ? (
-          <line
-            x1={xFor(cursor)}
-            y1={padT}
-            x2={xFor(cursor)}
-            y2={padT + innerH}
-            stroke="var(--border-strong)"
-          />
+          <g>
+            <line
+              x1={xFor(cursor)}
+              y1={padT}
+              x2={xFor(cursor)}
+              y2={padT + innerH}
+              stroke="var(--border-strong)"
+              strokeDasharray="2 2"
+            />
+            {pathKeys.map((key, idx) => {
+              const val = activeSample.per_path[key]?.[metric];
+              if (val === null || val === undefined || !Number.isFinite(val)) return null;
+              return (
+                <circle
+                  key={`cur-${key}`}
+                  cx={xFor(cursor)}
+                  cy={yFor(val)}
+                  r="3"
+                  fill={SERIES_COLORS[idx % SERIES_COLORS.length]}
+                  stroke="var(--bg-surface)"
+                  strokeWidth="1.5"
+                />
+              );
+            })}
+          </g>
         ) : null}
+
         {samples.map((s, i) => (
           <rect
             key={`hit-${s.timestamp_utc}-${i}`}
@@ -656,14 +693,14 @@ export const AvailabilityTimeline = memo(function AvailabilityTimeline({
   const keys = Object.keys(pathLabels);
   if (keys.length === 0 || samples.length === 0) {
     return (
-      <div className="rounded border border-dashed border-[var(--border-subtle)] p-4 text-xs text-[var(--text-muted)]">
+      <div className="rounded-lg border border-dashed border-[var(--border-subtle)] p-4 text-xs text-[var(--text-muted)]">
         No availability history recorded.
       </div>
     );
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
       <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-muted)]">
         {[
           ["Ready", "bg-[var(--status-ok)]"],

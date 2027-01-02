@@ -1,18 +1,18 @@
 import { useState } from "react";
-import { ArrowDown, ArrowUp, Lock, Radio, RefreshCw, Server, ShieldCheck } from "lucide-react";
+import { ArrowDown, ArrowUp, Lock, Network, Radio, RefreshCw, Server, ShieldCheck } from "lucide-react";
 import type { ScreenId } from "@/App";
 import { PathContributionBar } from "@/components/charts/TelemetryCharts";
+import { KpiMetricCard } from "@/components/shared/KpiMetricCard";
 import {
   AdapterClassIcon,
-  EvidenceSourceBadge,
   LifecycleBadge,
   PathStateBadge,
   ScreenLoadingPanel,
   StateNotice,
 } from "@/components/shared/StatusHelpers";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelBody, PanelHeader, PanelTitle } from "@/components/ui/panel";
+import { Status, StatusIndicator, StatusLabel } from "@/components/ui/status";
 import { useAppState } from "@/context/AppStateContext";
 import {
   adapterClassLabel,
@@ -33,7 +33,7 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
     return <ScreenLoadingPanel label="Loading bonding overview and backend capabilities..." />;
   }
 
-  const { connection, aggregate, server, paths, events, evidence_source, freshness } = snapshot;
+  const { connection, aggregate, server, paths, events, freshness } = snapshot;
   const dl = formatSpeedParts(aggregate.download_bps);
   const ul = formatSpeedParts(aggregate.upload_bps);
   const combined = formatSpeedParts(aggregate.combined_bps);
@@ -64,17 +64,16 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
         {/* Primary Throughput & Bonding Hero */}
         <Panel className="lg:col-span-8">
           <PanelHeader>
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <Radio className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
               <PanelTitle>Bonding Overview</PanelTitle>
               <LifecycleBadge state={connection.lifecycle} />
-              <EvidenceSourceBadge source={evidence_source} />
             </div>
-            <span className="text-xs text-[var(--text-secondary)] tabular-nums">
+            <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-0.5 text-xs text-[var(--text-secondary)] tabular-nums">
               Policy: <strong className="text-[var(--text-primary)]">{connection.policy}</strong> ({connection.bonding_mode})
             </span>
           </PanelHeader>
-          <PanelBody className="space-y-5">
+          <PanelBody className="space-y-4">
             {isStale ? (
               <StateNotice
                 tone="warn"
@@ -88,12 +87,12 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
             ) : null}
 
             {isUnavailable ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[color-mix(in_srgb,var(--status-error)_35%,transparent)] bg-[var(--status-error-soft)] p-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[color-mix(in_srgb,var(--status-error)_35%,transparent)] bg-[var(--status-error-soft)] p-3.5 text-sm">
                 <div>
                   <p className="font-medium text-[var(--text-primary)]">
                     Backend service is not connected
                   </p>
-                  <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
                     {connection.last_error?.message ??
                       "No Rust tunnel service or Windows discovery daemon is attached."}
                   </p>
@@ -169,7 +168,7 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                 detail="Throughput and session RTT remain unmeasured (—) until encrypted path registration completes."
               />
             ) : isDisconnected ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3.5 text-xs text-[var(--text-secondary)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3 text-xs text-[var(--text-secondary)]">
                 <div>
                   <strong className="text-[var(--text-primary)]">Tunnel disconnected:</strong> No host traffic is routed through MultiLink. Throughput, RTT, and session counters remain unmeasured (—) until connected.
                 </div>
@@ -194,71 +193,43 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               />
             ) : null}
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3.5">
-                <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                  <ArrowDown className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
-                  <span>Combined Download</span>
-                </div>
-                <div className="mt-1.5 flex items-baseline gap-1.5">
-                  <span
-                    className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]"
-                    data-testid="combined-download-speed"
-                  >
-                    {dl.value}
-                  </span>
-                  <span className="text-xs font-medium text-[var(--text-muted)]">{dl.unit}</span>
-                </div>
-                <p className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
-                  Session RX: {formatBytes(aggregate.total_rx_bytes)}
-                </p>
-              </div>
-
-              <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3.5">
-                <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                  <ArrowUp className="h-3.5 w-3.5 text-[var(--status-ok)]" aria-hidden="true" />
-                  <span>Combined Upload</span>
-                </div>
-                <div className="mt-1.5 flex items-baseline gap-1.5">
-                  <span
-                    className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]"
-                    data-testid="combined-upload-speed"
-                  >
-                    {ul.value}
-                  </span>
-                  <span className="text-xs font-medium text-[var(--text-muted)]">{ul.unit}</span>
-                </div>
-                <p className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
-                  Session TX: {formatBytes(aggregate.total_tx_bytes)}
-                </p>
-              </div>
-
-              <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-3.5">
-                <div className="text-xs text-[var(--text-secondary)]">Active Networks</div>
-                <div className="mt-1.5 flex items-baseline gap-2">
-                  <span
-                    className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]"
-                    data-testid="active-network-count"
-                  >
-                    {aggregate.active_paths}
-                  </span>
-                  <span className="text-xs text-[var(--text-muted)]">
-                    of {visiblePaths.length} WAN ({aggregate.standby_paths} standby)
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
-                  Aggregate: {combined.value} {combined.unit} · Uptime {formatDuration(connection.uptime_seconds)}
-                </p>
-              </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <KpiMetricCard
+                label="Combined Download"
+                value={dl.value}
+                unit={dl.unit}
+                valueTestId="combined-download-speed"
+                detail={`Session RX: ${formatBytes(aggregate.total_rx_bytes)}`}
+                accent="primary"
+                icon={<ArrowDown className="h-3.5 w-3.5" />}
+              />
+              <KpiMetricCard
+                label="Combined Upload"
+                value={ul.value}
+                unit={ul.unit}
+                valueTestId="combined-upload-speed"
+                detail={`Session TX: ${formatBytes(aggregate.total_tx_bytes)}`}
+                accent="ok"
+                icon={<ArrowUp className="h-3.5 w-3.5" />}
+              />
+              <KpiMetricCard
+                label="Active Networks"
+                value={String(aggregate.active_paths)}
+                unit={`of ${visiblePaths.length} WAN`}
+                valueTestId="active-network-count"
+                detail={`${combined.value} ${combined.unit} · ${aggregate.standby_paths} standby · ${formatDuration(connection.uptime_seconds)}`}
+                accent="neutral"
+                icon={<Network className="h-3.5 w-3.5" />}
+              />
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-[var(--text-primary)]">
                   Individual Network Contribution
                 </span>
                 <span className="text-[var(--text-muted)] tabular-nums">
-                  {aggregate.sample_window_ms} ms sampling window
+                  {aggregate.sample_window_ms} ms window
                 </span>
               </div>
               <PathContributionBar paths={paths} combinedBps={aggregate.combined_bps} />
@@ -267,85 +238,88 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
         </Panel>
 
         {/* Server & Security Posture Panel */}
-        <Panel className="lg:col-span-4">
-          <PanelHeader>
-            <div className="flex items-center gap-2">
-              <Server className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-              <PanelTitle>Aggregation Server</PanelTitle>
-            </div>
-            <Badge
-              tone={
-                server.status === "online"
-                  ? "ok"
-                  : server.status === "standby"
-                    ? "accent"
-                    : server.status === "unreachable" || server.status === "error"
-                      ? "error"
-                      : "neutral"
-              }
-            >
-              {server.status}
-            </Badge>
-          </PanelHeader>
-          <PanelBody className="space-y-3 text-xs">
-            <dl className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-[var(--text-secondary)]">Endpoint</dt>
-                <dd className="font-mono text-[var(--text-primary)] truncate">
-                  {server.endpoint ?? "Not configured"}
-                </dd>
+        <Panel className="lg:col-span-4 flex flex-col justify-between">
+          <div>
+            <PanelHeader>
+              <div className="flex items-center gap-2">
+                <Server className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+                <PanelTitle>Aggregation Server</PanelTitle>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-[var(--text-secondary)]">Server RTT</dt>
-                <dd className="tabular-nums font-medium text-[var(--text-primary)]">
-                  {formatLatencyMs(server.rtt_ms)}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-[var(--text-secondary)]">Session ID</dt>
-                <dd className="font-mono text-[var(--text-primary)]">
-                  {connection.session_id ?? "—"}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-[var(--text-secondary)]">Handshake</dt>
-                <dd className="inline-flex items-center gap-1 font-mono text-[var(--text-primary)]">
-                  <Lock className="h-3 w-3 text-[var(--status-ok)]" aria-hidden="true" />
-                  <span>Noise IKpsk2</span>
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-[var(--text-secondary)]">PSK Status</dt>
-                <dd className="inline-flex items-center gap-1 text-[var(--text-primary)]">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                  <span>{server.psk_configured ? "Configured" : "Not set"}</span>
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-[var(--text-secondary)]">Inner MTU</dt>
-                <dd className="tabular-nums text-[var(--text-primary)]">
-                  {server.effective_inner_mtu ?? "—"} / {server.configured_inner_mtu} B
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-[var(--text-secondary)]">Replay Window</dt>
-                <dd className="tabular-nums text-[var(--text-primary)]">
-                  {server.replay_window_bits}-bit
-                </dd>
-              </div>
-            </dl>
+              <Status
+                tone={
+                  server.status === "online"
+                    ? "ok"
+                    : server.status === "standby"
+                      ? "accent"
+                      : server.status === "unreachable" || server.status === "error"
+                        ? "error"
+                        : "neutral"
+                }
+              >
+                <StatusIndicator pulse={server.status === "handshaking" || server.status === "restarting"} />
+                <StatusLabel>{server.status}</StatusLabel>
+              </Status>
+            </PanelHeader>
+            <PanelBody className="space-y-3 text-xs">
+              <dl className="divide-y divide-[var(--border-subtle)]">
+                <div className="flex items-center justify-between gap-2 pb-2">
+                  <dt className="text-[var(--text-secondary)]">Endpoint</dt>
+                  <dd className="font-mono text-[var(--text-primary)] truncate">
+                    {server.endpoint ?? "Not configured"}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="text-[var(--text-secondary)]">Server RTT</dt>
+                  <dd className="tabular-nums font-medium text-[var(--text-primary)]">
+                    {formatLatencyMs(server.rtt_ms)}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="text-[var(--text-secondary)]">Session ID</dt>
+                  <dd className="font-mono text-[var(--text-primary)]">
+                    {connection.session_id ?? "—"}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="text-[var(--text-secondary)]">Handshake</dt>
+                  <dd className="inline-flex items-center gap-1 font-mono text-[var(--text-primary)]">
+                    <Lock className="h-3 w-3 text-[var(--status-ok)]" aria-hidden="true" />
+                    <span>Noise IKpsk2</span>
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="text-[var(--text-secondary)]">PSK Status</dt>
+                  <dd className="inline-flex items-center gap-1 text-[var(--text-primary)]">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                    <span>{server.psk_configured ? "Configured" : "Not set"}</span>
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="text-[var(--text-secondary)]">Inner MTU</dt>
+                  <dd className="tabular-nums text-[var(--text-primary)]">
+                    {server.effective_inner_mtu ?? "—"} / {server.configured_inner_mtu} B
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-2">
+                  <dt className="text-[var(--text-secondary)]">Replay Window</dt>
+                  <dd className="tabular-nums text-[var(--text-primary)]">
+                    {server.replay_window_bits}-bit
+                  </dd>
+                </div>
+              </dl>
 
-            {aggregate.overhead_note ? (
-              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                {aggregate.overhead_note}
-              </div>
-            ) : null}
+              {aggregate.overhead_note ? (
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {aggregate.overhead_note}
+                </div>
+              ) : null}
 
-            <div className="border-t border-[var(--border-subtle)] pt-2.5 text-[11px] text-[var(--text-muted)]">
-              Updated {formatTimestampTime(freshness.captured_at_utc)}
-              {freshness.stale ? " (stale)" : ""}
-            </div>
-          </PanelBody>
+              <div className="border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)] tabular-nums">
+                Updated {formatTimestampTime(freshness.captured_at_utc)}
+                {freshness.stale ? " (stale)" : ""}
+              </div>
+            </PanelBody>
+          </div>
         </Panel>
       </div>
 
@@ -368,23 +342,22 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--text-secondary)]">
                     <tr>
-                      <th className="px-4 py-2.5 font-medium">Interface</th>
-                      <th className="px-3 py-2.5 font-medium">State</th>
-                      <th className="px-3 py-2.5 font-medium text-right">Download</th>
-                      <th className="px-3 py-2.5 font-medium text-right">Upload</th>
-                      <th className="px-3 py-2.5 font-medium text-right">RTT</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Loss</th>
+                      <th className="px-4 py-2 font-medium">Interface</th>
+                      <th className="px-3 py-2 font-medium">State</th>
+                      <th className="px-3 py-2 font-medium text-right">Download</th>
+                      <th className="px-3 py-2 font-medium text-right">Upload</th>
+                      <th className="px-3 py-2 font-medium text-right">RTT</th>
+                      <th className="px-4 py-2 font-medium text-right">Loss</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {visiblePaths.map((path) => (
-                      <tr key={path.adapter_luid} className="hover:bg-[var(--bg-elevated)]/50">
+                      <tr key={path.adapter_luid} className="hover:bg-[var(--bg-elevated)]/45 transition-colors">
                         <td className="px-4 py-2.5">
-                          <div className="flex items-center gap-2">
-                            <AdapterClassIcon
-                              adapterClass={path.adapter_class}
-                              className="h-3.5 w-3.5 text-[var(--text-secondary)] shrink-0"
-                            />
+                          <div className="flex items-center gap-2.5">
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--text-secondary)]">
+                              <AdapterClassIcon adapterClass={path.adapter_class} className="h-3.5 w-3.5" />
+                            </span>
                             <div className="min-w-0">
                               <div className="font-medium text-[var(--text-primary)] truncate">
                                 {path.name}
@@ -430,7 +403,7 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                   type="button"
                   aria-pressed={eventFilter === level}
                   onClick={() => setEventFilter(level)}
-                  className={`rounded px-2 py-0.5 text-xs capitalize cursor-pointer ${
+                  className={`rounded-md px-2 py-0.5 text-xs capitalize cursor-pointer transition-colors ${
                     eventFilter === level
                       ? "bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] border border-[var(--border-subtle)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -460,7 +433,7 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
                               : "bg-[var(--accent-primary)]"
                         }`}
                       />
-                      <span>{evt.component}</span>
+                      <span className="font-mono text-[11px]">{evt.component}</span>
                     </span>
                     <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
                       {formatTimestampTime(evt.timestamp_utc)}

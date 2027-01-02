@@ -549,7 +549,7 @@ export function buildDemoSnapshot(params: {
         status: "warn",
         summary: "Running with simulated Demo Data adapter",
         detail: "No real Windows Wintun adapter or Rust multilinkd service is connected.",
-        recommendation: "Switch to Tauri IPC once OpenCode completes M3/M4 backend wiring.",
+        recommendation: "Switch to Tauri IPC to inspect live host adapters and service pipe status.",
       },
       {
         id: "adapters",

@@ -1,5 +1,15 @@
 import { useState } from "react";
-import { Activity, Download, Play, RefreshCw, ShieldCheck, Stethoscope } from "lucide-react";
+import {
+  Activity,
+  Cable,
+  Download,
+  FileText,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Stethoscope,
+} from "lucide-react";
+import { KpiMetricCard } from "@/components/shared/KpiMetricCard";
 import {
   DoctorStatusBadge,
   EvidenceSourceBadge,
@@ -72,7 +82,7 @@ export function DiagnosticsScreen() {
   const doctorWarnFail = doctorChecks.filter((c) => c.status !== "ok").length;
 
   const renderDoctorCheck = (check: (typeof doctorChecks)[number]) => (
-    <div key={check.id} className="px-4 py-3 text-xs space-y-1">
+    <div key={check.id} className="px-4 py-2.5 text-xs space-y-1">
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono font-medium text-[var(--text-primary)]">{check.id}</span>
         <DoctorStatusBadge status={check.status} />
@@ -91,7 +101,7 @@ export function DiagnosticsScreen() {
     <div className="space-y-4">
       {/* Action Header */}
       <Panel>
-        <PanelBody className="flex flex-wrap items-center justify-between gap-3 py-3">
+        <PanelBody className="flex flex-wrap items-center justify-between gap-3 py-2.5">
           <div className="flex items-center gap-2">
             <EvidenceSourceBadge source={snapshot.evidence_source} />
             <span className="text-xs text-[var(--text-secondary)]">
@@ -154,45 +164,48 @@ export function DiagnosticsScreen() {
 
       {/* Summary Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
-          <div className="text-[var(--text-muted)]">Discovered Adapters</div>
-          <div className="mt-1 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
-            {snapshot.discovery ? snapshot.discovery.adapters.length : "—"}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">
-            {snapshot.discovery ? `${snapshot.discovery.default_routes.length} default routes` : "Discovery not run"}
-          </div>
-        </div>
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
-          <div className="text-[var(--text-muted)]">Doctor Status</div>
-          <div className="mt-1 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
-            {snapshot.doctor ? `${doctorChecks.length - doctorWarnFail}/${doctorChecks.length} OK` : "—"}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">
-            {snapshot.doctor ? `${doctorWarnFail} warning/fail check(s)` : "Doctor not run"}
-          </div>
-        </div>
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
-          <div className="text-[var(--text-muted)]">TCP Interface Probes</div>
-          <div className="mt-1 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
-            {snapshot.probes
+        <KpiMetricCard
+          compact
+          label="Discovered Adapters"
+          value={snapshot.discovery ? String(snapshot.discovery.adapters.length) : "—"}
+          detail={
+            snapshot.discovery ? `${snapshot.discovery.default_routes.length} default routes` : "Discovery not run"
+          }
+          accent="primary"
+          icon={<Cable className="h-3.5 w-3.5" />}
+          className="bg-[var(--bg-surface)] shadow-[var(--shadow-panel)]"
+        />
+        <KpiMetricCard
+          compact
+          label="Doctor Status"
+          value={snapshot.doctor ? `${doctorChecks.length - doctorWarnFail}/${doctorChecks.length} OK` : "—"}
+          detail={snapshot.doctor ? `${doctorWarnFail} warning/fail check(s)` : "Doctor not run"}
+          accent="ok"
+          icon={<Stethoscope className="h-3.5 w-3.5" />}
+          className="bg-[var(--bg-surface)] shadow-[var(--shadow-panel)]"
+        />
+        <KpiMetricCard
+          compact
+          label="TCP Interface Probes"
+          value={
+            snapshot.probes
               ? `${snapshot.probes.summary.succeeded}/${snapshot.probes.summary.total}`
-              : "—"}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">
-            {snapshot.probes ? `${snapshot.probes.summary.failed} failed` : "Probes not run"}
-          </div>
-        </div>
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
-          <div className="text-[var(--text-muted)]">Redacted Events</div>
-          <div className="mt-1 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
-            {snapshot.events.length}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">
-            {snapshot.events.filter((e) => e.severity === "error").length} error ·{" "}
-            {snapshot.events.filter((e) => e.severity === "warn").length} warn
-          </div>
-        </div>
+              : "—"
+          }
+          detail={snapshot.probes ? `${snapshot.probes.summary.failed} failed` : "Probes not run"}
+          accent="neutral"
+          icon={<Activity className="h-3.5 w-3.5" />}
+          className="bg-[var(--bg-surface)] shadow-[var(--shadow-panel)]"
+        />
+        <KpiMetricCard
+          compact
+          label="Redacted Events"
+          value={String(snapshot.events.length)}
+          detail={`${snapshot.events.filter((e) => e.severity === "error").length} error · ${snapshot.events.filter((e) => e.severity === "warn").length} warn`}
+          accent="neutral"
+          icon={<FileText className="h-3.5 w-3.5" />}
+          className="bg-[var(--bg-surface)] shadow-[var(--shadow-panel)]"
+        />
       </div>
 
       {/* Doctor & Interface Probes */}
@@ -254,25 +267,28 @@ export function DiagnosticsScreen() {
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--text-secondary)]">
                     <tr>
-                      <th className="px-4 py-2 font-medium">Adapter</th>
-                      <th className="px-3 py-2 font-medium">Target</th>
-                      <th className="px-3 py-2 font-medium">Socket Option</th>
-                      <th className="px-4 py-2 font-medium text-right">Outcome</th>
+                      <th className="px-3 py-2 font-medium whitespace-nowrap">Adapter</th>
+                      <th className="px-2.5 py-2 font-medium">Target</th>
+                      <th className="px-2.5 py-2 font-medium whitespace-nowrap">Socket Option</th>
+                      <th className="px-3 py-2 font-medium text-right whitespace-nowrap">Outcome</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {snapshot.probes.results.map((res, idx) => (
                       <tr key={`${res.interface_index}-${res.family}-${idx}`}>
-                        <td className="px-4 py-2 font-medium text-[var(--text-primary)]">
+                        <td className="px-3 py-2 font-medium text-[var(--text-primary)] whitespace-nowrap">
                           {res.interface_alias}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[var(--text-secondary)]">
+                        <td
+                          className="max-w-[140px] truncate px-2.5 py-2 font-mono text-[11px] text-[var(--text-secondary)]"
+                          title={res.target}
+                        >
                           {res.target}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-muted)]">
+                        <td className="px-2.5 py-2 font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
                           {res.socket_option}
                         </td>
-                        <td className="px-4 py-2 text-right tabular-nums">
+                        <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
                           {res.success ? (
                             <span className="text-[var(--status-ok)] font-medium">
                               {res.latency_us !== null
@@ -294,7 +310,7 @@ export function DiagnosticsScreen() {
 
             {/* Path health table */}
             {snapshot.paths.length > 0 ? (
-              <div className="border-t border-[var(--border-subtle)] p-4 space-y-2">
+              <div className="border-t border-[var(--border-subtle)] p-3.5 space-y-2">
                 <div className="text-xs font-medium text-[var(--text-primary)]">
                   Scheduler Path Health Telemetry
                 </div>
@@ -304,10 +320,10 @@ export function DiagnosticsScreen() {
                     .map((p) => (
                       <div
                         key={p.adapter_luid}
-                        className="flex items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 text-xs"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 text-xs"
                       >
-                        <div>
-                          <div className="font-medium text-[var(--text-primary)]">{p.name}</div>
+                        <div className="min-w-0">
+                          <div className="font-medium text-[var(--text-primary)] truncate">{p.name}</div>
                           <div className="text-[11px] tabular-nums text-[var(--text-muted)]">
                             SRTT {formatLatencyMs(p.srtt_ms)} · Q-delay {formatLatencyMs(p.queue_delay_ms)}
                           </div>
@@ -326,7 +342,7 @@ export function DiagnosticsScreen() {
       <Panel>
         <PanelHeader>
           <PanelTitle>Adapter Discovery Results</PanelTitle>
-          <span className="text-xs text-[var(--text-muted)]">
+          <span className="text-xs text-[var(--text-muted)] tabular-nums">
             {snapshot.discovery
               ? `${snapshot.discovery.adapters.length} adapters · ${snapshot.discovery.default_routes.length} default routes`
               : "No discovery snapshot"}
@@ -359,7 +375,7 @@ export function DiagnosticsScreen() {
                         <div className="font-medium text-[var(--text-primary)]">{a.name}</div>
                         <div className="text-[11px] text-[var(--text-muted)]">{a.description}</div>
                       </td>
-                      <td className="px-3 py-2.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-[var(--text-secondary)] whitespace-nowrap">
                         <div>ifIndex {a.if_index}</div>
                         <div>{a.luid}</div>
                       </td>
@@ -373,7 +389,7 @@ export function DiagnosticsScreen() {
                           {a.classification.evidence.map((ev, i) => (
                             <span
                               key={i}
-                              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] break-all"
+                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] break-all"
                             >
                               {ev.kind}={ev.detail}
                             </span>
@@ -401,7 +417,7 @@ export function DiagnosticsScreen() {
                   type="button"
                   aria-pressed={logSeverity === sev}
                   onClick={() => setLogSeverity(sev)}
-                  className={`rounded px-2 py-0.5 text-xs capitalize cursor-pointer ${
+                  className={`rounded-md px-2 py-0.5 text-xs capitalize cursor-pointer transition-colors ${
                     logSeverity === sev
                       ? "bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] border border-[var(--border-subtle)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -451,7 +467,7 @@ export function DiagnosticsScreen() {
             </Badge>
           </PanelHeader>
           <PanelBody className="space-y-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
               <span>
                 Protocol v<strong className="text-[var(--text-primary)]">{capabilities?.protocol_version ?? 1}</strong> ·{" "}
                 Paths:{" "}
@@ -476,7 +492,7 @@ export function DiagnosticsScreen() {
               {securityPosture.map((row) => (
                 <div
                   key={row.id}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 space-y-1"
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-3 py-2 space-y-1"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-[var(--text-primary)]">{row.label}</span>
