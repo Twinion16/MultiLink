@@ -14,7 +14,7 @@ import type {
   ProbeReport,
   ProbeRequest,
 } from "@/contracts/backend";
-import { buildDemoSnapshot, DEFAULT_DEMO_SETTINGS, DEMO_SCENARIOS } from "./demo-data";
+import { buildDemoSnapshot, demoProbeReport, DEFAULT_DEMO_SETTINGS, DEMO_SCENARIOS } from "./demo-data";
 import { applySettingsPatch } from "@/lib/settings";
 import type { BackendAdapter, DemoScenarioId, DemoScenarioMeta } from "./types";
 
@@ -27,7 +27,7 @@ export class DemoBackendAdapter implements BackendAdapter {
   private scenario: DemoScenarioId = "multi-wan-4path";
   private connected = true;
   private lifecycleOverride: DashboardSnapshot["connection"]["lifecycle"] | undefined;
-  private uptimeSeconds = 1842;
+  private connectedSinceMs = Date.now() - 1_842_000;
   private tick = 0;
   private readonly instanceId = `demo-${Date.now()}`;
   private sequence = 0;
@@ -35,6 +35,7 @@ export class DemoBackendAdapter implements BackendAdapter {
   private windowSeconds = 60;
   private settings: AppSettings = cloneSettings(DEFAULT_DEMO_SETTINGS);
   private lastProbes: ProbeReport | null = null;
+  private refreshListeners = new Set<() => void>();
   private lifecycleListeners = new Set<(event: LifecycleEvent) => void>();
   private logListeners = new Set<(event: DiagnosticEvent) => void>();
   private events: DiagnosticEvent[] = [
@@ -96,12 +97,11 @@ export class DemoBackendAdapter implements BackendAdapter {
 
   async setDemoScenario(scenario: DemoScenarioId): Promise<DashboardSnapshot> {
     this.scenario = scenario;
+    this.openPlanId = null;
+    this.lifecycleOverride = scenario === "connecting-handshake" ? "handshaking" : undefined;
     this.lastProbes = null;
-    if (scenario === "empty-adapters" || scenario === "connecting-handshake") {
-      this.connected = false;
-    } else {
-      this.connected = true;
-    }
+    this.connected = scenario !== "empty-adapters" && scenario !== "connecting-handshake";
+    this.connectedSinceMs = Date.now();
     this.pushEvent("info", "system", `Switched demo scenario to '${scenario}'.`);
     const snap = await this.getSnapshot();
     this.emitLifecycle(snap.connection.lifecycle, `Demo scenario switched to '${scenario}'.`);
@@ -117,7 +117,7 @@ export class DemoBackendAdapter implements BackendAdapter {
       scenario: this.scenario,
       connected: this.connected,
       lifecycleOverride: this.lifecycleOverride,
-      uptimeSeconds: this.uptimeSeconds,
+      connectedSinceMs: this.connectedSinceMs,
       tick: this.tick,
       windowSeconds: this.windowSeconds,
       settings: this.settings,
@@ -131,6 +131,7 @@ export class DemoBackendAdapter implements BackendAdapter {
 
   async discoverAdapters(overrides?: Record<string, AdapterClass>): Promise<DiscoverySnapshot> {
     if (overrides) {
+      this.openPlanId = null;
       this.settings.adapter_overrides = { ...overrides };
     }
     const snap = await this.getSnapshot();
@@ -140,6 +141,7 @@ export class DemoBackendAdapter implements BackendAdapter {
 
   async runDoctor(overrides?: Record<string, AdapterClass>): Promise<DoctorReport> {
     if (overrides) {
+      this.openPlanId = null;
       this.settings.adapter_overrides = { ...overrides };
     }
     const snap = await this.getSnapshot();
@@ -148,8 +150,8 @@ export class DemoBackendAdapter implements BackendAdapter {
   }
 
   async runProbes(request?: ProbeRequest): Promise<ProbeReport> {
-    const snap = await this.getSnapshot();
-    const base = snap.probes!;
+    // A probe request always starts from the full scenario, even after filtering.
+    const base = demoProbeReport(this.scenario, new Date().toISOString());
     const filteredResults = request?.interface
       ? base.results.filter(
           (r) =>
@@ -247,7 +249,7 @@ export class DemoBackendAdapter implements BackendAdapter {
     this.lifecycleOverride = "handshaking";
     this.emitLifecycle("handshaking", "Starting demo Noise IKpsk2 handshake.");
     this.connected = true;
-    this.uptimeSeconds = 1;
+    this.connectedSinceMs = Date.now();
     this.pushEvent("info", "handshake", "Demo Noise_IKpsk2 handshake completed; bonding paths active.");
     this.lifecycleOverride = undefined;
     const snap = await this.getSnapshot();
@@ -257,8 +259,8 @@ export class DemoBackendAdapter implements BackendAdapter {
 
   async disconnect(): Promise<DashboardSnapshot> {
     this.connected = false;
+    this.openPlanId = null;
     this.lifecycleOverride = undefined;
-    this.uptimeSeconds = 0;
     this.pushEvent("info", "system", "Demo bonding session disconnected cleanly.");
     const snap = await this.getSnapshot();
     this.emitLifecycle("disconnected", "Disconnected by user.");
@@ -307,7 +309,12 @@ export class DemoBackendAdapter implements BackendAdapter {
         retryable: true,
       };
     }
+    this.openPlanId = null;
+    const intervalChanged = next.preferences.refresh_interval_ms !== this.settings.preferences.refresh_interval_ms;
     this.settings = cloneSettings(next);
+    if (intervalChanged) {
+      for (const reschedule of this.refreshListeners) reschedule();
+    }
     this.pushEvent(
       "info",
       "scheduler",
@@ -338,6 +345,7 @@ export class DemoBackendAdapter implements BackendAdapter {
       backup: target.backup,
       data_limit_gb: target.data_limit_bytes ? Math.round(target.data_limit_bytes / 1024 ** 3) : null,
     };
+    this.openPlanId = null;
     this.settings.path_preferences[target.adapter_luid] = {
       enabled: patch.enabled ?? current.enabled,
       priority: patch.priority ?? current.priority,
@@ -382,14 +390,21 @@ export class DemoBackendAdapter implements BackendAdapter {
   }
 
   subscribeSnapshots(onSnapshot: (snapshot: DashboardSnapshot) => void): () => void {
-    const interval = window.setInterval(() => {
-      this.tick += 1;
-      if (this.connected) {
-        this.uptimeSeconds += 1;
-      }
-      void this.getSnapshot().then(onSnapshot);
-    }, Math.max(500, this.settings.preferences.refresh_interval_ms));
-    return () => window.clearInterval(interval);
+    let timer: number;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        this.tick += 1;
+        void this.getSnapshot().then(onSnapshot);
+        schedule();
+      }, Math.max(500, this.settings.preferences.refresh_interval_ms));
+    };
+    this.refreshListeners.add(schedule);
+    schedule();
+    return () => {
+      this.refreshListeners.delete(schedule);
+      window.clearTimeout(timer);
+    };
   }
 
   subscribeLifecycle(onLifecycle: (event: LifecycleEvent) => void): () => void {

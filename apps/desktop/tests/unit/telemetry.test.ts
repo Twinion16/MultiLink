@@ -315,6 +315,12 @@ describe("Lifecycle and log event subscriptions with clean unmount (CM-002)", ()
     expect(nextSnap.aggregate.download_bps).toBeNull();
     expect(nextSnap.aggregate.upload_bps).toBeNull();
     expect(nextSnap.aggregate.active_paths).toBe(0);
+    expect(nextSnap.server.status).toBe("standby");
+    expect(nextSnap.server.rtt_ms).toBeNull();
+    expect(nextSnap.server.effective_inner_mtu).toBeNull();
+    expect(nextSnap.aggregate.standby_paths).toBe(
+      nextSnap.paths.filter((p) => p.bonding_state === "standby" || p.bonding_state === "backup").length,
+    );
 
     const logEvt = {
       id: "log-unique-1",

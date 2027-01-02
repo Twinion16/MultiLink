@@ -10,7 +10,7 @@ const demo = () =>
         scenario: "multi-wan-4path",
         connected: true,
         lifecycleOverride: undefined,
-        uptimeSeconds: 10,
+        connectedSinceMs: Date.now() - 10_000,
         tick: 1,
         windowSeconds: 60,
         settings: DEFAULT_DEMO_SETTINGS,

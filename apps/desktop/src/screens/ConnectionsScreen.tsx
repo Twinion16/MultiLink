@@ -232,7 +232,8 @@ export function ConnectionsScreen({ onNavigate }: { onNavigate?: (screen: Screen
               {paths.length} discovered interfaces ({wanPaths.length} WAN pool ·{" "}
               {paths.length - wanPaths.length} system/excluded)
             </span>
-            {wanPaths.length === 1 ? (
+            {snapshot?.aggregate.active_paths === 1 && !snapshot.freshness.stale &&
+            (snapshot.connection.lifecycle === "connected" || snapshot.connection.lifecycle === "degraded") ? (
               <span className="text-[var(--status-info)] font-medium">
                 Single WAN path active — add another uplink to bond bandwidth
               </span>
