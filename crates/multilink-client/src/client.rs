@@ -248,17 +248,18 @@ impl<D: TunnelDevice, N: Networks, W: Write> Client<D, N, W> {
         for index in 0..self.paths.len() {
             let link = found.get(index).copied().flatten();
             let path = &self.paths[index];
-            if link.is_some() && link == path.link && !path.socket_failed {
+            // An earlier selector may now resolve to this previously unique link.
+            let shared = link.is_some_and(|link| {
+                let mut others = found[..index].iter().flatten();
+                others.any(|other| (other.if_index, other.address) == (link.if_index, link.address))
+            });
+            if !shared && link.is_some() && link == path.link && !path.socket_failed {
                 // An error that returns before this check is the same one.
                 if path.answered {
                     self.paths[index].socket_error = None;
                 }
                 continue;
             }
-            let shared = link.is_some_and(|link| {
-                let mut others = found[..index].iter().flatten();
-                others.any(|other| (other.if_index, other.address) == (link.if_index, link.address))
-            });
             match link.and_then(|link| self.open(index, link, shared, now_us)) {
                 Some(opened) => sockets.push((index, opened)),
                 None if self.paths[index].link.is_some() => lost.push(index),
@@ -637,6 +638,21 @@ mod tests {
     fn logged(client: &Client<FakeDevice, Fixed, Vec<u8>>, event: &str) -> usize {
         let log = std::str::from_utf8(&client.journal.0).unwrap();
         log.matches(&format!("\"{event}\"")).count()
+    }
+
+    #[test]
+    fn rediscovery_keeps_only_the_first_path_when_two_links_converge() {
+        let mut client = client([1, 2]);
+        client.turn(0).unwrap();
+        assert_eq!(client.local_addresses().len(), 2);
+        let first = client.networks.0[0];
+        client.networks.0[0] = client.networks.0[1];
+        client.turn(NETWORK_INTERVAL_US).unwrap();
+        assert_eq!(client.local_addresses().len(), 1);
+        assert!(client.local_addresses().contains_key(&0));
+        client.networks.0[0] = first;
+        client.turn(2 * NETWORK_INTERVAL_US).unwrap();
+        assert_eq!(client.local_addresses().len(), 2);
     }
 
     #[test]
