@@ -498,8 +498,11 @@ test.describe("MultiLink Desktop UI", () => {
     // Local preferences remain editable and persist cleanly without touching daemon config.
     await page.getByLabel("Theme preference").selectOption("light");
     await page.getByLabel("Status refresh interval ms").fill("2500");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    await expect(page.getByText("Saved locally", { exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "Save Changes" }).click();
     await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(0);
     await expect(page.locator("html")).not.toHaveClass(/dark/);
 
     const patches = await page.evaluate(

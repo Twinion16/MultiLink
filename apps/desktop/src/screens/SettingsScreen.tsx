@@ -291,7 +291,7 @@ export function SettingsScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
             <div className="flex items-center gap-2">
               <PanelTitle>Desktop Preferences</PanelTitle>
               <Badge tone={canEditPreferences ? "ok" : "neutral"}>
-                {canEditPreferences ? "Saved locally" : "Read-only"}
+                {canEditPreferences ? "Local preferences" : "Read-only"}
               </Badge>
             </div>
             <span className="text-xs text-[var(--text-muted)]">
