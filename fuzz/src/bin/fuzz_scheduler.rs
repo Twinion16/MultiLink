@@ -1,41 +1,46 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use multilink_proto::scheduler::{PathScheduler, PathConfig, SchedulerConfig, SchedulingPolicy};
-use multilink_proto::DEFAULT_INNER_MTU;
+use multilink_proto::scheduler::{PathConfig, PathScheduler, SchedulerConfig, SchedulingPolicy};
 
 fuzz_target!(|data: &[u8]| {
     let config = SchedulerConfig {
-        policy: SchedulingPolicy::Balanced,
-        redundant_copies: 2,
         queue_max_packets: 64,
         queue_max_bytes: 1024,
-        min_rate_bps: 1_000,
-        mss_bytes: DEFAULT_INNER_MTU as u32,
+        ..SchedulerConfig::with_policy(SchedulingPolicy::Balanced)
     };
     let mut sched = PathScheduler::new(config).unwrap();
-
-    let path_count = (data.get(0).unwrap_or(&1) % 4) + 1;
-    for i in 0..path_count {
-        let path_id = i as u8;
-        let capacity = 1_000_000 + (data.get(i + 1).unwrap_or(&1) as u64) * 1_000_000;
-        let rtt = 1_000 + (data.get(i + 2).unwrap_or(&10) as u64) * 10_000;
-        let path_config = PathConfig::new(path_id, capacity, rtt);
-        let _ = sched.scheduler_mut().register_path(path_config, 0);
+    let path_count = (data.first().copied().unwrap_or(1) % 4) + 1;
+    for path_id in 0..path_count {
+        let i = usize::from(path_id);
+        let capacity_bps = (1 + u64::from(data.get(i + 1).copied().unwrap_or(1))) * 1_000_000;
+        let base_rtt_us = 1_000 + u64::from(data.get(i + 2).copied().unwrap_or(10)) * 10_000;
+        sched
+            .register_path(
+                PathConfig {
+                    path_id,
+                    capacity_bps,
+                    initial_rate_bps: capacity_bps,
+                    base_rtt_us,
+                    backup: false,
+                },
+                0,
+            )
+            .unwrap();
     }
 
     let mut now = 0u64;
     for (i, &byte) in data.iter().enumerate().skip(3) {
         let payload = vec![byte; (byte % 50) as usize + 1];
-        let _ = sched.scheduler_mut().submit(payload, now);
+        let _ = sched.submit(payload, now);
         now = now.saturating_add(1_000);
-        let _ = sched.scheduler_mut().poll(now);
+        let _ = sched.poll(now);
         if i % 11 == 0 {
-            let path_id = (byte % path_count) as u8;
-            let _ = sched.scheduler_mut().apply_metrics(
+            let path_id = byte % path_count;
+            let _ = sched.apply_metrics(
                 multilink_proto::PathMetricsUpdate {
                     path_id,
                     rtt_us: Some(1_000 + (byte as u64) * 100),
-                    loss_ppm: Some((byte % 20) as u32 * 10_000),
+                    loss_ppm: Some(u32::from(byte % 20) * 10_000),
                     queue_delay_us: Some((byte % 10) as u64 * 1_000),
                     delivery_rate_bps: Some(1_000_000 + (byte as u64) * 100_000),
                 },
@@ -44,5 +49,5 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    let _ = sched.scheduler_mut().poll(now + 100_000);
+    let _ = sched.poll(now + 100_000);
 });

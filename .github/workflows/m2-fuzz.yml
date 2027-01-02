@@ -30,15 +30,10 @@ jobs:
           tool: cargo-fuzz@0.13.2
 
       - name: Build fuzz targets
-        run: cargo +nightly fuzz build -p multilink-fuzz --release
+        run: cargo +nightly-2026-12-30 fuzz build
 
       - name: Run fuzz smoke tests
         run: |
-          # Run each fuzz target for 30 seconds
-          cargo +nightly fuzz run -p multilink-fuzz fuzz_packet_codec -r -- -max_total_time=30
-          cargo +nightly fuzz run -p multilink-fuzz fuzz_handshake -r -- -max_total_time=30
-          cargo +nightly fuzz run -p multilink-fuzz fuzz_transport -r -- -max_total_time=30
-          cargo +nightly fuzz run -p multilink-fuzz fuzz_replay -r -- -max_total_time=30
-          cargo +nightly fuzz run -p multilink-fuzz fuzz_reorder -r -- -max_total_time=30
-          cargo +nightly fuzz run -p multilink-fuzz fuzz_scheduler -r -- -max_total_time=30
-
+          for target in fuzz_packet_codec fuzz_handshake fuzz_transport fuzz_replay fuzz_reorder fuzz_scheduler; do
+            cargo +nightly-2026-12-30 fuzz run "$target" -- -max_total_time=30 -max_len=4096
+          done

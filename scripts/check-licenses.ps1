@@ -69,6 +69,10 @@ try {
             if ($allowedOperators -contains $token.ToUpperInvariant()) {
                 continue
             }
+            # Only the pinned fuzz harness bundles the NCSA-licensed LLVM runtime.
+            if ($package.name -eq 'libfuzzer-sys' -and $package.version -eq '0.4.13' -and $token -eq 'NCSA') {
+                continue
+            }
             if ($allowed -notcontains $token) {
                 $failures.Add("$($package.name) $($package.version): license token '$token' in '$expression' is not allowlisted")
             }

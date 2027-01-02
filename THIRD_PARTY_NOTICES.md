@@ -32,7 +32,7 @@ dependencies change. License texts are distributed with each crate in the
 Cargo registry and in `Cargo.lock`-pinned source packages.
 
 The current dependency set uses only permissive licenses: MIT, Apache-2.0,
-Unlicense, Unicode-3.0, BSD-2-Clause, and BSD-3-Clause. No GPL, AGPL, LGPL,
+Unlicense, Unicode-3.0, BSD-2-Clause, BSD-3-Clause, and NCSA (libfuzzer-sys only). No GPL, AGPL, LGPL,
 SSPL, or other copyleft dependency is currently included in the build graph.
 Dev-only crates (`criterion`, `proptest`) and their transitive dependencies are
 included because test and benchmark builds compile them.
@@ -48,6 +48,7 @@ included because test and benchmark builds compile them.
 | `anstyle-wincon` | `3.0.11` | MIT OR Apache-2.0 |
 | `anstyle` | `1.0.14` | MIT OR Apache-2.0 |
 | `anyhow` | `1.0.105` | MIT OR Apache-2.0 |
+| `arbitrary` | `1.5.0` | MIT OR Apache-2.0 |
 | `autocfg` | `1.5.2` | Apache-2.0 OR MIT |
 | `bitflags` | `2.13.2` | MIT OR Apache-2.0 |
 | `blake2` | `0.11.0` | MIT OR Apache-2.0 |
@@ -87,7 +88,9 @@ included because test and benchmark builds compile them.
 | `is_terminal_polyfill` | `1.70.2` | MIT OR Apache-2.0 |
 | `itertools` | `0.13.0` | MIT OR Apache-2.0 |
 | `itoa` | `1.0.19` | MIT OR Apache-2.0 |
+| `jobserver` | `0.1.36` | MIT OR Apache-2.0 |
 | `libc` | `0.2.192` | MIT OR Apache-2.0 |
+| `libfuzzer-sys` | `0.4.13` | (MIT OR Apache-2.0) AND NCSA |
 | `memchr` | `2.8.3` | Unlicense OR MIT |
 | `memoffset` | `0.9.1` | MIT |
 | `nix` | `0.32.0` | MIT |
