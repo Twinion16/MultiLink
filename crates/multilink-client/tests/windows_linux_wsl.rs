@@ -12,7 +12,7 @@
 mod windows_wsl {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,11 +80,26 @@ mod windows_wsl {
     }
 
     fn wsl_succeeds(script: &str) -> bool {
-        Command::new("wsl.exe")
+        let Ok(mut probe) = Command::new("wsl.exe")
             .args(["-d", "kali-linux", "-e", "sh", "-c", script])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match probe.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+                _ => {
+                    let _ = probe.kill();
+                    return false;
+                }
+            }
+        }
     }
 
     fn linux_elf_path() -> PathBuf {
@@ -101,25 +116,24 @@ mod windows_wsl {
     }
 
     fn find_windows_wsl_interface() -> (u32, Ipv4Addr) {
-        let adapters = adapter_addresses().expect("enumerate windows adapters");
-        let wsl = adapters
+        // UDP connect performs a route lookup without sending a packet.
+        let destination = kali_eth0_ip();
+        let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("bind route probe");
+        probe
+            .connect((destination, SERVER_PORT))
+            .expect("resolve route to Kali");
+        let IpAddr::V4(source) = probe.local_addr().expect("Windows route source").ip() else {
+            panic!("expected IPv4 route to Kali");
+        };
+        let adapters = adapter_addresses().expect("enumerate Windows adapters");
+        let mut candidates = adapters
             .iter()
-            .find(|a| a.up && a.name.contains("WSL"))
-            .or_else(|| {
-                adapters.iter().find(|a| {
-                    a.up && a
-                        .ipv4
-                        .iter()
-                        .any(|ip| ip.octets()[0] == 172 && (16..=31).contains(&ip.octets()[1]))
-                })
-            })
-            .expect("active Windows WSL vEthernet adapter not found");
-        let ip = *wsl
-            .ipv4
-            .iter()
-            .find(|ip| !ip.is_link_local())
-            .expect("WSL adapter has no non-link-local IPv4");
-        (wsl.if_index, ip)
+            .filter(|a| a.up && a.name.contains("WSL") && a.ipv4.contains(&source));
+        let adapter = candidates
+            .next()
+            .expect("route to Kali does not use a named WSL adapter");
+        assert!(candidates.next().is_none(), "ambiguous WSL source address");
+        (adapter.if_index, source)
     }
 
     fn kali_eth0_ip() -> Ipv4Addr {
@@ -131,6 +145,7 @@ mod windows_wsl {
 
     struct KaliServer {
         linux_dir: String,
+        tun_name: String,
         listen_addr: SocketAddr,
         server_pub_hex: String,
         psk_bytes: [u8; 32],
@@ -151,8 +166,10 @@ mod windows_wsl {
             ))
             .trim()
             .to_owned();
-            let linux_dir = format!("/tmp/ml-cross-{}-{}", std::process::id(), tun_name);
-            wsl_output(&format!("rm -rf '{linux_dir}' && mkdir -p '{linux_dir}'"));
+            let linux_dir = wsl_output("mktemp -d /tmp/ml-cross.XXXXXXXXXX")
+                .trim()
+                .to_owned();
+            let win_elf_wsl = win_elf_wsl.replace('\'', "'\\''");
             wsl_output(&format!(
                 "cp '{win_elf_wsl}' '{linux_dir}/multilink-server' && chmod 0755 '{linux_dir}/multilink-server'"
             ));
@@ -188,6 +205,7 @@ mod windows_wsl {
                 listen_addr,
                 server_pub_hex,
                 psk_bytes,
+                tun_name: tun_name.to_owned(),
                 child: None,
             };
             srv.spawn_daemon(tun_name);
@@ -222,24 +240,44 @@ mod windows_wsl {
             panic!("Kali multilink-server did not bring up TUN {tun_name}: {log}");
         }
 
-        fn stop_signal(&mut self, signal: &str, tun_name: &str) -> Option<i32> {
-            let _ = wsl_succeeds(&format!(
-                "if [ -f '{dir}/server.pid' ]; then kill -{signal} $(cat '{dir}/server.pid') 2>/dev/null || true; fi",
-                dir = self.linux_dir
-            ));
-            let code = self
-                .child
-                .take()
-                .and_then(|mut child| child.wait().ok())
-                .and_then(|status| status.code());
+        fn stop_signal(&mut self, signal: &str) -> Option<i32> {
+            self.shutdown(signal)
+                .unwrap_or_else(|e| panic!("Kali server shutdown: {e}"))
+        }
+
+        fn shutdown(&mut self, signal: &str) -> Result<Option<i32>, String> {
+            let Some(child) = self.child.as_mut() else {
+                return Ok(None);
+            };
+            let dir = &self.linux_dir;
+            let tun = &self.tun_name;
+            let signal_server = |sig: &str| {
+                format!(
+                    "pid=$(cat '{dir}/server.pid') && test \"$(readlink /proc/$pid/exe)\" = '{dir}/multilink-server' && kill -{sig} \"$pid\""
+                )
+            };
+            let sent = wsl_succeeds(&signal_server(signal));
             let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if !wsl_succeeds(&format!("test -e '/sys/class/net/{tun_name}'")) {
-                    break;
+            loop {
+                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                    self.child = None;
+                    if !wsl_succeeds(&format!(
+                        "pid=$(cat '{dir}/server.pid') && test ! -e '/sys/class/net/{tun}' && test ! -e /proc/$pid"
+                    )) {
+                        return Err(format!("could not verify removal of server and {tun}"));
+                    }
+                    if !sent {
+                        return Err(format!("failed to signal {signal}"));
+                    }
+                    return Ok(status.code());
+                }
+                if Instant::now() >= deadline {
+                    let _ = wsl_succeeds(&signal_server("KILL"));
+                    let _ = child.kill();
+                    return Err(format!("timeout waiting for {signal} on {tun}"));
                 }
                 thread::sleep(Duration::from_millis(50));
             }
-            code
         }
 
         fn read_status(&self) -> serde_json::Value {
@@ -257,12 +295,9 @@ mod windows_wsl {
 
     impl Drop for KaliServer {
         fn drop(&mut self) {
-            let _ = wsl_succeeds(&format!(
-                "if [ -f '{dir}/server.pid' ]; then kill -TERM $(cat '{dir}/server.pid') 2>/dev/null || true; fi",
-                dir = self.linux_dir
-            ));
-            if let Some(mut child) = self.child.take() {
-                let _ = child.wait();
+            if let Err(err) = self.shutdown("TERM") {
+                eprintln!("Kali server cleanup failed: {err}");
+                return;
             }
             let _ = wsl_succeeds(&format!("rm -rf '{}'", self.linux_dir));
         }
@@ -600,7 +635,7 @@ mod windows_wsl {
         assert!(!log_text.contains(&*encode_key(&kali.psk_bytes)));
         assert!(!log_text.contains(&*encode_key(client_keypair.private.as_bytes())));
 
-        let exit_code = kali.stop_signal("TERM", "mlwin0");
+        let exit_code = kali.stop_signal("TERM");
         println!(
             "WIN_CRATE_TO_KALI_OK: session={session_hex} client_sock={} kali_listen={} server_log_len={} exit={exit_code:?}",
             bound[&0],
@@ -937,7 +972,7 @@ mod windows_wsl {
                 .metrics(clock.now_us())
                 .session_id
                 .expect("active session before restart");
-            let _ = kali.stop_signal(signal, "mlwin1");
+            let _ = kali.stop_signal(signal);
             if signal == "TERM" {
                 let mut saw_disconnected = false;
                 let deadline = Instant::now() + Duration::from_secs(5);
@@ -1004,7 +1039,7 @@ mod windows_wsl {
         }
 
         let _ = direct_client.disconnect(clock.now_us());
-        let exit_code = kali.stop_signal("TERM", "mlwin1");
+        let exit_code = kali.stop_signal("TERM");
         println!(
             "WIN_TWO_SOCKET_KALI_OK: initial_session={initial_session:#x} before_restart={session_before_restart:#x} after_term={:#x} after_kill={:#x} p0_pkts={} p1_pkts={} exit={exit_code:?}",
             session_after_graceful.unwrap(),

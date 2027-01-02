@@ -200,12 +200,12 @@ impl UdpClient {
         Ok(poll)
     }
 
-    /// Advance timers, send queued/control output, and drain incoming UDP datagrams.
+    /// Drain incoming UDP datagrams first, then advance timers and flush queued/control output.
     pub fn poll(&mut self, now_us: u64) -> io::Result<ClientUdpPoll> {
         let mut poll = ClientUdpPoll::default();
+        self.drain_incoming(now_us, &mut poll)?;
         let out = self.engine.tick(now_us).map_err(engine_io)?;
         self.send_output(out, now_us, &mut poll)?;
-        self.drain_incoming(now_us, &mut poll)?;
         Ok(poll)
     }
 
@@ -364,12 +364,12 @@ impl UdpServer {
         }
     }
 
-    /// Advance server timers, send queued/control output, and drain incoming UDP datagrams.
+    /// Drain incoming UDP datagrams first, then advance server timers and flush queued/control output.
     pub fn poll(&mut self, now_us: u64) -> io::Result<ServerUdpPoll> {
         let mut poll = ServerUdpPoll::default();
+        self.drain_incoming(now_us, &mut poll)?;
         let out = self.engine.tick(now_us).map_err(engine_io)?;
         self.send_output(out, &mut poll);
-        self.drain_incoming(now_us, &mut poll)?;
         Ok(poll)
     }
 

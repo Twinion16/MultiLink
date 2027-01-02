@@ -10,7 +10,17 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 - **Real cross-platform UDP + TUN verification ([`crates/multilink-client/tests/windows_linux_wsl.rs`](crates/multilink-client/tests/windows_linux_wsl.rs)):**
   - **Windows `multilink-client` crate -> Kali `multilink-server`:** Using Windows DPAPI secrets, `Settings::load`, real `Adapters` discovery (`vEthernet (WSL)`), and Win32 `IP_UNICAST_IF` / `SO_RCVBUF` sockets, the Windows client connected over the private Hyper-V WSL switch (`172.21.80.1` -> `172.21.85.57:51820`), completed Noise `IKpsk2` + `PATH_ACK`, sent encrypted IPv4 ICMP Echo Requests into Kali's real `/dev/net/tun` interface (`mlwin0`, `10.77.0.1/24`), received 6/6 Linux-kernel ICMP Echo Replies back on Windows, and cleaned up on `SESSION_CLOSE` (**local**, single PC, `FakeDevice` on Windows).
   - **Two separately bound Windows sockets (`UdpClient::from_sockets`) -> Kali `multilink-server`:** Two distinct local UDP ports on `172.21.80.1` split 10 encrypted ICMP Echo Requests 5/5 across both sockets, verified replay protection (`replayed_packets >= 1` in Kali `status.json`), survived blackholing one UDP port to `Dead` and recovered it back to `Ready` (resuming traffic across both paths after exhausting the remaining WDRR deficit quantum), and automatically reconnected with fresh sessions across both graceful `SIGTERM` and abrupt `SIGKILL` server restarts (**local**, two logical UDP sockets on the same virtual switch; not two independent physical uplinks).
-- Checked only by its author; PR #43 remains separate on `feat/m3-server-integration`. G3, G4 and G5 are not approved.
+- Checked only by its author; PR #43 merged into main. G3, G4 and G5 are not approved.
+
+## M3 — UDP poll ordering fix and server integration verification (PR #43, merged)
+
+- **Cause:** `UdpClient::poll` and `UdpServer::poll` in `crates/multilink-engine/src/udp.rs` executed `engine.tick(now_us)` before `drain_incoming(now_us, ...)`. When an incoming `PONG` or gap-filling `DATA` packet was already sitting in the OS UDP socket buffer as a heartbeat or reorder deadline elapsed, `tick` ran first — wiping `heartbeat_successes` via a spurious missed heartbeat or skipping a reorder gap and dropping the buffered packet as `Late`.
+- **Fix:** Drain nonblocking UDP sockets (`drain_incoming`) before evaluating `engine.tick(now_us)` in both `UdpClient::poll` and `UdpServer::poll`, matching `WaitableDevice` timer-after-activity ordering.
+- **Verification:**
+  - Added two real-UDP loopback regression tests in `crates/multilink-engine/tests/udp_loopback.rs` (both fail before the fix and pass after).
+  - Added four real-UDP loopback acceptance tests in `crates/multilink-server/tests/udp_acceptance.rs` exercising CLI key/PSK generation (`new-key`, `new-psk`, `check`), `Settings::load`, `Service::turn`/`shutdown`, multi-client IPv4 source checks and return routing, AEAD bit-flip tamper rejection, replay rejection, multipath out-of-order reassembly, blackhole failover (`Dead`) and `PING`/`PONG` recovery (`Ready`), NAT rebind, `PATH_CLOSE`, and redacted JSON logging (**local**, in-memory `PacketDevice` on Windows).
+  - Exercised `multilink-server.exe` CLI subcommands (`new-key`, `new-psk`, `check`, `run` refusal on Windows). Note: local Kali WSL2 has `ip`/`nft`/`tc`/`tcpdump` and `/dev/net/tun` without `rustc`/`cargo`/`cc`, so live Linux `tests/netns` execution on this change relies on Linux CI (`ubuntu-latest`); previously all 10 `netns` tests passed on `main` (`c3865ca`, GitHub run [53129337974](https://github.com/Twinion16/MultiLink/actions/runs/53129337974)).
+- Checked only by its author. G3, G4 and G5 are not approved.
 
 ## M4 — the journal can always record a refusal (draft PR)
 
