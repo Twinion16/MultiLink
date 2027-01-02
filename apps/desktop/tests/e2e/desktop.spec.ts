@@ -699,4 +699,116 @@ test.describe("MultiLink Desktop UI", () => {
     await page.getByRole("button", { name: "Diagnostics" }).click();
     await expect(page.getByText("Local Preferences: On")).toBeVisible();
   });
+
+  test("refreshes capabilities automatically when background service starts, stops, and restarts", async ({
+    page,
+  }) => {
+    await page.addInitScript(buildMockTauriInitScript(), {
+      tunnelControl: true,
+      failSettings: false,
+    });
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __daemonRunning: boolean;
+        __emitTauriEvent: (event: string, payload: unknown) => void;
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+        };
+      };
+      w.__daemonRunning = false;
+      const orig = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        const res = await orig(cmd, args);
+        if (cmd === "ml_get_capabilities") {
+          const caps = res as {
+            features: Record<string, boolean>;
+            unavailable_reason: string | null;
+          };
+          return {
+            ...caps,
+            evidence_source: "simulated",
+            features: {
+              ...caps.features,
+              tunnel_control: w.__daemonRunning,
+              live_analytics: w.__daemonRunning,
+            },
+            unavailable_reason: w.__daemonRunning
+              ? null
+              : "The MultiLink simulation service is not running.",
+          };
+        }
+        if (cmd === "ml_get_snapshot") {
+          const snap = res as {
+            freshness: Record<string, unknown>;
+            connection: Record<string, unknown>;
+          };
+          return {
+            ...snap,
+            evidence_source: "simulated",
+            freshness: {
+              ...snap.freshness,
+              stale: !w.__daemonRunning,
+            },
+            connection: {
+              ...snap.connection,
+              lifecycle: w.__daemonRunning ? "disconnected" : "unavailable",
+              session_id: null,
+            },
+          };
+        }
+        return res;
+      };
+    });
+
+    await page.goto("/");
+
+    // App starts before daemon: Connect is unavailable.
+    await expect(page.locator("header").getByRole("button", { name: "Connect Unavailable" })).toBeDisabled();
+
+    // Daemon starts while app stays open and emits a live snapshot -> Connect unlocks automatically.
+    await page.evaluate(async () => {
+      const w = window as unknown as {
+        __daemonRunning: boolean;
+        __emitTauriEvent: (event: string, payload: unknown) => void;
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+        };
+      };
+      w.__daemonRunning = true;
+      const snap = await w.__TAURI_INTERNALS__.invoke("ml_get_snapshot", { request: { window_seconds: 60 } });
+      w.__emitTauriEvent("multilink://snapshot", snap);
+    });
+    const connectBtn = page.locator("header").getByRole("button", { name: "Connect", exact: true });
+    await expect(connectBtn).toBeEnabled();
+
+    // Daemon stops -> snapshot becomes unavailable -> Connect locks cleanly again.
+    await page.evaluate(async () => {
+      const w = window as unknown as {
+        __daemonRunning: boolean;
+        __emitTauriEvent: (event: string, payload: unknown) => void;
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+        };
+      };
+      w.__daemonRunning = false;
+      const snap = await w.__TAURI_INTERNALS__.invoke("ml_get_snapshot", { request: { window_seconds: 60 } });
+      w.__emitTauriEvent("multilink://snapshot", snap);
+    });
+    await expect(page.locator("header").getByRole("button", { name: "Connect Unavailable" })).toBeDisabled();
+
+    // Daemon restarts -> Connect unlocks automatically again.
+    await page.evaluate(async () => {
+      const w = window as unknown as {
+        __daemonRunning: boolean;
+        __emitTauriEvent: (event: string, payload: unknown) => void;
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+        };
+      };
+      w.__daemonRunning = true;
+      const snap = await w.__TAURI_INTERNALS__.invoke("ml_get_snapshot", { request: { window_seconds: 60 } });
+      w.__emitTauriEvent("multilink://snapshot", snap);
+    });
+    await expect(connectBtn).toBeEnabled();
+  });
 });
