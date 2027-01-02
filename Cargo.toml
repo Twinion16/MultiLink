@@ -12,6 +12,7 @@ members = [
   "crates/multilink-sim",
   "crates/multilink-windows",
   "crates/multilinkd",
+  "fuzz",
 ]
 
 [workspace.package]

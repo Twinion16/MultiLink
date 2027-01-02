@@ -1,0 +1,56 @@
+[package]
+name = "multilink-fuzz"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+[dependencies]
+multilink-proto = { path = "../crates/multilink-proto", version = "0.1.0" }
+libfuzzer-sys = "0.4"
+
+
+[[bin]]
+name = "fuzz_handshake"
+path = "src/bin/fuzz_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_packet_codec"
+path = "src/bin/fuzz_packet_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_reorder"
+path = "src/bin/fuzz_reorder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_replay"
+path = "src/bin/fuzz_replay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_scheduler"
+path = "src/bin/fuzz_scheduler.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_transport"
+path = "src/bin/fuzz_transport.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,39 @@
+name: M2 Protocol Fuzzing
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz-smoke:
+    name: Protocol fuzz smoke tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned nightly Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-30
+          components: rustfmt, clippy
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+
+      - name: Build fuzz targets
+        run: cargo +nightly-2026-12-30 fuzz build --target x86_64-unknown-linux-gnu
+
+      - name: Run fuzz smoke tests
+        run: |
+          for target in fuzz_packet_codec fuzz_handshake fuzz_transport fuzz_replay fuzz_reorder fuzz_scheduler; do
+            cargo +nightly-2026-12-30 fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=30 -max_len=4096
+          done
