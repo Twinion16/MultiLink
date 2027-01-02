@@ -100,6 +100,70 @@ pub enum OuterFrame {
     Encrypted(EncryptedFrame),
 }
 
+/// Borrowed view of a decoded encrypted outer frame (zero-copy).
+pub(crate) enum OuterFrameRef<'a> {
+    HandshakeInit,
+    HandshakeResp,
+    Encrypted {
+        outer_type: OuterType,
+        session_id: u64,
+        seq: u64,
+        ciphertext: &'a [u8],
+    },
+}
+
+/// Decode a complete UDP datagram without copying the ciphertext payload.
+pub(crate) fn decode_outer_frame_ref(datagram: &[u8]) -> Result<OuterFrameRef<'_>, CodecError> {
+    if datagram.len() > MAX_UDP_DATAGRAM {
+        return Err(CodecError::DatagramTooLarge {
+            len: datagram.len(),
+        });
+    }
+    let mut reader = Reader::new(datagram, "common prefix");
+    let magic = reader.array::<2>()?;
+    if magic != MAGIC {
+        return Err(CodecError::InvalidMagic(magic));
+    }
+    let version = reader.u8()?;
+    if version != PROTOCOL_VERSION {
+        return Err(CodecError::UnsupportedVersion(version));
+    }
+    let outer_type = OuterType::from_u8(reader.u8()?)?;
+    match outer_type {
+        OuterType::HandshakeInit | OuterType::HandshakeResp => {
+            let _key_id = reader.array::<KEY_ID_LEN>()?;
+            if reader.rest().is_empty() {
+                return Err(CodecError::EmptyPayload {
+                    kind: "handshake Noise message",
+                });
+            }
+            if outer_type == OuterType::HandshakeInit {
+                Ok(OuterFrameRef::HandshakeInit)
+            } else {
+                Ok(OuterFrameRef::HandshakeResp)
+            }
+        }
+        OuterType::Control | OuterType::Data => {
+            let session_id = reader.u64()?;
+            let seq = reader.u64()?;
+            let ciphertext = reader.rest();
+            if ciphertext.len() < MIN_CIPHERTEXT_LEN {
+                return Err(CodecError::Truncated {
+                    context: "encrypted ciphertext",
+                    needed: MIN_CIPHERTEXT_LEN,
+                    available: ciphertext.len(),
+                });
+            }
+            Ok(OuterFrameRef::Encrypted {
+                outer_type,
+                session_id,
+                seq,
+                ciphertext,
+            })
+        }
+    }
+}
+
 /// Decode a complete UDP datagram into an outer frame.
 pub fn decode_outer_frame(datagram: &[u8]) -> Result<OuterFrame, CodecError> {
     if datagram.len() > MAX_UDP_DATAGRAM {
@@ -477,8 +541,8 @@ impl InnerPacket {
         }
     }
 
-    /// Encode the inner header and body into the Noise plaintext.
-    pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
+    /// Encode the inner header and body into `out` (reusing its allocation).
+    pub(crate) fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), CodecError> {
         if usize::from(self.path_id) >= MAX_PATHS {
             return Err(CodecError::InvalidPathId(self.path_id));
         }
@@ -497,17 +561,44 @@ impl InnerPacket {
             }
             _ => {}
         }
-        let payload = self.body.encode_payload()?;
-        if payload.len() > u16::MAX as usize {
-            return Err(CodecError::PayloadTooLarge { len: payload.len() });
+        out.clear();
+        match &self.body {
+            Body::Data(payload) => {
+                if payload.is_empty() {
+                    return Err(CodecError::EmptyData);
+                }
+                if payload.len() > u16::MAX as usize {
+                    return Err(CodecError::PayloadTooLarge { len: payload.len() });
+                }
+                out.reserve(INNER_HEADER_LEN + payload.len());
+                out.push(InnerType::Data.as_u8());
+                out.push(self.path_id);
+                out.extend_from_slice(&self.flags.to_be_bytes());
+                out.extend_from_slice(&self.timestamp_us.to_be_bytes());
+                out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+                out.extend_from_slice(payload);
+            }
+            _ => {
+                let payload = self.body.encode_payload()?;
+                if payload.len() > u16::MAX as usize {
+                    return Err(CodecError::PayloadTooLarge { len: payload.len() });
+                }
+                out.reserve(INNER_HEADER_LEN + payload.len());
+                out.push(self.body.inner_type().as_u8());
+                out.push(self.path_id);
+                out.extend_from_slice(&self.flags.to_be_bytes());
+                out.extend_from_slice(&self.timestamp_us.to_be_bytes());
+                out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+                out.extend_from_slice(&payload);
+            }
         }
-        let mut out = Vec::with_capacity(INNER_HEADER_LEN + payload.len());
-        out.push(self.body.inner_type().as_u8());
-        out.push(self.path_id);
-        out.extend_from_slice(&self.flags.to_be_bytes());
-        out.extend_from_slice(&self.timestamp_us.to_be_bytes());
-        out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-        out.extend_from_slice(&payload);
+        Ok(())
+    }
+
+    /// Encode the inner header and body into the Noise plaintext.
+    pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
+        let mut out = Vec::new();
+        self.encode_into(&mut out)?;
         Ok(out)
     }
 

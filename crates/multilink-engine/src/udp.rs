@@ -58,6 +58,8 @@ pub struct UdpClient {
     engine: ClientEngine,
     server_addr: SocketAddr,
     sockets: BTreeMap<u8, UdpSocket>,
+    recv_buf: Vec<u8>,
+    poll_paths: Vec<u8>,
 }
 
 impl UdpClient {
@@ -88,10 +90,13 @@ impl UdpClient {
         for socket in socket_map.values() {
             socket.set_nonblocking(true)?;
         }
+        let path_cap = socket_map.len();
         Ok(Self {
             engine,
             server_addr,
             sockets: socket_map,
+            recv_buf: vec![0u8; RECV_BUF_LEN],
+            poll_paths: Vec::with_capacity(path_cap),
         })
     }
 
@@ -116,10 +121,13 @@ impl UdpClient {
                 engine.close_path(path_id, 0).map_err(engine_io)?;
             }
         }
+        let path_cap = map.len();
         Ok(Self {
             engine,
             server_addr,
             sockets: map,
+            recv_buf: vec![0u8; RECV_BUF_LEN],
+            poll_paths: Vec::with_capacity(path_cap),
         })
     }
 
@@ -268,39 +276,52 @@ impl UdpClient {
     /// Read one datagram per path in turn, so that a busy path cannot hold up
     /// the others. What exceeds the limit stays in the socket buffers.
     fn drain_incoming(&mut self, now_us: u64, poll: &mut ClientUdpPoll) -> io::Result<()> {
-        let mut buffer = vec![0u8; RECV_BUF_LEN];
-        let mut open: Vec<u8> = self.sockets.keys().copied().collect();
+        let mut buffer = std::mem::take(&mut self.recv_buf);
+        if buffer.len() != RECV_BUF_LEN {
+            buffer.resize(RECV_BUF_LEN, 0);
+        }
+        let mut open = std::mem::take(&mut self.poll_paths);
+        open.clear();
+        open.extend(self.sockets.keys().copied());
+        let mut next = Vec::with_capacity(open.len());
         let mut remaining = MAX_DATAGRAMS_PER_POLL;
-        while !open.is_empty() {
-            for path_id in std::mem::take(&mut open) {
-                if remaining == 0 {
-                    return Ok(());
-                }
-                let Some(socket) = self.sockets.get(&path_id) else {
-                    continue;
-                };
-                match socket.recv_from(&mut buffer) {
-                    Ok((len, source)) => {
-                        if source == self.server_addr {
-                            let out = self
-                                .engine
-                                .handle_datagram(path_id, &buffer[..len], now_us)
-                                .map_err(engine_io)?;
-                            self.send_output(out, now_us, poll)?;
+        let result = (|| {
+            while !open.is_empty() {
+                next.clear();
+                for &path_id in &open {
+                    if remaining == 0 {
+                        return Ok(());
+                    }
+                    let Some(socket) = self.sockets.get(&path_id) else {
+                        continue;
+                    };
+                    match socket.recv_from(&mut buffer) {
+                        Ok((len, source)) => {
+                            if source == self.server_addr {
+                                let out = self
+                                    .engine
+                                    .handle_datagram(path_id, &buffer[..len], now_us)
+                                    .map_err(engine_io)?;
+                                self.send_output(out, now_us, poll)?;
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                        Err(error) if is_harmless(error.kind()) => {}
+                        Err(error) => {
+                            self.path_error(path_id, error.kind(), now_us, poll)?;
+                            continue;
                         }
                     }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(error) if is_harmless(error.kind()) => {}
-                    Err(error) => {
-                        self.path_error(path_id, error.kind(), now_us, poll)?;
-                        continue;
-                    }
+                    remaining -= 1;
+                    next.push(path_id);
                 }
-                remaining -= 1;
-                open.push(path_id);
+                std::mem::swap(&mut open, &mut next);
             }
-        }
-        Ok(())
+            Ok(())
+        })();
+        self.recv_buf = buffer;
+        self.poll_paths = open;
+        result
     }
 
     /// Current connection state.
@@ -328,6 +349,7 @@ impl UdpClient {
 pub struct UdpServer {
     engine: ServerEngine,
     socket: UdpSocket,
+    recv_buf: Vec<u8>,
 }
 
 impl UdpServer {
@@ -335,7 +357,11 @@ impl UdpServer {
     /// interface-bound or port-51820 socket created by platform code).
     pub fn from_socket(engine: ServerEngine, socket: UdpSocket) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
-        Ok(Self { engine, socket })
+        Ok(Self {
+            engine,
+            socket,
+            recv_buf: vec![0u8; RECV_BUF_LEN],
+        })
     }
 
     /// Bind an ephemeral IPv4 loopback UDP socket.
@@ -401,22 +427,29 @@ impl UdpServer {
     }
 
     fn drain_incoming(&mut self, now_us: u64, poll: &mut ServerUdpPoll) -> io::Result<()> {
-        let mut buffer = vec![0u8; RECV_BUF_LEN];
-        for _ in 0..MAX_DATAGRAMS_PER_POLL {
-            match self.socket.recv_from(&mut buffer) {
-                Ok((len, source)) => {
-                    let out = self
-                        .engine
-                        .handle_datagram(source, &buffer[..len], now_us)
-                        .map_err(engine_io)?;
-                    self.send_output(out, poll);
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if is_harmless(error.kind()) => {}
-                Err(error) => return Err(error),
-            }
+        let mut buffer = std::mem::take(&mut self.recv_buf);
+        if buffer.len() != RECV_BUF_LEN {
+            buffer.resize(RECV_BUF_LEN, 0);
         }
-        Ok(())
+        let result = (|| {
+            for _ in 0..MAX_DATAGRAMS_PER_POLL {
+                match self.socket.recv_from(&mut buffer) {
+                    Ok((len, source)) => {
+                        let out = self
+                            .engine
+                            .handle_datagram(source, &buffer[..len], now_us)
+                            .map_err(engine_io)?;
+                        self.send_output(out, poll);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) if is_harmless(error.kind()) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        })();
+        self.recv_buf = buffer;
+        result
     }
 
     /// The socket, for waiting until a datagram arrives.

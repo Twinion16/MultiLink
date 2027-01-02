@@ -7,16 +7,21 @@
 //! is committed to the replay window only after AEAD authentication succeeds.
 
 use snow::TransportState;
+use zeroize::Zeroize;
 
 use crate::codec::{
-    Body, EncryptedFrame, InnerPacket, MIN_CIPHERTEXT_LEN, OuterFrame, OuterType,
-    decode_outer_frame, encode_outer_frame,
+    Body, InnerPacket, MIN_CIPHERTEXT_LEN, OuterFrameRef, OuterType, decode_outer_frame_ref,
 };
 use crate::error::TransportError;
 use crate::error::{InnerTypeName, OuterTypeName};
 use crate::handshake::Established;
 use crate::replay::{ReplayDecision, ReplayWindow};
-use crate::{AEAD_TAG_LEN, CLEAR_HEADER_LEN, MAX_TRANSPORT_MESSAGES, MAX_UDP_DATAGRAM, PREFIX_LEN};
+use crate::{
+    AEAD_TAG_LEN, CLEAR_HEADER_LEN, MAGIC, MAX_TRANSPORT_MESSAGES, MAX_UDP_DATAGRAM, PREFIX_LEN,
+    PROTOCOL_VERSION,
+};
+
+const ENCRYPTED_HEADER_LEN: usize = PREFIX_LEN + CLEAR_HEADER_LEN;
 
 /// Maximum plaintext accepted per encrypted datagram.
 ///
@@ -70,6 +75,16 @@ pub struct TransportSession {
     replay: ReplayWindow,
     send_seq: u64,
     stats: TransportStats,
+    /// Reusable plaintext scratch buffers wiped on drop.
+    send_scratch: Vec<u8>,
+    recv_scratch: Vec<u8>,
+}
+
+impl Drop for TransportSession {
+    fn drop(&mut self) {
+        self.send_scratch.zeroize();
+        self.recv_scratch.zeroize();
+    }
 }
 
 impl std::fmt::Debug for TransportSession {
@@ -100,6 +115,8 @@ impl TransportSession {
             replay: ReplayWindow::new(),
             send_seq: 0,
             stats: TransportStats::default(),
+            send_scratch: Vec::with_capacity(MAX_PLAINTEXT_LEN.min(2048)),
+            recv_scratch: Vec::with_capacity(MAX_PLAINTEXT_LEN.min(2048)),
         }
     }
 
@@ -149,43 +166,37 @@ impl TransportSession {
                 actual: self.state.sending_nonce(),
             });
         }
-        let plaintext = match packet.encode() {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                self.stats.codec_errors += 1;
-                return Err(err.into());
-            }
-        };
-        if plaintext.len() > MAX_PLAINTEXT_LEN {
+        if let Err(err) = packet.encode_into(&mut self.send_scratch) {
+            self.stats.codec_errors += 1;
+            return Err(err.into());
+        }
+        let plaintext_len = self.send_scratch.len();
+        if plaintext_len > MAX_PLAINTEXT_LEN {
             return Err(TransportError::DatagramTooLarge {
-                len: PREFIX_LEN + CLEAR_HEADER_LEN + plaintext.len() + AEAD_TAG_LEN,
+                len: ENCRYPTED_HEADER_LEN + plaintext_len + AEAD_TAG_LEN,
             });
         }
-        let mut ciphertext = vec![0u8; plaintext.len() + AEAD_TAG_LEN];
-        let written = match self.state.write_message(&plaintext, &mut ciphertext) {
+        let outer_type = match &packet.body {
+            Body::Data(_) => OuterType::Data,
+            _ => OuterType::Control,
+        };
+        let total_len = ENCRYPTED_HEADER_LEN + plaintext_len + AEAD_TAG_LEN;
+        let mut datagram = vec![0u8; total_len];
+        datagram[0..2].copy_from_slice(&MAGIC);
+        datagram[2] = PROTOCOL_VERSION;
+        datagram[3] = outer_type.as_u8();
+        datagram[4..12].copy_from_slice(&self.session_id.to_be_bytes());
+        datagram[12..20].copy_from_slice(&self.send_seq.to_be_bytes());
+        let written = match self
+            .state
+            .write_message(&self.send_scratch, &mut datagram[ENCRYPTED_HEADER_LEN..])
+        {
             Ok(written) => written,
             Err(err) => {
                 return Err(TransportError::Noise(err.to_string()));
             }
         };
-        ciphertext.truncate(written);
-        let outer_type = match &packet.body {
-            Body::Data(_) => OuterType::Data,
-            _ => OuterType::Control,
-        };
-        let frame = OuterFrame::Encrypted(EncryptedFrame {
-            outer_type,
-            session_id: self.session_id,
-            seq: self.send_seq,
-            ciphertext,
-        });
-        let datagram = match encode_outer_frame(&frame) {
-            Ok(datagram) => datagram,
-            Err(err) => {
-                self.stats.codec_errors += 1;
-                return Err(err.into());
-            }
-        };
+        datagram.truncate(ENCRYPTED_HEADER_LEN + written);
         if self.state.sending_nonce() != self.send_seq + 1 {
             return Err(TransportError::NonceDesync {
                 expected: self.send_seq + 1,
@@ -202,24 +213,30 @@ impl TransportSession {
     /// Returns the payload length. The replay window and statistics do not
     /// change; the caller must ensure that a copy is not counted twice.
     pub fn authenticate_copy(&mut self, datagram: &[u8]) -> Option<usize> {
-        let Ok(OuterFrame::Encrypted(frame)) = decode_outer_frame(datagram) else {
+        let Ok(OuterFrameRef::Encrypted {
+            outer_type,
+            session_id,
+            seq,
+            ciphertext,
+        }) = decode_outer_frame_ref(datagram)
+        else {
             return None;
         };
-        if frame.session_id != self.session_id
-            || frame.outer_type != OuterType::Data
-            || frame.seq >= MAX_TRANSPORT_MESSAGES
-            || frame.ciphertext.len() < MIN_CIPHERTEXT_LEN
-            || self.replay.check(frame.seq) != ReplayDecision::Duplicate
+        if session_id != self.session_id
+            || outer_type != OuterType::Data
+            || seq >= MAX_TRANSPORT_MESSAGES
+            || ciphertext.len() < MIN_CIPHERTEXT_LEN
+            || self.replay.check(seq) != ReplayDecision::Duplicate
         {
             return None;
         }
-        let mut plaintext = vec![0u8; frame.ciphertext.len() - AEAD_TAG_LEN];
-        self.state.set_receiving_nonce(frame.seq);
+        self.recv_scratch.resize(ciphertext.len() - AEAD_TAG_LEN, 0);
+        self.state.set_receiving_nonce(seq);
         let len = self
             .state
-            .read_message(&frame.ciphertext, &mut plaintext)
+            .read_message(ciphertext, &mut self.recv_scratch)
             .ok()?;
-        match InnerPacket::decode(&plaintext[..len]).ok()?.body {
+        match InnerPacket::decode(&self.recv_scratch[..len]).ok()?.body {
             Body::Data(data) => Some(data.len()),
             _ => None,
         }
@@ -230,82 +247,84 @@ impl TransportSession {
     /// The sequence number is committed to the replay window only after AEAD
     /// verification. A rejected datagram never advances the replay window.
     pub fn receive(&mut self, datagram: &[u8]) -> Result<OpenedPacket, TransportError> {
-        let frame = match decode_outer_frame(datagram) {
+        let frame = match decode_outer_frame_ref(datagram) {
             Ok(frame) => frame,
             Err(err) => {
                 self.stats.codec_errors += 1;
                 return Err(err.into());
             }
         };
-        let encrypted = match frame {
-            OuterFrame::Encrypted(frame) => frame,
-            OuterFrame::HandshakeInit { .. } => {
+        let (outer_type, session_id, seq, ciphertext) = match frame {
+            OuterFrameRef::Encrypted {
+                outer_type,
+                session_id,
+                seq,
+                ciphertext,
+            } => (outer_type, session_id, seq, ciphertext),
+            OuterFrameRef::HandshakeInit => {
                 self.stats.wrong_outer_type += 1;
                 return Err(TransportError::WrongOuterType(OuterTypeName(
                     OuterType::HandshakeInit.name(),
                 )));
             }
-            OuterFrame::HandshakeResp { .. } => {
+            OuterFrameRef::HandshakeResp => {
                 self.stats.wrong_outer_type += 1;
                 return Err(TransportError::WrongOuterType(OuterTypeName(
                     OuterType::HandshakeResp.name(),
                 )));
             }
         };
-        if encrypted.session_id != self.session_id {
+        if session_id != self.session_id {
             self.stats.wrong_session += 1;
             return Err(TransportError::WrongSession {
                 expected: self.session_id,
-                actual: encrypted.session_id,
+                actual: session_id,
             });
         }
-        if encrypted.seq >= MAX_TRANSPORT_MESSAGES {
+        if seq >= MAX_TRANSPORT_MESSAGES {
             self.stats.sequence_out_of_range += 1;
-            return Err(TransportError::SequenceOutOfRange(encrypted.seq));
+            return Err(TransportError::SequenceOutOfRange(seq));
         }
-        match self.replay.check(encrypted.seq) {
+        match self.replay.check(seq) {
             ReplayDecision::Accept => {}
             ReplayDecision::Duplicate => {
                 self.stats.replay_duplicates += 1;
-                return Err(TransportError::ReplayDuplicate(encrypted.seq));
+                return Err(TransportError::ReplayDuplicate(seq));
             }
             ReplayDecision::TooOld => {
                 self.stats.replay_too_old += 1;
-                return Err(TransportError::ReplayTooOld(encrypted.seq));
+                return Err(TransportError::ReplayTooOld(seq));
             }
         }
-        if encrypted.ciphertext.len() < MIN_CIPHERTEXT_LEN {
+        if ciphertext.len() < MIN_CIPHERTEXT_LEN {
             self.stats.codec_errors += 1;
             return Err(TransportError::Codec(crate::CodecError::Truncated {
                 context: "encrypted ciphertext",
                 needed: MIN_CIPHERTEXT_LEN,
-                available: encrypted.ciphertext.len(),
+                available: ciphertext.len(),
             }));
         }
-        let mut plaintext = vec![0u8; encrypted.ciphertext.len() - AEAD_TAG_LEN];
-        self.state.set_receiving_nonce(encrypted.seq);
-        let payload_len = match self
-            .state
-            .read_message(&encrypted.ciphertext, &mut plaintext)
-        {
+        self.recv_scratch.resize(ciphertext.len() - AEAD_TAG_LEN, 0);
+        self.state.set_receiving_nonce(seq);
+        let payload_len = match self.state.read_message(ciphertext, &mut self.recv_scratch) {
             Ok(len) => len,
             Err(_) => {
                 self.stats.aead_failures += 1;
                 return Err(TransportError::AeadFailure);
             }
         };
-        if self.state.receiving_nonce() != encrypted.seq + 1 {
+        if self.state.receiving_nonce() != seq + 1 {
             return Err(TransportError::NonceDesync {
-                expected: encrypted.seq + 1,
+                expected: seq + 1,
                 actual: self.state.receiving_nonce(),
             });
         }
         // The frame is authentic now; burn the sequence even if the inner
         // plaintext violates protocol invariants.
-        if !self.replay.commit(encrypted.seq) {
-            return Err(TransportError::ReplayDuplicate(encrypted.seq));
+        if !self.replay.commit(seq) {
+            return Err(TransportError::ReplayDuplicate(seq));
         }
-        let packet = match InnerPacket::decode(&plaintext[..payload_len]) {
+        let packet = match InnerPacket::decode(&self.recv_scratch[..payload_len]) {
             Ok(packet) => packet,
             Err(err) => {
                 self.stats.codec_errors += 1;
@@ -317,17 +336,17 @@ impl TransportSession {
         } else {
             OuterType::Control
         };
-        if encrypted.outer_type != expected_outer {
+        if outer_type != expected_outer {
             self.stats.type_mismatches += 1;
             return Err(TransportError::TypeMismatch {
-                outer: encrypted.outer_type.name(),
+                outer: outer_type.name(),
                 inner: InnerTypeName(packet.body.inner_type().name()),
             });
         }
         self.stats.received += 1;
         Ok(OpenedPacket {
             session_id: self.session_id,
-            seq: encrypted.seq,
+            seq,
             packet,
         })
     }
@@ -336,7 +355,10 @@ impl TransportSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::{Capabilities, InitPayload, Ping, ResponsePayload};
+    use crate::codec::{
+        Capabilities, EncryptedFrame, InitPayload, OuterFrame, Ping, ResponsePayload,
+        decode_outer_frame, encode_outer_frame,
+    };
     use crate::handshake::{
         InitiatorConfig, Psk, ResponderConfig, accept_handshake, generate_static_keypair,
         start_handshake,

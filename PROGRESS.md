@@ -98,7 +98,7 @@ A 10-minute-per-scenario virtual loss study (**simulated**; before/after RNG str
 |---|---|
 | M0 Research and architecture | Done |
 | M1 Discovery tool | Code done; two-phone test pending |
-| M2 Protocol core and simulator | Code done; fuzz tests pending |
+| M2 Protocol core and simulator | Code done; 6 `cargo-fuzz` targets wired in `m2-fuzz.yml` (PR #41) |
 | M3 Real networking | Linux server merged; tested locally only |
 | M4 Wintun, routes, DNS, service | Wintun adapter code merged, never run; client loop written, tested with a fake device; code for routes, DNS and filters written, never run; service and its commands written and simulated, never installed; G3 test program and plan written, never run; needs approval gate G3 |
 | M5 Server and phone field tests | Failover pause shortened, address validation added, deployment files and test plan written; no real server or phone yet; needs approval gate G4 |
@@ -212,10 +212,10 @@ Sol reviewed the code at `74cef8b`. Sol did not write the changes of PR #21. (So
 
 ## Next
 
-1. Before the two-phone test: fix the speed estimate that collapses when the RTT of a single link jumps by 0.4 to 0.8 s. Decide the list in `docs/G4_TEST_PLAN.md`, with ADR-0044, ADR-0046 and ADR-0048. Review the ADR-0045 implementation before public exposure.
-2. Connect the desktop app to the engine.
-3. M4: before G3, close W1, W2, W3 and W4 and let someone other than the author check those changes, the service, and the G3 test program with its plan. Then the owners decide about G3.
-4. Two-phone test, when the phones are available.
+1. Before the two-phone test: merge the RTT-jump speed-estimate fix (PR #36, ADR-0058), decide the open list in `docs/G4_TEST_PLAN.md` (ADR-0044, ADR-0046, ADR-0048), and independently review ADR-0045 + the B4b multi-candidate fix before public exposure.
+2. Desktop/IPC follow-up: decide `CM-013`–`CM-015` (`multilink-control` `RequestV2` settings/per-path RX/loopback plan).
+3. M4: before G3, close W1, W2, W3 and W4 with independent second-reviewer sign-off on `multilink-windows`, `multilinkd`, and `multilink-g3`. Then decide G3.
+4. Two-phone field test, when the phones are available.
 
 ## Log
 
