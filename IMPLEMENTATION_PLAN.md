@@ -1,6 +1,6 @@
 # IMPLEMENTATION PLAN — MultiLink
 
-**Status:** Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified (two-phone characterization pending); M2 code, deterministic simulation, property tests and partial secret zeroization implemented and locally verified, M2 review/fuzz-smoke/full-zeroization/Linux gaps open; M3 first portable engine + real UDP loopback slice implemented and locally verified, environment approval plans pending
+**Status:** M2 technical exit criteria met, awaiting owner review. M3 passed locally. M4 Windows client transport tested locally with a fake packet device. Live Wintun and service validation require G3.
 **Last updated:** 2026-12-29
 **Scope:** M1–M7 work breakdown, estimates, dependencies, approval gates.
 **Assumption:** one full-time engineer, five working days per week, familiar with Rust and Windows networking but new to this codebase.
@@ -26,7 +26,7 @@ A read-only M1 implementation exists and is locally verified; M1 formal closure 
 |---|---|---:|---|---|
 | M0 | Research, architecture, docs | 2–3 (complete) | — | **G0 approved 2026-11-24** |
 | M1 | Discovery CLI and environment characterization | 6–10 | G1 complete; G2 complete | M1 field evidence pending (implementation complete) |
-| M2 | Protocol core and deterministic simulation | 12–18 | M1 | M2 review (code/simulation verified; fuzz-smoke/zeroization gaps open) |
+| M2 | Protocol core and deterministic simulation | 12–18 | M1 | Technical checks passed. Owner review pending. |
 | M3 | Local Linux server integration | 8–12 | M2 | M3 review / v0.1 |
 | M4 | Wintun, routes, DNS, Windows service | 10–16 | M3, G3 privileged approval | M4 review / v0.2-alpha |
 | M5 | VPS and two-phone field validation | 6–10 | M4, G4 VPS approval | M5 review / v0.2 |
@@ -123,27 +123,27 @@ Each gate requires a written summary of what will change, how to roll back, and 
 **Dependencies:** M1.
 **Output:** `multilink-proto` and `multilink-sim` with deterministic tests, benchmarks and fuzz targets.
 
-**Current status (2026-12-29, including property tests, hosted CI, partial zeroization and M3 engine/real UDP loopback slice):** `multilink-proto` implements the codec, `snow` `IKpsk2` handshake wrapper, replay window, session transport, bounded reorder buffer and WDRR scheduler (80 unit tests + 15 property tests; partial `zeroize` wiping for our own secret types). `multilink-core` adds 2 config property tests; `multilink-sim` wires the protocol into a seeded virtual-clock simulator with 12 scenarios (18 tests); `multilink-engine` adds a portable client/server session engine + real UDP loopback wrappers (16 tests); `cargo run -q -p multilink-sim -- run-all` reports **12/12 scenarios, 92/92 checks** for the default seed and seeds 1–12. Workspace total: **178 tests**; fmt, strict clippy, tests and `scripts/check-licenses.ps1` (96 resolved packages / 91 third-party; M2 baseline 87/83) pass. Criterion benchmarks recorded in `TEST_STRATEGY.md` §0.1. Hosted CI run `52515115405` on `def2ad7` passed both jobs (Windows fmt/clippy/test + license script/`cargo-deny`). **Still open:** fuzz targets/smoke run (Plan B), full `snow 0.10.3` internal-state zeroization/secret storage, Linux/WSL2 compilation/test run (Plan A), full independent MultiLink wrapper/wire interop (Noise cipher-suite vector passes ADR-0043); local `cargo-deny` binary not installed. Real UDP/loopback engine exists, but no Linux TUN/NAT server, platform interface binding, Wintun or client/server binaries yet. See `PROJECT_STATE.md` §9.5/§9.5.1, `TEST_STRATEGY.md` §0.1.4/§0.1.5 and ADR-0041/0042/0043.
+**M2 evidence.** See [milestone 2](MILESTONES.md#5-milestone-2--protocol-core-and-deterministic-simulation) and [M2 verification](TEST_STRATEGY.md#6-fuzzing).
 
-| Task | Description | Estimate | Depends on | Done when | Current status (2026-12-26) |
+| Task | Description | Estimate | Depends on | Done when | Current status (2027-01-02) |
 |---|---|---:|---|---|---|
-| M2-T1 | Packet codec: common prefix, encrypted header, inner header, control messages, length validation | 2–3 d | M1 | Round-trip and malformed-input tests pass; property tests cover arbitrary bytes | **Done:** 13 codec unit tests plus `PROP-PROTO-001`/`PROP-PROTO-002` property tests (arbitrary bytes, round trips, canonical re-encode); fuzz smoke remains open under M2-T7 |
+| M2-T1 | Packet codec: common prefix, encrypted header, inner header, control messages, length validation | 2–3 d | M1 | Round-trip and malformed-input tests pass; property tests cover arbitrary bytes | **Done:** 13 codec unit tests plus `PROP-PROTO-001`/`PROP-PROTO-002` property tests (arbitrary bytes, round trips, canonical re-encode) |
 | M2-T2 | Noise handshake wrapper with `snow`; pinned server key, client key, PSK; test vectors | 2–3 d | M2-T1 | Handshake succeeds with valid keys and fails closed with wrong key/PSK/timestamp | **Done (with limitations):** 17 handshake tests (valid, wrong key/PSK/timestamp, allowlist, versions, session_id 0, fixed test-only ephemeral, partial zeroize); `snow` 0.10.3; own secret types wipe on drop (ADR-0040), `snow` internal state is not wiped; independent Noise cipher-suite vector passes (ADR-0043); full MultiLink wire interop vectors still pending |
 | M2-T3 | Session sequence, nonce handling, replay window | 1–2 d | M2-T2 | Boundary tests pass (0, 1, 1023, 1024, 1025, duplicates, wraparound); window commits only after AEAD | **Done:** 7 replay + 14 transport tests cover boundaries, duplicates, tamper and commit-after-AEAD |
 | M2-T4 | Bounded reorder buffer with timeout, skip, late-drop and overflow behavior | 2–3 d | M2-T3 | In-order, single gap, multiple gaps, timeout, overflow, late packets and interleaved control packets pass | **Done:** 15 reorder tests; sequential gap-deadline hold-latency caveat recorded (ADR-0035, SIM-007) |
 | M2-T5 | WDRR scheduler with pacing, weights, in-flight caps and health feedback | 3–4 d | M2-T3 | Statistical tests with fixed seeds; no starvation; weights respond to RTT/loss/queue delay | **Done:** 14 scheduler tests plus seeded simulator scenarios; deterministic tests, no starvation; hold/pacing caveats documented |
-| M2-T6 | Deterministic simulator: virtual clock, path delay/loss/bandwidth/reorder, scenarios | 1–2 d | M2-T4, M2-T5 | Scenarios reproduce exactly with a seed; no wall-clock sleeps | **Done:** 18 simulator tests; 12 scenarios; same seed identical, 12/12 & 92/92 for seeds 1–12; all results labeled simulated |
-| M2-T7 | Benchmarks and fuzz targets | 1 d | M2-T1–M2-T5 | Criterion benchmarks recorded; fuzz targets run for a fixed budget without crashes | **Partial:** 12 Criterion benchmarks recorded (baseline in `TEST_STRATEGY.md` §0.1); fuzz targets and smoke run not implemented |
+| M2-T6 | Deterministic simulator: virtual clock, path delay/loss/bandwidth/reorder, scenarios | 1–2 d | M2-T4, M2-T5 | Scenarios reproduce exactly with a seed; no wall-clock sleeps | **Done.** The 12 named scenarios and three- and four-path outage tests use a virtual clock and fixed seeds. |
+| M2-T7 | Benchmarks and fuzz targets | 1 d | M2-T1–M2-T5 | Criterion benchmarks recorded; fuzz targets run for a fixed budget without crashes | **Done.** 12 Criterion baselines in `TEST_STRATEGY.md` §0.1. CI smoke results in §6. |
 
-**M2 exit criteria (status 2026-12-26):**
+**M2 exit criteria (2027-01-02):**
 
-- [x] Codec, handshake, replay, reorder and scheduler pass deterministic tests (79 unit tests in `multilink-proto`; see `PROJECT_STATE.md` §9.4 and `TEST_STRATEGY.md` §0.1).
-- [x] Simulation covers 2–4 paths with delay, loss, bandwidth changes, outages and reordering — **simulated:** 2-path scenarios (SIM-001–006, SIM-008–012) plus an 8-path mixed-health scenario (SIM-007); 3–4 path counts are not separate scenarios. Throughput remains modeled only.
-- [ ] No panics on malformed input in the fuzz smoke run — **unmet:** malformed-input unit tests exist, but no fuzz targets or `cargo-fuzz` smoke run exist yet.
+- [x] Deterministic protocol tests and property tests pass. See `TEST_STRATEGY.md` §6 for reproduction.
+- [x] The simulator covers two, three, four and eight paths. The three- and four-path test verifies every surviving path in the measurement window and repeats each run with the same seed.
+- [x] The fixed-budget packet and handshake fuzz smoke run passed on `18da222`. See [M2 verification](TEST_STRATEGY.md#6-fuzzing).
 - [x] Benchmarks record codec/crypto/reorder/scheduler cost (12 Criterion benchmarks; canonical baseline in `TEST_STRATEGY.md` §0.1; 2-core laptop microbenchmarks only).
-- [x] Protocol docs and test vectors are updated — `docs/PROTOCOL.md` documents M2 constants/rules; deterministic unit tests and simulator scenarios serve as executable vectors (no independent-implementation interop vectors yet).
+- [x] Protocol documentation, three fixed plaintext layout examples and the published Noise suite vector are available.
 
-**M2 non-goals:** no Wintun, no real UDP, no server, no UI. Fuzz coverage and full `snow` internal-state zeroization/secret storage were not completed in M2 and are tracked for closure; property tests were added in the 2026-12-26 follow-up (ADR-0038), partial zeroization of our own secret types was added on 2026-12-29 (ADR-0040), and M2/M3 protocol scope decisions were resolved in ADR-0042. `multilink-engine` (ADR-0041) begins M3 separately.
+**Review boundary.** See ADR-0040 and ADR-0043. Complete wiping of third-party internal state and a separately implemented peer remain open. Owner review is required under `MILESTONES.md` §13.
 
 ---
 

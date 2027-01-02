@@ -27,6 +27,45 @@ fn base_config() -> SimConfig {
 }
 
 #[test]
+fn three_and_four_paths_keep_delivering_after_one_path_fails() {
+    // Measure after the missed-heartbeat deadline, while path 0 is still down.
+    for count in [3u8, 4] {
+        let mut paths = vec![
+            PathSpec::new(0, 10_000_000, 20_000)
+                .with_outages(vec![OutageWindow::new(3_000_000, 8_000_000)]),
+        ];
+        for id in 1..count {
+            paths.push(PathSpec::new(
+                id,
+                10_000_000,
+                20_000 + u64::from(id) * 2_000,
+            ));
+        }
+        let config = SimConfig::new("M2", "One failed path among three or four", 8_000_000)
+            .with_paths(paths)
+            .with_source(SourceConfig::new(0, 7_500_000, 8_000_000))
+            .with_measurement_window(6_500_000, 7_500_000);
+        let report = simulate(&config, DEFAULT_SEED).expect("simulate path outage");
+        assert_eq!(report.paths.len(), usize::from(count));
+        let failed = &report.paths[0];
+        assert!(failed.server_received_data_packets > 0);
+        assert_eq!(failed.health, "dead");
+        assert_eq!(failed.delivered_bytes_window, 0);
+        for survivor in &report.paths[1..] {
+            assert_eq!(survivor.health, "ready");
+            assert!(
+                survivor.delivered_bytes_window > 0,
+                "idle path {}",
+                survivor.path_id
+            );
+        }
+        assert_eq!(report.ordering_violations, 0);
+        assert_eq!(report.invariant_violations, 0);
+        assert_eq!(report, simulate(&config, DEFAULT_SEED).unwrap());
+    }
+}
+
+#[test]
 fn validation_uses_four_encrypted_controls_before_the_first_ack() {
     let mut config = base_config();
     config.source = None;

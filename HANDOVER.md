@@ -1,5 +1,7 @@
 # HANDOVER — MultiLink
 
+> **2027-01-02.** M2 engineering checks passed. Owner review is pending. See [M2 verification](TEST_STRATEGY.md#6-fuzzing) and [current progress](PROGRESS.md#milestones). M4 Windows client transport tested locally with a fake packet device. Live Wintun and service validation require G3. Earlier snapshots below describe their respective commits.
+
 > **Update 2026-12-30:** all backend and desktop pull requests, including the fixes from the independent review, are merged into `main`. [PROGRESS.md](PROGRESS.md) has the current status, the fixed bugs and the known limits. Older branch names, commits and test counts below are history.
 >
 > **M3 (2026-12-30):** the Linux server exists and meets the M3 exit criteria in local tests; see [docs/M3_LOCAL_TEST_REPORT.md](docs/M3_LOCAL_TEST_REPORT.md). Statements below that it is missing are history.
@@ -227,7 +229,7 @@ Completed M1:
 M2 status (2026-12-29, locally verified; **not formally closed**):
 
 - Done in code: `multilink-proto` codec (fixed sizes/validation, MTU floor 576), `snow` `IKpsk2` handshake wrapper, replay window + transport, bounded reorder buffer, WDRR scheduler (80 unit tests + 15 property tests, including partial secret zeroization with `zeroize`); independent Noise vector test (`noise_vector.rs`); `multilink-sim` virtual-clock simulator (12 scenarios, 18 tests; 12/12 scenarios, 92/92 checks for default seed and seeds 1–12, all labeled **simulated**); `multilink-engine` portable client/server engine + nonblocking real UDP wrappers (16 tests; real `127.0.0.1` UDP loopback verified); 12 Criterion benchmarks (baseline in `TEST_STRATEGY.md` §0.1); config property tests (2); dependencies/dev profile/license allowlist/notices/script updated (**96 resolved / 91 third-party**; M2 baseline 87/83); docs + ADR-0033–0043 updated; hosted CI green on `def2ad7` (run `52515115405`); workspace total **178 tests**.
-- Remaining M2 gaps: fuzz targets and smoke run (M2 exit criterion unmet; Plan B awaiting approval); full secret zeroization/secret storage (`PrivateKey`/`Psk`/config types wipe on drop via `zeroize`, but `snow 0.10.3` internal handshake/transport state is opaque and not wiped; no mlock/DPAPI/Linux secret storage); Linux/WSL2 compile/test (Plan A awaiting approval); full independent MultiLink protocol/wire interop (Noise cipher-suite vector verified in ADR-0043). NFR-003/NFR-004/reorder/redundant/scope decisions resolved in ADR-0042; property tests are done but bounded/sampled (ADR-0038); `cargo-deny` passes in CI but is not installed locally (ADR-0039); partial zeroization boundary is ADR-0040.
+- The current [M2 report](TEST_STRATEGY.md#6-fuzzing) supersedes the original fuzz and platform test gaps. Independent peer interoperability and full internal-state wiping remain open.
 - M3 first slice done: portable engine + real UDP loopback tests (ADR-0041). Pending: Linux TUN/nftables server (`multilink-server`), platform interface-bound sockets, Wintun (G3), Tokio/async runtime, config/secret loading, JSON metrics/structured logs, PMTU probing, local WSL2 integration and field validation.
 
 Next tasks (M1 closure):
@@ -351,7 +353,7 @@ G0 was approved on 2026-11-24. Recorded confirmations:
 - [x] G2 read-only discovery completed 2026-11-24; no system changes.
 - [x] G1 toolchain install approved and completed/verified 2026-11-27 (exact plan in §6.1).
 - [ ] M1 review/closure (non-hardware implementation locally verified and committed 2026-12-22; formal closure pending two-phone characterization; see §7).
-- [ ] M2 review/closure (protocol core + simulator + property tests + partial zeroization locally verified 2026-12-29; hosted CI green 2026-12-29; fuzz smoke/Linux/full-zeroization pass pending; see §7).
+- [ ] M2 owner review of the [exit evidence](TEST_STRATEGY.md#6-fuzzing) and the limitations in [§5.3](MILESTONES.md#53-evidence).
 - [ ] IPv6 policy: proposed IPv4-first with IPv6 blocked at v1; confirm at M4.
 - [ ] Any changes to the remaining open decisions.
 

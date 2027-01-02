@@ -1,11 +1,13 @@
 # MultiLink
 
+> **2027-01-02.** M2 engineering checks passed. Owner review is pending. See [M2 verification](TEST_STRATEGY.md#6-fuzzing) and [current progress](PROGRESS.md#milestones). M4 Windows client transport tested locally with a fake packet device. Live Wintun and service validation require G3. Earlier snapshots below describe their respective commits.
+
 **System-wide internet bonding for Windows 11.**
 
 MultiLink combines multiple independent internet connections — Wi-Fi, Ethernet, and Android USB tethering — into one logical virtual network interface. Normal Windows applications use the bonded connection without modification.
 
-> **Project status: Milestone 0 approved (G0); G2 complete; G1 complete; M1 non-hardware implementation complete and locally verified; M2 protocol core, deterministic simulator and property tests implemented and locally verified; partial secret zeroization added (our secret types wipe on drop; `snow` internal state does not); M3 first slice (`multilink-engine` portable session engine + real UDP loopback) implemented and locally verified; two-phone field characterization pending.**
-> A read-only M1 discovery, diagnostics and interface-bound probe CLI exists, an M2 protocol library (`multilink-proto`: codec, Noise handshake wrapper, replay/reorder, scheduler) plus seeded virtual-clock simulator (`multilink-sim`) are implemented and tested on Windows, and an M3 portable client/server session engine (`multilink-engine`) now passes real UDP loopback tests. **All throughput/behavior results so far are simulated or local-loopback, not internet measurements.** No Linux TUN/NAT aggregation server, Windows interface-bound transport, Wintun adapter or service has been built or verified yet. Nothing in this repository has been verified as a working bonding product.
+> [M2 exit checklist](MILESTONES.md#5-milestone-2--protocol-core-and-deterministic-simulation) · [M3 local integration](docs/M3_LOCAL_TEST_REPORT.md) · [Windows VM test plan](docs/G3_TEST_PLAN.md)
+> Results from the simulator and local WSL2 lab use a shared host. Real two-phone aggregation needs the G4 field test.
 
 ---
 
