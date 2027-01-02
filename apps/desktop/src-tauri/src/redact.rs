@@ -405,8 +405,7 @@ fn scrub_user_paths(input: &str, categories: &mut BTreeSet<&'static str>) -> Str
                 target_start += 1;
             }
             let mut target_end = target_start;
-            while target_end < bytes.len() {
-                let ch = input[target_end..].chars().next().unwrap();
+            while let Some(ch) = input[target_end..].chars().next() {
                 if matches!(ch, ' ' | '\t' | '"' | '\'' | '\n' | '\r') {
                     break;
                 }
@@ -428,8 +427,7 @@ fn scrub_user_paths(input: &str, categories: &mut BTreeSet<&'static str>) -> Str
                 name_start += 1;
             }
             let mut name_end = name_start;
-            while name_end < bytes.len() {
-                let ch = input[name_end..].chars().next().unwrap();
+            while let Some(ch) = input[name_end..].chars().next() {
                 if matches!(ch, '\\' | '/' | '"' | '\'' | '\n' | '\r') {
                     break;
                 }
@@ -443,7 +441,9 @@ fn scrub_user_paths(input: &str, categories: &mut BTreeSet<&'static str>) -> Str
                 continue;
             }
         }
-        let ch = rest.chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -585,10 +585,9 @@ fn redact_value_at(input: &str, start: usize, token: &str) -> (usize, String) {
         let mut j = start + 2;
         let mut escaped = false;
         loop {
-            if j >= input.len() {
+            let Some(ch) = input[j..].chars().next() else {
                 return (j, format!("{delim}{token}{delim}"));
-            }
-            let ch = input[j..].chars().next().unwrap();
+            };
             let len = ch.len_utf8();
             if escaped {
                 escaped = false;
@@ -608,10 +607,9 @@ fn redact_value_at(input: &str, start: usize, token: &str) -> (usize, String) {
         let mut j = start + 1;
         let mut escaped = false;
         loop {
-            if j >= input.len() {
+            let Some(ch) = input[j..].chars().next() else {
                 return (j, format!("{quote}{token}{quote}"));
-            }
-            let ch = input[j..].chars().next().unwrap();
+            };
             let len = ch.len_utf8();
             if escaped {
                 escaped = false;
