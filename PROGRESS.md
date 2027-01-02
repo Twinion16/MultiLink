@@ -6,10 +6,9 @@ Evidence labels: **simulated** (virtual clock), **local** (loopback or mocked), 
 
 ## M2 exit review
 
-[PR #41](https://github.com/Twinion16/MultiLink/pull/41) added six fuzz targets. All six passed on [main at `18da222`](https://github.com/Twinion16/MultiLink/actions/runs/53286365943). The M2 follow-up adds control and client configuration parsing, raises the smoke budget to 60 seconds per target, checks three fixed wire layouts, and simulates one failed path out of three and four. [Evidence and limits](TEST_STRATEGY.md#6-fuzzing).
+[PR #47](https://github.com/Twinion16/MultiLink/pull/47) passed [eight 60-second smoke runs](https://github.com/Twinion16/MultiLink/actions/runs/53288242394) and added three fixed wire examples and repeatable outage tests for three and four paths. The Windows workspace passed 637 tests. The simulator passed 92 of 92 checks in 12 named scenarios. [Evidence and limits](TEST_STRATEGY.md#6-fuzzing).
 
-
-The two manual tests on `b1fff75` used Windows and Debian WSL2 on one computer. Both passed with a fake Windows device and real Linux TUN. The temporary harness selected `multilink-dev` and used `awk` for address discovery. PR #46 subsequently changed Windows socket reuse. G3 still requires a separate Windows VM run and service review.
+The two manual tests on `b1fff75` used Windows and Debian WSL2 on one computer. Both passed with a fake Windows packet device and real Linux TUN. The temporary harness selected `multilink-dev` and used `awk` for address discovery. PR #46 subsequently changed Windows socket reuse. G3 still requires a separate Windows VM run and service review.
 
 ## Windows client to Linux server — local Kali WSL2 transport integration (PR #44, merged)
 

@@ -1,7 +1,7 @@
 # IMPLEMENTATION PLAN — MultiLink
 
 **Status:** M2 technical exit criteria met, awaiting owner review. M3 passed locally. M4 Windows client transport tested locally with a fake packet device. Live Wintun and service validation require G3.
-**Last updated:** 2026-12-29
+**Last updated:** 2027-01-02
 **Scope:** M1–M7 work breakdown, estimates, dependencies, approval gates.
 **Assumption:** one full-time engineer, five working days per week, familiar with Rust and Windows networking but new to this codebase.
 

@@ -374,25 +374,29 @@ Property tests use bounded input sizes so CI stays fast (protocol property suite
 
 ## 6. Fuzzing
 
-**M2 evidence (2027-01-02).** [Hosted run on `18da222`](https://github.com/Twinion16/MultiLink/actions/runs/53286365943) completed all six original smoke targets without a crash. Each had a 30-second budget and a 4096-byte input limit. The [Linux and Windows jobs](https://github.com/Twinion16/MultiLink/actions/runs/53286366106) also passed. The PR and main workflow now gives each target 60 seconds. The extended run includes two new targets, `fuzz_control` and `fuzz_config`. The pull request check records that run separately from the baseline.
+**M2 evidence (2027-01-02).** [Hosted run on `18da222`](https://github.com/Twinion16/MultiLink/actions/runs/53286365943) completed all six original smoke targets without a crash. Each had a 30-second budget and a 4096-byte input limit. The [Linux and Windows jobs](https://github.com/Twinion16/MultiLink/actions/runs/53286366106) also passed.
 
-| Target | Executions on `18da222` |
+**[Extended PR run](https://github.com/Twinion16/MultiLink/actions/runs/53288242394) on `dedf14b`.** All eight targets completed the 60-second budget without crashes. The runner reported 61 seconds per target. The input limit was 4096 bytes. These counts include repeated inputs.
+
+| Target | Executions |
 |---|---:|
-| `fuzz_packet_codec` | 8,240,156 |
-| `fuzz_handshake` | 13,553 |
-| `fuzz_transport` | 10,044 |
-| `fuzz_replay` | 8,123,614 |
-| `fuzz_reorder` | 118,522 |
-| `fuzz_scheduler` | 86,664 |
+| `fuzz_packet_codec` | 16,275,340 |
+| `fuzz_handshake` | 22,967 |
+| `fuzz_control` | 22,969,498 |
+| `fuzz_config` | 587,760 |
+| `fuzz_transport` | 16,548 |
+| `fuzz_replay` | 17,618,911 |
+| `fuzz_reorder` | 187,748 |
+| `fuzz_scheduler` | 147,792 |
 
-**Reproduce on Windows** from the repository root with Rust 1.100.0.
+**Reproduce on Windows** from the repository root with the pinned toolchain.
 
 ```powershell
 cargo test --locked -p multilink-proto -p multilink-sim
 cargo run --locked --quiet -p multilink-sim -- run-all
 ```
 
-On Windows 11 x64 the protocol tests passed (103 unit, 15 property, one published Noise vector and three fixed v1 payload layouts). The simulator passed 9 CLI and 11 integration tests. The default seed passed 92/92 checks across all 12 named scenarios. These are **simulated** results. The additional integration test runs three and four paths twice each with the same seed. Path 0 carries data before it fails at 3 seconds. From 6.5 to 7.5 seconds the failed path delivers zero bytes and each survivor delivers data. Both reports repeat exactly, with zero ordering and invariant violations.
+On Windows 11 x64, `cargo test --locked --workspace` passed 637 tests with opt-in lab cases excluded. The protocol tests passed (103 unit, 15 property, one published Noise vector and three fixed v1 payload layouts). The simulator passed 9 CLI and 11 integration tests. The default seed passed 92/92 checks across all 12 named scenarios. These are **simulated** results. The additional integration test runs three and four paths twice each with the same seed. Path 0 carries data before it fails at 3 seconds. From 6.5 to 7.5 seconds the failed path delivers zero bytes and each survivor delivers data. Both reports repeat exactly, with zero ordering and invariant violations.
 
 **Coverage.** See [the workflow](.github/workflows/m2-fuzz.yml) for the toolchain, build and run commands. The config target parses UTF-8 client TOML in memory, starting with the checked-in example. It never loads key files or opens sockets. The control target reads the first byte as the inner type and passes the remaining bytes to the body decoder. Longer nightly campaigns and CLI parsing are outside this smoke run. A green run only covers the inputs actually exercised.
 
