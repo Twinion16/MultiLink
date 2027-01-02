@@ -342,6 +342,8 @@ test.describe("MultiLink Desktop UI", () => {
     await expect(page.getByText("Establishing Noise IKpsk2 session...")).toBeVisible();
     await expect(page.getByTestId("combined-download-speed")).toHaveText("—");
     await expect(page.getByRole("button", { name: "Cancel Connect" })).toBeVisible();
+    await page.getByRole("button", { name: "Cancel Connect" }).click();
+    await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
 
     // 3) Empty-adapters scenario renders clean empty guidance across Overview, Analytics, and Settings.
     await page.getByLabel("Demo scenario").selectOption("empty-adapters");

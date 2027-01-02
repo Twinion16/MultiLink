@@ -56,7 +56,8 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
     connection.lifecycle === "reconnecting" ||
     connection.lifecycle === "disconnecting";
   const isSinglePathOnly =
-    !isUnavailable && !isError && !isDisconnected && !isTransitioning && visiblePaths.length === 1;
+    !isStale && aggregate.active_paths === 1 &&
+    (connection.lifecycle === "connected" || connection.lifecycle === "degraded");
 
   return (
     <div className="space-y-4">
@@ -182,7 +183,7 @@ export function OverviewScreen({ onNavigate }: { onNavigate?: (screen: ScreenId)
               <StateNotice
                 tone="info"
                 title="Single active network path (no multi-WAN bonding gain)"
-                detail="Only 1 eligible WAN connection is active. Add a second Wi-Fi adapter, Ethernet link, or USB tethered phone for bandwidth aggregation or failover."
+                detail="Only one WAN connection is carrying traffic. Check other adapters or add another uplink to bond bandwidth."
                 action={
                   onNavigate ? (
                     <Button variant="outline" size="sm" onClick={() => onNavigate("connections")}>

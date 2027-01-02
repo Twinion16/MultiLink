@@ -184,6 +184,22 @@ export function applyLifecycleEvent(
   event: LifecycleEvent,
 ): DashboardSnapshot {
   const inactive = event.lifecycle === "disconnected" || event.lifecycle === "unavailable";
+  const paths: DashboardSnapshot["paths"] = inactive
+    ? snapshot.paths.map((path) => ({
+        ...path,
+        bonding_state: path.bonding_state === "excluded" ? "excluded" : path.backup ? "backup" : "standby",
+        weight_share_pct: null,
+        download_bps: null,
+        upload_bps: null,
+        srtt_ms: null,
+        min_rtt_ms: null,
+        queue_delay_ms: null,
+        loss_pct: null,
+        inflight_bytes: null,
+        inflight_cap_bytes: null,
+        observed_endpoint: null,
+      }))
+    : snapshot.paths;
   return {
     ...snapshot,
     evidence_source:
@@ -214,6 +230,14 @@ export function applyLifecycleEvent(
             ? null
             : snapshot.connection.last_error,
     },
+    server: inactive
+      ? {
+          ...snapshot.server,
+          status: event.lifecycle === "unavailable" ? "unknown" : "standby",
+          rtt_ms: null,
+          effective_inner_mtu: null,
+        }
+      : snapshot.server,
     aggregate: inactive
       ? {
           ...snapshot.aggregate,
@@ -221,6 +245,7 @@ export function applyLifecycleEvent(
           upload_bps: null,
           combined_bps: null,
           active_paths: 0,
+          standby_paths: paths.filter((p) => p.bonding_state === "standby" || p.bonding_state === "backup").length,
           total_rx_bytes: null,
           total_tx_bytes: null,
           protocol_overhead_ppm: null,
@@ -230,26 +255,7 @@ export function applyLifecycleEvent(
           transport: null,
         }
       : snapshot.aggregate,
-    paths: inactive
-      ? snapshot.paths.map((p) =>
-          p.bonding_state === "excluded" || p.bonding_state === "dead"
-            ? { ...p, download_bps: null, upload_bps: null }
-            : {
-                ...p,
-                bonding_state: p.backup ? "backup" : "standby",
-                weight_share_pct: null,
-                download_bps: null,
-                upload_bps: null,
-                srtt_ms: null,
-                min_rtt_ms: null,
-                queue_delay_ms: null,
-                loss_pct: null,
-                inflight_bytes: null,
-                inflight_cap_bytes: null,
-                observed_endpoint: null,
-              },
-        )
-      : snapshot.paths,
+    paths,
   };
 }
 

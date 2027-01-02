@@ -453,11 +453,75 @@ function buildAnalytics(
   };
 }
 
+export function demoProbeReport(scenario: DemoScenarioId, nowIso: string): ProbeReport {
+  const candidates: ProbeReport["results"] = [
+    {
+      interface_index: 10,
+      interface_alias: "WiFi",
+      interface_class: "wifi",
+      family: "ipv4",
+      target: "1.1.1.1:443",
+      socket_option: "IP_UNICAST_IF=10",
+      success: true,
+      latency_us: 25281,
+      error: null,
+    },
+    {
+      interface_index: 10,
+      interface_alias: "WiFi",
+      interface_class: "wifi",
+      family: "ipv6",
+      target: "[2606:4700:4700::1111]:443",
+      socket_option: "IPV6_UNICAST_IF=10",
+      success: true,
+      latency_us: 28380,
+      error: null,
+    },
+    {
+      interface_index: 22,
+      interface_alias: "USB Tether A",
+      interface_class: "usb_tether",
+      family: "ipv4",
+      target: "1.1.1.1:443",
+      socket_option: "IP_UNICAST_IF=22",
+      success: scenario !== "failover-outage",
+      latency_us: scenario !== "failover-outage" ? 36410 : null,
+      error: scenario === "failover-outage" ? "WSAENETDOWN (10050)" : null,
+    },
+    {
+      interface_index: 25,
+      interface_alias: "USB Tether B",
+      interface_class: "usb_tether",
+      family: "ipv4",
+      target: "1.1.1.1:443",
+      socket_option: "IP_UNICAST_IF=25",
+      success: true,
+      latency_us: 42190,
+      error: null,
+    },
+  ];
+  const adapters = makeAdapters(scenario, {});
+  const results = candidates.filter((result) =>
+    adapters.some((adapter) => adapter.if_index === result.interface_index),
+  );
+  const succeeded = results.filter((result) => result.success).length;
+  return {
+    timestamp_utc: nowIso,
+    timeout_ms: 3000,
+    targets: [
+      { family: "ipv4", address: "1.1.1.1", port: 443 },
+      { family: "ipv6", address: "2606:4700:4700::1111", port: 443 },
+    ],
+    results,
+    summary: { total: results.length, succeeded, failed: results.length - succeeded },
+  };
+}
+
 export function buildDemoSnapshot(params: {
   scenario: DemoScenarioId;
   connected: boolean;
   lifecycleOverride?: DashboardSnapshot["connection"]["lifecycle"];
-  uptimeSeconds: number;
+  connectedSinceMs: number;
   tick: number;
   windowSeconds?: number;
   settings: AppSettings;
@@ -468,7 +532,7 @@ export function buildDemoSnapshot(params: {
     scenario,
     connected,
     lifecycleOverride,
-    uptimeSeconds,
+    connectedSinceMs,
     tick,
     windowSeconds = 60,
     settings,
@@ -491,7 +555,7 @@ export function buildDemoSnapshot(params: {
     hostname: "DESKTOP-DEMO-WIN11",
     os: "windows",
     adapters,
-    routes: [
+    routes: scenario === "empty-adapters" ? [] : [
       {
         address_family: "ipv4",
         destination_prefix: "0.0.0.0/0",
@@ -624,7 +688,7 @@ export function buildDemoSnapshot(params: {
         baseLoss = 0.12;
         bondingState = connected ? "ready" : "standby";
       } else if (adapter.name === "USB Tether A") {
-        const isDead = scenario === "failover-outage";
+        const isDead = connected && scenario === "failover-outage";
         baseDl = isDead ? 0 : 62_400_000;
         baseUl = isDead ? 0 : 18_600_000;
         baseSrtt = isDead ? null : 38.6;
@@ -696,10 +760,10 @@ export function buildDemoSnapshot(params: {
       download_bps: dl,
       upload_bps: ul,
       link_speed_bps: adapter.link_speed_bps,
-      srtt_ms: baseSrtt !== null ? Number((baseSrtt + Math.sin(tick + idx) * 1.1).toFixed(1)) : null,
-      min_rtt_ms: baseMinRtt,
-      queue_delay_ms: baseQueueDelay,
-      loss_pct: baseLoss,
+      srtt_ms: connected && baseSrtt !== null ? Number((baseSrtt + Math.sin(tick + idx) * 1.1).toFixed(1)) : null,
+      min_rtt_ms: connected ? baseMinRtt : null,
+      queue_delay_ms: connected ? baseQueueDelay : null,
+      loss_pct: connected ? baseLoss : null,
       rx_bytes: adapter.counters.rx_bytes !== null ? adapter.counters.rx_bytes + tick * (dl ? Math.round(dl / 8) : 0) : null,
       tx_bytes: adapter.counters.tx_bytes !== null ? adapter.counters.tx_bytes + tick * (ul ? Math.round(ul / 8) : 0) : null,
       inflight_bytes: activeSending ? Math.round(((dl ?? 0) / 8) * 0.03) : null,
@@ -729,8 +793,8 @@ export function buildDemoSnapshot(params: {
         : null,
   }));
 
-  const isHandshakeScenario = scenario === "connecting-handshake";
-  const effectiveConnected = connected && !isHandshakeScenario;
+  const isHandshakeScenario = lifecycleOverride === "handshaking";
+  const effectiveConnected = connected && !isHandshakeScenario && scenario !== "empty-adapters";
 
   const activePaths = paths.filter((p) => p.bonding_state === "ready" || p.bonding_state === "degraded");
   const standbyPaths = paths.filter((p) => p.bonding_state === "backup" || p.bonding_state === "standby");
@@ -741,79 +805,11 @@ export function buildDemoSnapshot(params: {
 
   const lifecycle: DashboardSnapshot["connection"]["lifecycle"] =
     lifecycleOverride ??
-    (scenario === "empty-adapters"
+    (!effectiveConnected
       ? "disconnected"
-      : isHandshakeScenario
-        ? "handshaking"
-        : !effectiveConnected
-          ? "disconnected"
-          : scenario === "failover-outage" || scenario === "duplicate-subnet"
-            ? "degraded"
-            : "connected");
-
-  const defaultProbes: ProbeReport = probes ?? {
-    timestamp_utc: nowIso,
-    timeout_ms: 3000,
-    targets: [
-      { family: "ipv4", address: "1.1.1.1", port: 443 },
-      { family: "ipv6", address: "2606:4700:4700::1111", port: 443 },
-    ],
-    results:
-      scenario === "empty-adapters"
-        ? []
-        : [
-            {
-              interface_index: 10,
-              interface_alias: "WiFi",
-              interface_class: "wifi",
-              family: "ipv4",
-              target: "1.1.1.1:443",
-              socket_option: "IP_UNICAST_IF=10",
-              success: true,
-              latency_us: 25281,
-              error: null,
-            },
-            {
-              interface_index: 10,
-              interface_alias: "WiFi",
-              interface_class: "wifi",
-              family: "ipv6",
-              target: "[2606:4700:4700::1111]:443",
-              socket_option: "IPV6_UNICAST_IF=10",
-              success: true,
-              latency_us: 28380,
-              error: null,
-            },
-            {
-              interface_index: 22,
-              interface_alias: "USB Tether A",
-              interface_class: "usb_tether",
-              family: "ipv4",
-              target: "1.1.1.1:443",
-              socket_option: "IP_UNICAST_IF=22",
-              success: scenario !== "failover-outage",
-              latency_us: scenario !== "failover-outage" ? 36410 : null,
-              error: scenario === "failover-outage" ? "WSAENETDOWN (10050)" : null,
-            },
-            {
-              interface_index: 25,
-              interface_alias: "USB Tether B",
-              interface_class: "usb_tether",
-              family: "ipv4",
-              target: "1.1.1.1:443",
-              socket_option: "IP_UNICAST_IF=25",
-              success: true,
-              latency_us: 42190,
-              error: null,
-            },
-          ],
-    summary:
-      scenario === "empty-adapters"
-        ? { total: 0, succeeded: 0, failed: 0 }
-        : scenario === "failover-outage"
-          ? { total: 4, succeeded: 3, failed: 1 }
-          : { total: 4, succeeded: 4, failed: 0 },
-  };
+      : scenario === "failover-outage" || scenario === "duplicate-subnet"
+        ? "degraded"
+        : "connected");
 
   return {
     evidence_source: "demo",
@@ -828,8 +824,8 @@ export function buildDemoSnapshot(params: {
       bonding_mode: settings.bonding_mode ?? "automatic",
       policy: settings.policy ?? "balanced",
       session_id: effectiveConnected ? "0x1000-DEMO" : null,
-      connected_since_utc: effectiveConnected ? new Date(now - uptimeSeconds * 1000).toISOString() : null,
-      uptime_seconds: effectiveConnected ? uptimeSeconds : null,
+      connected_since_utc: effectiveConnected ? new Date(connectedSinceMs).toISOString() : null,
+      uptime_seconds: effectiveConnected ? Math.max(0, Math.floor((now - connectedSinceMs) / 1000)) : null,
       reconnect_attempts: scenario === "failover-outage" ? 1 : 0,
       last_error:
         scenario === "empty-adapters"
@@ -848,9 +844,7 @@ export function buildDemoSnapshot(params: {
         ? "handshaking"
         : !effectiveConnected
           ? "standby"
-          : scenario === "empty-adapters"
-            ? "unreachable"
-            : "online",
+          : "online",
       rtt_ms: effectiveConnected ? 21.4 : null,
       handshake_protocol: "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s",
       server_key_fingerprint: "9f84:b2c1:a03e:44d1:e72a",
@@ -897,7 +891,7 @@ export function buildDemoSnapshot(params: {
             final_buffered_bytes: 2800,
           }
         : null,
-      transport: connected
+      transport: effectiveConnected
         ? {
             sent: 192_100 + tick * 1400,
             received: 184_630 + tick * 1400,
@@ -935,7 +929,7 @@ export function buildDemoSnapshot(params: {
       : paths,
     discovery,
     doctor,
-    probes: defaultProbes,
+    probes: probes ?? demoProbeReport(scenario, nowIso),
     analytics: buildAnalytics(paths, now, tick, effectiveConnected, scenario, windowSeconds),
     events,
   };

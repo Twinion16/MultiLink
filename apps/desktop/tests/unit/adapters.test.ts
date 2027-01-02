@@ -1,5 +1,5 @@
 import { webcrypto } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { DemoBackendAdapter } from "@/adapters/demo-adapter";
 import { defaultAdapterMode } from "@/adapters/registry";
@@ -119,7 +119,61 @@ describe("DemoBackendAdapter contract semantics", () => {
 
     const empty = await adapter.setDemoScenario("empty-adapters");
     expect(empty.connection.lifecycle).toBe("disconnected");
+    expect(empty.discovery?.routes).toEqual([]);
     expect(empty.paths.filter((p) => p.bonding_state !== "excluded")).toHaveLength(0);
+  });
+
+  it("tracks elapsed session time across changes in refresh interval", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", globalThis);
+    try {
+      const adapter = new DemoBackendAdapter();
+      const before = await adapter.getSnapshot();
+      const receive = vi.fn();
+      const unsubscribe = adapter.subscribeSnapshots(receive);
+      await adapter.updateSettings({ preferences: { refresh_interval_ms: 2500 } });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(receive).toHaveBeenCalledTimes(2);
+      const after = await adapter.getSnapshot();
+      expect(after.connection.connected_since_utc).toBe(before.connection.connected_since_utc);
+      expect(after.connection.uptime_seconds).toBe(before.connection.uptime_seconds! + 5);
+      unsubscribe();
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(receive).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("can cancel a handshake and later reconnect", async () => {
+    const adapter = new DemoBackendAdapter();
+    await adapter.setDemoScenario("connecting-handshake");
+    await adapter.disconnect();
+    const idle = await adapter.getSnapshot();
+    expect(idle.connection.lifecycle).toBe("disconnected");
+    expect(idle.server.status).toBe("standby");
+    expect(idle.paths.every((path) => path.srtt_ms === null)).toBe(true);
+    const plan = await adapter.planConnect();
+    expect((await adapter.connect(plan.plan_id)).connection.lifecycle).toBe("connected");
+  });
+
+  it("runs each probe against the current adapters independently", async () => {
+    const adapter = new DemoBackendAdapter();
+    await adapter.runProbes({ interface: "WiFi", timeout_ms: 800 });
+    expect((await adapter.runProbes({ interface: "22" })).summary.total).toBe(1);
+    expect((await adapter.runProbes()).summary.total).toBe(4);
+    const single = await adapter.setDemoScenario("single-wan");
+    expect(single.probes?.summary.total).toBe(2);
+    expect(single.probes?.results.every((r) => r.interface_alias === "WiFi")).toBe(true);
+  });
+
+  it("invalidates a reviewed demo plan when paths change", async () => {
+    const adapter = new DemoBackendAdapter();
+    await adapter.disconnect();
+    const plan = await adapter.planConnect();
+    await adapter.setPathPreference({ selector: "WiFi", enabled: false });
+    await expect(adapter.connect(plan.plan_id)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
   it("redacts secrets in diagnostic bundle previews", async () => {
